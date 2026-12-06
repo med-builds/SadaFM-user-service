@@ -5,11 +5,11 @@ import com.sadafm.userservice.notification.domain.NotificationType;
 import com.sadafm.userservice.notification.dto.DispatchNotificationResponse;
 import com.sadafm.userservice.notification.dto.InternalDispatchNotificationRequest;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
-import com.sadafm.userservice.notification.dto.PushSubscriptionRequest;
+import com.sadafm.userservice.notification.dto.PushDeviceTokenRequest;
 import com.sadafm.userservice.notification.repository.NotificationStore;
 import com.sadafm.userservice.notification.service.NotificationService;
 import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
-import com.sadafm.userservice.notification.service.WebPushService;
+import com.sadafm.userservice.notification.service.PushService;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
@@ -26,13 +26,9 @@ import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import java.net.InetAddress;
-import java.net.URI;
-import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +50,7 @@ class NotificationServiceImpl implements NotificationService {
     private static final int REPLAY_LIMIT = 100;
     private static final int BLOCK_QUERY_BATCH_SIZE = 1000;
     private static final Pattern AVATAR_PATTERN = Pattern.compile(UserConstants.AVATAR_PATTERN);
+    private static final Pattern FCM_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9_:\\-.]+$");
     private static final List<NotificationType> ROOM_NOTIFICATION_TYPES = List.of(
             NotificationType.HOST_WENT_LIVE,
             NotificationType.ROOM_DIRECT_INVITE);
@@ -66,7 +63,7 @@ class NotificationServiceImpl implements NotificationService {
     private final SocialRelationships relationships;
     private final ProfileDirectory userService;
     private final NotificationStreamRegistry streamRegistry;
-    private final WebPushService webPush;
+    private final PushService push;
     private final NotificationProperties properties;
     private final NotificationPreferences preferences;
 
@@ -133,43 +130,36 @@ class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
-    public void registerPushSubscription(UUID userId, PushSubscriptionRequest request) {
-        URI endpoint = validatePushEndpoint(request.endpoint());
-        String p256dh = normalizeBase64Url(request.p256dh());
-        String auth = normalizeBase64Url(request.auth());
-        validatePushKeys(p256dh, auth);
-        store.saveSubscription(
+    public void registerPushDeviceToken(UUID userId, PushDeviceTokenRequest request) {
+        String token = validateDeviceToken(request.token());
+        store.saveDeviceToken(
                 UUID.randomUUID(),
                 userId,
-                endpoint.toString(),
-                p256dh,
-                auth,
+                token,
                 clamp(request.platform(), 24),
                 Instant.now());
     }
 
-    private static String normalizeBase64Url(String raw) {
-        return raw.trim().replace("=", "");
-    }
-
-    private static void validatePushKeys(String p256dh, String auth) {
-        try {
-            byte[] pub = Base64.getUrlDecoder().decode(p256dh);
-            if (pub.length != 65 || pub[0] != 0x04) {
-                throw ProblemType.INVALID_INPUT.because("Invalid p256dh subscription key");
-            }
-            byte[] authBytes = Base64.getUrlDecoder().decode(auth);
-            if (authBytes.length != 16) {
-                throw ProblemType.INVALID_INPUT.because("Invalid auth subscription secret");
-            }
-        } catch (IllegalArgumentException _) {
-            throw ProblemType.INVALID_INPUT.because("Malformed Web Push subscription key encoding");
+    /**
+     * FCM registration tokens are opaque strings minted by Firebase; unlike the old Web Push
+     * endpoint URLs they are never fetched, so there is no SSRF surface to validate — only
+     * the token shape (length + charset) is checked. The Bean Validation constraints on
+     * {@link PushDeviceTokenRequest} enforce the same rules at the API boundary.
+     */
+    private static String validateDeviceToken(@Nullable String rawToken) {
+        if (rawToken == null) {
+            throw ProblemType.INVALID_INPUT.because("Push device token is required");
         }
+        String token = rawToken.trim();
+        if (token.length() < 10 || token.length() > 4096 || !FCM_TOKEN_PATTERN.matcher(token).matches()) {
+            throw ProblemType.INVALID_INPUT.because("Invalid FCM device token");
+        }
+        return token;
     }
 
     @Override
-    public void removePushSubscription(UUID userId, String endpoint) {
-        store.deleteByUserIdAndEndpoint(userId, endpoint.trim());
+    public void removePushDeviceToken(UUID userId, String token) {
+        store.deleteByUserIdAndToken(userId, token.trim());
     }
 
     @Override
@@ -276,12 +266,12 @@ class NotificationServiceImpl implements NotificationService {
                     notificationId, actorId, actor.name(), actor.avatar(), type, referenceId, title, body, false, now);
             if (streamRegistry.isOnline(recipientId)) {
                 streamRegistry.emit(recipientId, payload);
-            } else if (type.supportsWebPush()) {
+            } else if (type.supportsPush()) {
                 offlineForPush.put(recipientId, payload);
             }
         });
         if (!offlineForPush.isEmpty()) {
-            webPush.sendBatch(offlineForPush);
+            push.sendBatch(offlineForPush);
         }
     }
 
@@ -329,99 +319,6 @@ class NotificationServiceImpl implements NotificationService {
             return null;
         }
         return clamped;
-    }
-
-    static URI validatePushEndpoint(@Nullable String rawEndpoint) {
-        if (rawEndpoint == null) {
-            throw ProblemType.INVALID_INPUT.because("Push subscription endpoint is required");
-        }
-        String trimmed = rawEndpoint.trim();
-        if (trimmed.isEmpty() || trimmed.length() > 2048) {
-            throw ProblemType.INVALID_INPUT.because("Invalid push subscription endpoint URL");
-        }
-        URI uri;
-        try {
-            uri = URI.create(trimmed);
-        } catch (IllegalArgumentException _) {
-            throw ProblemType.INVALID_INPUT.because("Invalid push subscription endpoint URL");
-        }
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
-            throw ProblemType.INVALID_INPUT.because("Push subscription endpoint must use https without userinfo");
-        }
-        int port = uri.getPort();
-        if (port != -1 && port != 443) {
-            throw ProblemType.INVALID_INPUT.because("Push subscription endpoint must use default HTTPS port");
-        }
-        String rawHost = uri.getHost();
-        if (rawHost == null || rawHost.isBlank()) {
-            throw ProblemType.INVALID_INPUT.because("Push subscription endpoint must include a valid host");
-        }
-        String host = normalizeHost(rawHost);
-        if (isDisallowedHostname(host)) {
-            throw ProblemType.INVALID_INPUT.because("Push subscription endpoint host is not allowed");
-        }
-        try {
-            for (InetAddress address : InetAddress.getAllByName(host)) {
-                if (!isPublicUnicastAddress(address)) {
-                    throw ProblemType.INVALID_INPUT.because("Push subscription endpoint must resolve to a public address");
-                }
-            }
-        } catch (UnknownHostException _) {
-            // Single-label hostnames cannot be public Web Push endpoints; external hostnames remain testable offline.
-            if (!host.contains(".")) {
-                throw ProblemType.INVALID_INPUT.because("Push subscription endpoint host is not allowed");
-            }
-        }
-        return uri;
-    }
-
-    private static String normalizeHost(String rawHost) {
-        String host = rawHost;
-        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
-            host = host.substring(1, host.length() - 1);
-        }
-        while (host.endsWith(".")) {
-            host = host.substring(0, host.length() - 1);
-        }
-        return host.toLowerCase(Locale.ROOT);
-    }
-
-    private static boolean isDisallowedHostname(String host) {
-        return host.isEmpty()
-                || host.equals("localhost")
-                || host.endsWith(".localhost")
-                || host.endsWith(".local")
-                || host.endsWith(".internal")
-                || host.endsWith(".arpa")
-                || host.endsWith(".home")
-                || host.endsWith(".lan");
-    }
-
-    private static boolean isPublicUnicastAddress(InetAddress address) {
-        if (address.isAnyLocalAddress()
-                || address.isLoopbackAddress()
-                || address.isLinkLocalAddress()
-                || address.isSiteLocalAddress()
-                || address.isMulticastAddress()) {
-            return false;
-        }
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 4) {
-            int b0 = bytes[0] & 0xFF;
-            int b1 = bytes[1] & 0xFF;
-            if (b0 == 0 || b0 >= 240) {
-                return false;
-            }
-            if (b0 == 100 && (b1 & 0xC0) == 64) {
-                return false;
-            }
-            return !(b0 == 198 && (b1 & 0xFE) == 18);
-        }
-        if (bytes.length == 16) {
-            // Unique Local IPv6 Addresses (fc00::/7)
-            return (bytes[0] & 0xFE) != 0xFC;
-        }
-        return false;
     }
 
     private static String resolveTitle(NotificationType type, @Nullable String actorName, @Nullable String providedTitle) {

@@ -53,10 +53,8 @@ services:
         sync: false
       - key: NOTIFICATIONS_PREVIOUS_INTERNAL_SECRET
         sync: false
-      # Web Push VAPID keys (RFC 8292) for offline OS push notifications.
-      - key: VAPID_PUBLIC_KEY
+      # Firebase Cloud Messaging (replaces VAPID Web Push): the service-account JSON
+      # content for project sadafm-push. Set in the Render dashboard, never in the repo.
+      # Already set (2026-12-06); declaring sync: false keeps Render from overwriting it.
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
-      - key: VAPID_PRIVATE_KEY
-        sync: false
-      - key: VAPID_SUBJECT
-        value: mailto:notifications@sadafm.app

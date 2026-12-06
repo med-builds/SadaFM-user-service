@@ -38,6 +38,9 @@ dependencies {
     implementation("io.micronaut.validation:micronaut-validation")
     implementation("jakarta.validation:jakarta.validation-api")
     implementation("io.micronaut:micronaut-http-client")
+    // Firebase Cloud Messaging (HTTP v1): OAuth2 access tokens for the service account.
+    // The SDK sender reads FIREBASE_SERVICE_ACCOUNT_JSON (Render dashboard, never the repo).
+    implementation("com.google.auth:google-auth-library-oauth2-http:1.59.0")
     compileOnly("org.projectlombok:lombok")
     runtimeOnly("ch.qos.logback:logback-classic")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")

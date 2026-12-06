@@ -1,9 +1,9 @@
 package com.sadafm.userservice.notification.web;
 
 import com.sadafm.userservice.notification.config.NotificationProperties;
-import com.sadafm.userservice.notification.dto.DeletePushSubscriptionRequest;
+import com.sadafm.userservice.notification.dto.DeletePushDeviceTokenRequest;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
-import com.sadafm.userservice.notification.dto.PushSubscriptionRequest;
+import com.sadafm.userservice.notification.dto.PushDeviceTokenRequest;
 import com.sadafm.userservice.notification.dto.UnreadCountResponse;
 import com.sadafm.userservice.notification.service.NotificationService;
 import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
@@ -46,7 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
-/** Authenticated user notification inbox, live SSE stream, and Web Push subscription endpoints. */
+/** Authenticated user notification inbox, live SSE stream, and FCM push device-token endpoints. */
 @Controller("/api/v1/notifications")
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Validated
@@ -152,21 +152,21 @@ class NotificationController {
     @Post("/push-subscriptions")
     @Status(HttpStatus.NO_CONTENT)
     @ExecuteOn(TaskExecutors.BLOCKING)
-    void registerPushSubscription(@CurrentUser UUID userId, @Body @Valid PushSubscriptionRequest request) {
-        notifications.registerPushSubscription(userId, request);
+    void registerPushDeviceToken(@CurrentUser UUID userId, @Body @Valid PushDeviceTokenRequest request) {
+        notifications.registerPushDeviceToken(userId, request);
     }
 
     @Delete("/push-subscriptions")
     @Status(HttpStatus.NO_CONTENT)
     @ExecuteOn(TaskExecutors.BLOCKING)
-    void removePushSubscription(
+    void removePushDeviceToken(
             @CurrentUser UUID userId,
-            @Nullable @Body @Valid DeletePushSubscriptionRequest body,
-            @Nullable @QueryValue String endpoint) {
-        String targetEndpoint = body != null ? body.endpoint() : endpoint;
-        if (targetEndpoint == null || targetEndpoint.isBlank()) {
-            throw ProblemType.INVALID_INPUT.because("Subscription endpoint is required");
+            @Nullable @Body @Valid DeletePushDeviceTokenRequest body,
+            @Nullable @QueryValue String token) {
+        String targetToken = body != null ? body.token() : token;
+        if (targetToken == null || targetToken.isBlank()) {
+            throw ProblemType.INVALID_INPUT.because("Push device token is required");
         }
-        notifications.removePushSubscription(userId, targetEndpoint);
+        notifications.removePushDeviceToken(userId, targetToken);
     }
 }

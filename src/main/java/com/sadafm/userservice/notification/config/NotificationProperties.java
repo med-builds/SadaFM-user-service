@@ -6,14 +6,11 @@ import io.micronaut.core.bind.annotation.Bindable;
 
 import java.time.Duration;
 
-/** Tunables and secrets for notifications, SSE streaming, deduplication, and VAPID Web Push. */
+/** Tunables and secrets for notifications, SSE streaming, deduplication, and FCM push. */
 @ConfigurationProperties("notifications")
 public record NotificationProperties(
         @Nullable String internalSecret,
         @Nullable String previousInternalSecret,
-        @Nullable String vapidPublicKey,
-        @Nullable String vapidPrivateKey,
-        @Bindable(defaultValue = "mailto:notifications@sadafm.app") String vapidSubject,
         @Bindable(defaultValue = "16") int maxPushConcurrency,
         @Bindable(defaultValue = "PT30M") Duration dedupHostLiveTtl,
         @Bindable(defaultValue = "PT5M") Duration dedupDirectInviteTtl,

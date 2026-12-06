@@ -8,7 +8,8 @@ public enum NotificationType {
     COMMENT_REPLY,
     NEW_FOLLOWER;
 
-    public boolean supportsWebPush() {
+    /** Whether this type is delivered as a push notification (FCM) to offline recipients. */
+    public boolean supportsPush() {
         return switch (this) {
             case HOST_WENT_LIVE, ROOM_DIRECT_INVITE, COMMENT_MENTION, NEW_FOLLOWER -> true;
             case COMMENT_REPLY -> false;

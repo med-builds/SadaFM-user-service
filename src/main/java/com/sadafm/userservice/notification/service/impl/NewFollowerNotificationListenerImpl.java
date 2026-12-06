@@ -51,7 +51,7 @@ class NewFollowerNotificationListenerImpl {
     @TransactionalEventListener
     void onUserDeleted(UserDeletedEvent event) {
         try {
-            store.deleteSubscriptions(event.userId());
+            store.deleteDeviceTokens(event.userId());
             store.deleteByRecipientId(event.userId());
         } catch (RuntimeException e) {
             log.warn("Could not clean up notifications for deleted user {}", event.userId(), e);

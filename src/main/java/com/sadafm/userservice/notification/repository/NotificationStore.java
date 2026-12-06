@@ -2,7 +2,7 @@ package com.sadafm.userservice.notification.repository;
 
 import com.sadafm.userservice.notification.domain.Notification;
 import com.sadafm.userservice.notification.domain.NotificationType;
-import com.sadafm.userservice.notification.domain.PushSubscription;
+import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.data.model.CursoredPageable;
@@ -22,7 +22,7 @@ import java.util.UUID;
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 public class NotificationStore {
     private final NotificationRepository notifications;
-    private final PushSubscriptionRepository subscriptions;
+    private final PushDeviceTokenRepository deviceTokens;
     private final NotificationBulkRepository bulkNotifications;
 
     public long countByRecipientIdAndReadFalse(UUID recipientId) {
@@ -69,25 +69,25 @@ public class NotificationStore {
         return notifications.deleteByRecipientIdAndTypeIn(recipientId, types);
     }
 
-    public void saveSubscription(UUID id, UUID userId, String endpoint, String p256dhKey, String authSecret,
+    public void saveDeviceToken(UUID id, UUID userId, String token,
                 @Nullable String platform, Instant createdAt) {
-        subscriptions.upsert(id, userId, endpoint, p256dhKey, authSecret, platform, createdAt);
+        deviceTokens.upsert(id, userId, token, platform, createdAt);
     }
 
-    public int deleteByUserIdAndEndpoint(UUID userId, String endpoint) {
-        return subscriptions.deleteByUserIdAndEndpoint(userId, endpoint);
+    public int deleteByUserIdAndToken(UUID userId, String token) {
+        return deviceTokens.deleteByUserIdAndToken(userId, token);
     }
 
-    public int deleteSubscriptions(UUID userId) {
-        return subscriptions.deleteByUserId(userId);
+    public int deleteDeviceTokens(UUID userId) {
+        return deviceTokens.deleteByUserId(userId);
     }
 
-    public List<PushSubscription> findSubscriptions(Collection<UUID> userIds) {
-        return subscriptions.findByUserIdIn(userIds);
+    public List<PushDeviceToken> findDeviceTokens(Collection<UUID> userIds) {
+        return deviceTokens.findByUserIdIn(userIds);
     }
 
-    public int deleteEndpoints(Collection<String> endpoints) {
-        return subscriptions.deleteByEndpointIn(endpoints);
+    public int deleteTokens(Collection<String> tokens) {
+        return deviceTokens.deleteByTokenIn(tokens);
     }
 
     public record BatchInsertResult(Map<UUID, UUID> insertedIds, boolean deduplicated) {}

@@ -38,7 +38,7 @@ class NotificationsApiTest extends ApiTestBase {
     NotificationRepository notificationRepository;
 
     @Inject
-    PushSubscriptionRepository pushSubscriptionRepository;
+    PushDeviceTokenRepository pushDeviceTokenRepository;
 
     @Inject
     NotificationService notificationService;
@@ -58,7 +58,7 @@ class NotificationsApiTest extends ApiTestBase {
     @BeforeEach
     void clearNotifications() {
         notificationRepository.deleteAll();
-        pushSubscriptionRepository.deleteAll();
+        pushDeviceTokenRepository.deleteAll();
     }
 
     @Test
@@ -198,28 +198,24 @@ class NotificationsApiTest extends ApiTestBase {
     }
 
     @Test
-    void pushSubscriptionUpsertAndDeleteAreIdempotent() {
+    void pushDeviceTokenUpsertAndDeleteAreIdempotent() {
         register("alice");
-        String endpoint = "https://fcm.googleapis.com/fcm/send/test-sub-1";
+        String token = "dQw4_test_token:APA91bHk-abcDEF123_456";
         send(HttpRequest.POST("/api/v1/notifications/push-subscriptions", Map.of(
-                "endpoint", endpoint,
-                "p256dh", "BOr6kG9V9N2_example_p256dh_key",
-                "auth", "example_auth_secret",
+                "token", token,
                 "platform", "web")), "alice");
-        assertEquals(1, pushSubscriptionRepository.findByUserIdIn(List.of(id("alice"))).size());
+        assertEquals(1, pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice"))).size());
 
-        // Upsert with updated keys overwrites existing endpoint row
+        // Upsert with a new platform overwrites the existing token row
         send(HttpRequest.POST("/api/v1/notifications/push-subscriptions", Map.of(
-                "endpoint", endpoint,
-                "p256dh", "BOr6kG9V9N2_updated_p256dh_key",
-                "auth", "updated_auth_secret",
+                "token", token,
                 "platform", "ios-pwa")), "alice");
-        var subs = pushSubscriptionRepository.findByUserIdIn(List.of(id("alice")));
-        assertEquals(1, subs.size());
-        assertEquals("ios-pwa", subs.getFirst().platform());
+        var tokens = pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice")));
+        assertEquals(1, tokens.size());
+        assertEquals("ios-pwa", tokens.getFirst().platform());
 
-        send(HttpRequest.DELETE("/api/v1/notifications/push-subscriptions", Map.of("endpoint", endpoint)), "alice");
-        assertTrue(pushSubscriptionRepository.findByUserIdIn(List.of(id("alice"))).isEmpty());
+        send(HttpRequest.DELETE("/api/v1/notifications/push-subscriptions", Map.of("token", token)), "alice");
+        assertTrue(pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice"))).isEmpty());
     }
 
     @Test

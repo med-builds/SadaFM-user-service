@@ -1,7 +1,7 @@
 package com.sadafm.userservice.notification.service;
 
 import com.sadafm.userservice.notification.dto.InternalDispatchNotificationRequest;
-import com.sadafm.userservice.notification.dto.PushSubscriptionRequest;
+import com.sadafm.userservice.notification.dto.PushDeviceTokenRequest;
 import com.sadafm.userservice.notification.dto.DispatchNotificationResponse;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
 import io.micronaut.core.annotation.Nullable;
@@ -36,9 +36,9 @@ public interface NotificationService {
 
     List<NotificationResponse> replayMissed(@NotNull UUID recipientId, @NotBlank String lastEventId);
 
-    void registerPushSubscription(@NotNull UUID userId, @Valid @NotNull PushSubscriptionRequest request);
+    void registerPushDeviceToken(@NotNull UUID userId, @Valid @NotNull PushDeviceTokenRequest request);
 
-    void removePushSubscription(@NotNull UUID userId, @NotBlank String endpoint);
+    void removePushDeviceToken(@NotNull UUID userId, @NotBlank String token);
 
     DispatchNotificationResponse dispatchInternal(@Valid @NotNull InternalDispatchNotificationRequest request);
 
