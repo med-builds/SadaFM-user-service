@@ -224,8 +224,11 @@ class FcmPushServiceImpl implements PushService {
             return null;
         }
         try {
-            String projectId = objectMapper.readTree(serviceAccountJson).path("project_id").asText(null);
-            return projectId == null || projectId.isBlank() ? null : projectId;
+            // Micronaut Serde's ObjectMapper has no readTree(); decode to a Map instead.
+            Object decoded = objectMapper.readValue(serviceAccountJson, Map.class);
+            Object projectId = decoded instanceof Map<?, ?> map ? map.get("project_id") : null;
+            String value = projectId instanceof String s ? s : null;
+            return value == null || value.isBlank() ? null : value;
         } catch (IOException e) {
             log.warn("Ignoring invalid FIREBASE_SERVICE_ACCOUNT_JSON: {}", e.getMessage());
             return null;
@@ -279,8 +282,12 @@ class FcmPushServiceImpl implements PushService {
             return null;
         }
         try {
-            String status = ObjectMapper.getDefault().readTree(responseBody).path("error").path("status").asText(null);
-            return status == null || status.isBlank() ? null : status;
+            // Micronaut Serde's ObjectMapper has no readTree(); decode to a Map instead.
+            Object decoded = ObjectMapper.getDefault().readValue(responseBody, Map.class);
+            Object error = decoded instanceof Map<?, ?> map ? map.get("error") : null;
+            Object status = error instanceof Map<?, ?> errorMap ? errorMap.get("status") : null;
+            String value = status instanceof String s ? s : null;
+            return value == null || value.isBlank() ? null : value;
         } catch (IOException e) {
             return null;
         }

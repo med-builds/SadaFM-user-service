@@ -27,6 +27,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FcmPushServiceTest {
 
+    /**
+     * Decode a JSON object body with Micronaut Serde's ObjectMapper
+     * (it has no readTree(); Map decoding is the equivalent).
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readJson(byte[] body) throws Exception {
+        return (Map<String, Object>) ObjectMapper.getDefault().readValue(body, Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> child(Map<String, Object> map, String key) {
+        Object value = map.get(key);
+        return value instanceof Map<?, ?> child ? (Map<String, Object>) child : Map.of();
+    }
+
     @Test
     void sendsFcmMessagesCapsConcurrencyAt16AndRemovesUnregisteredTokens() throws Exception {
         List<PushDeviceToken> stored = new ArrayList<>();
@@ -85,10 +100,10 @@ class FcmPushServiceTest {
                         assertEquals("sadafm-push", projectId);
                         assertEquals("test-access-token", accessToken);
                         // Body is the FCM HTTP v1 message for this token.
-                        var message = ObjectMapper.getDefault().readTree(body).path("message");
-                        assertEquals(token, message.path("token").asText());
-                        assertEquals("Alice is live", message.path("notification").path("title").asText());
-                        assertEquals("/room/" + roomId, message.path("data").path("url").asText());
+                        var message = child(readJson(body), "message");
+                        assertEquals(token, message.get("token"));
+                        assertEquals("Alice is live", child(message, "notification").get("title"));
+                        assertEquals("/room/" + roomId, child(message, "data").get("url"));
                         Thread.sleep(15);
                         delivered.incrementAndGet();
                         return token.endsWith("_0:APA91bHk-abcDEF123_456")
@@ -162,16 +177,16 @@ class FcmPushServiceTest {
 
             var follower = new NotificationResponse(UUID.randomUUID(), UUID.randomUUID(), "Nadia", null,
                     NotificationType.NEW_FOLLOWER, null, "Nadia followed you", null, false, Instant.now());
-            var followerJson = ObjectMapper.getDefault().readTree(service.buildFcmMessage("tok", follower));
-            assertEquals("/people?q=Nadia", followerJson.path("message").path("data").path("url").asText());
+            var followerJson = readJson(service.buildFcmMessage("tok", follower));
+            assertEquals("/people?q=Nadia", child(child(followerJson, "message"), "data").get("url"));
 
             UUID roomId = UUID.randomUUID();
             var live = new NotificationResponse(UUID.randomUUID(), UUID.randomUUID(), "Alice", null,
                     NotificationType.HOST_WENT_LIVE, roomId, "Alice is live", "Join now", false, Instant.now());
-            var liveJson = ObjectMapper.getDefault().readTree(service.buildFcmMessage("tok", live));
-            assertEquals("/room/" + roomId, liveJson.path("message").path("data").path("url").asText());
+            var liveJson = readJson(service.buildFcmMessage("tok", live));
+            assertEquals("/room/" + roomId, child(child(liveJson, "message"), "data").get("url"));
             assertEquals("/room/" + roomId,
-                    liveJson.path("message").path("webpush").path("fcm_options").path("link").asText());
+                    child(child(child(liveJson, "message"), "webpush"), "fcm_options").get("link"));
         }
     }
 
