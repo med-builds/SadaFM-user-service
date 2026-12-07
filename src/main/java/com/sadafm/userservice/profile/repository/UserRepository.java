@@ -1,7 +1,6 @@
 package com.sadafm.userservice.profile.repository;
 
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
-import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.User;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
@@ -24,7 +23,7 @@ interface UserRepository extends CrudRepository<User, UUID> {
     Optional<User> findByIdForUpdate(UUID id);
 
     @Query("SELECT gender FROM user_service.users WHERE id = :userId")
-    Optional<Gender> findGender(UUID userId);
+    Optional<String> findGender(UUID userId);
 
     /** When this user last changed their username; empty if they never did. */
     @Query("SELECT username_changed_at FROM user_service.users WHERE id = :userId")

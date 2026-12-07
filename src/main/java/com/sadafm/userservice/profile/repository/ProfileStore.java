@@ -69,7 +69,7 @@ public class ProfileStore {
     }
 
     public Optional<Gender> findGender(UUID userId) {
-        return users.findGender(userId);
+        return users.findGender(userId).map(Gender::valueOf);
     }
 
     public User save(User entity) {
