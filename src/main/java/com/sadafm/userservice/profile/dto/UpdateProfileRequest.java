@@ -1,6 +1,7 @@
 package com.sadafm.userservice.profile.dto;
 
 import com.sadafm.userservice.profile.config.VisibleText;
+import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.shared.config.UserConstants;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
@@ -27,5 +28,6 @@ public record UpdateProfileRequest(
         @Nullable @Pattern(regexp = UserConstants.OPTIONAL_COUNTRY_PATTERN, message = "must be an ISO 3166-1 alpha-2 code such as MA") String countryCode,
         @Nullable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String nativeLanguage,
         @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages,
-        @Nullable @Pattern(regexp = UserConstants.USERNAME_PATTERN, message = "must be 3-30 lowercase letters, digits, '_' or '.'") String username) {
+        @Nullable @Pattern(regexp = UserConstants.USERNAME_PATTERN, message = "must be 3-30 lowercase letters, digits, '_' or '.'") String username,
+        @Nullable Gender gender) {
 }

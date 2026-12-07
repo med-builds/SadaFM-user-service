@@ -2,6 +2,7 @@ package com.sadafm.userservice.profile.repository;
 
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.User;
+import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.UserAvatar;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import jakarta.inject.Singleton;
@@ -65,6 +66,10 @@ public class ProfileStore {
 
     public Optional<User> findById(UUID id) {
         return users.findById(id);
+    }
+
+    public Optional<Gender> findGender(UUID userId) {
+        return users.findGender(userId);
     }
 
     public User save(User entity) {

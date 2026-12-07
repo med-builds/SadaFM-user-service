@@ -1,6 +1,7 @@
 package com.sadafm.userservice.profile.service;
 
 import com.sadafm.userservice.profile.domain.User;
+import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
 import com.sadafm.userservice.profile.dto.UpdateProfileRequest;
@@ -31,6 +32,8 @@ public interface UserService {
 
     /** The user, read through the cache; a missing or unknown id is the same 404 everywhere. */
     User getRequiredUser(@NonNull UUID userId);
+
+    @Nullable Gender findGender(@NonNull UUID userId);
 
     /**
      * Many users at once, in the order asked, duplicates collapsed and unknown ids left out. The cache is read in one pipelined round

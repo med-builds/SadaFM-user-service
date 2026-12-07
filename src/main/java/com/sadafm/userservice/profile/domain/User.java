@@ -24,15 +24,21 @@ public record User(
         @Nullable String avatarUrl,
         @Nullable String countryCode,
         String nativeLanguage,
+        @Nullable Gender gender,
         UserStatus status,
         @DateCreated Instant createdAt,
         @DateUpdated Instant updatedAt) {
 
+    public User(UUID id, String username, String displayName, @Nullable String bio, @Nullable String avatarUrl,
+                @Nullable String countryCode, String nativeLanguage, UserStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, username, displayName, bio, avatarUrl, countryCode, nativeLanguage, null, status, createdAt, updatedAt);
+    }
+
     /** A new, unsaved user: the timestamps are filled in by Micronaut Data when it is inserted. */
     public static User register(UUID id, String username, String displayName, @Nullable String bio, @Nullable String avatarUrl,
-                                @Nullable String countryCode, String nativeLanguage) {
+                                @Nullable String countryCode, String nativeLanguage, Gender gender) {
         return new User(id, username, displayName.strip(), blankToNull(bio), blankToNull(avatarUrl), blankToNull(countryCode),
-                nativeLanguage, UserStatus.ACTIVE, null, null);
+                nativeLanguage, gender, UserStatus.ACTIVE, null, null);
     }
 
     /**
@@ -40,19 +46,20 @@ public record User(
      * an empty string clears it.
      */
     public User withProfile(@Nullable String newUsername, @Nullable String newDisplayName, @Nullable String newBio, @Nullable String newAvatarUrl,
-                            @Nullable String newCountryCode, @Nullable String newNativeLanguage) {
+                            @Nullable String newCountryCode, @Nullable String newNativeLanguage, @Nullable Gender newGender) {
         return new User(id, newUsername == null ? username : newUsername,
                 newDisplayName == null ? displayName : newDisplayName.strip(),
                 newBio == null ? bio : blankToNull(newBio),
                 newAvatarUrl == null ? avatarUrl : blankToNull(newAvatarUrl),
                 newCountryCode == null ? countryCode : blankToNull(newCountryCode),
                 newNativeLanguage == null ? nativeLanguage : newNativeLanguage,
+                newGender == null ? gender : newGender,
                 status, createdAt, updatedAt);
     }
 
     /** The same user with this picture, which may be an uploaded one's address. */
     public User withAvatar(String newAvatarUrl) {
-        return withProfile(null, null, null, newAvatarUrl, null, null);
+        return withProfile(null, null, null, newAvatarUrl, null, null, null);
     }
 
     public boolean isActive() {

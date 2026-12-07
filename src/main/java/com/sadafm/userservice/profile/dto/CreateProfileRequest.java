@@ -1,6 +1,7 @@
 package com.sadafm.userservice.profile.dto;
 
 import com.sadafm.userservice.profile.config.VisibleText;
+import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.shared.config.UserConstants;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
@@ -28,5 +29,6 @@ public record CreateProfileRequest(
         @Nullable @Size(max = 500) @Pattern(regexp = UserConstants.AVATAR_PATTERN, message = "must be an https URL or an app path such as /avatars/a.svg") String avatarUrl,
         @Nullable @Pattern(regexp = UserConstants.COUNTRY_PATTERN, message = "must be an ISO 3166-1 alpha-2 code such as MA") String countryCode,
         @NotBlank @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String nativeLanguage,
+        @NotNull Gender gender,
         @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages) {
 }

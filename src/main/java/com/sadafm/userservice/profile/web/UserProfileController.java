@@ -60,17 +60,19 @@ class UserProfileController {
     @Post("/me")
     HttpResponse<UserProfileResponse> createProfile(@CurrentUser UUID userId, @Body @Valid CreateProfileRequest request) {
         UserProfileResponse profile = users.createProfile(userId, request);
-        return HttpResponse.created(profile, URI.create("/api/v1/users/" + profile.id()));
+        return HttpResponse.created(profile.withGender(request.gender()), URI.create("/api/v1/users/" + profile.id()));
     }
 
     @Get("/me")
     UserProfileResponse getMyProfile(@CurrentUser UUID userId) {
-        return users.getProfile(userId).withSocialStats(graph.stats(userId, userId));
+        return users.getProfile(userId).withSocialStats(graph.stats(userId, userId))
+                .withGender(users.findGender(userId));
     }
 
     @Patch("/me")
     UserProfileResponse updateMyProfile(@CurrentUser UUID userId, @Body @Valid UpdateProfileRequest request) {
-        return users.updateProfile(userId, request);
+        UserProfileResponse profile = users.updateProfile(userId, request);
+        return profile.withGender(request.gender() == null ? users.findGender(userId) : request.gender());
     }
 
     /** Deletes the caller's account and everything that hangs off it, plus the Auth0 identity if configured. Idempotent. */

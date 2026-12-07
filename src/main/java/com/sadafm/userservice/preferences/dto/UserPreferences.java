@@ -21,9 +21,10 @@ public record UserPreferences(
         @JsonInclude(JsonInclude.Include.ALWAYS)
         @Nullable @Size(max = 25) List<@NotNull @Pattern(regexp = "[a-z]{2,3}([_-][a-zA-Z0-9]{2,8})*") String> roomLanguages,
         @Nullable @Valid Notifications notifications,
-        @Nullable @Valid Privacy privacy) {
+        @Nullable @Valid Privacy privacy,
+        @Nullable @Valid Engagement engagement) {
 
-    public static final UserPreferences DEFAULT = new UserPreferences(null, null, null, null, null);
+    public static final UserPreferences DEFAULT = new UserPreferences(null, null, null, null, null, null);
 
     public UserPreferences {
         theme = theme == null ? Theme.SYSTEM : theme;
@@ -31,6 +32,7 @@ public record UserPreferences(
         roomLanguages = roomLanguages == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(roomLanguages));
         notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null) : notifications;
         privacy = privacy == null ? new Privacy(null, null) : privacy;
+        engagement = engagement == null ? new Engagement(null, null) : engagement;
     }
 
     @Serdeable
@@ -75,6 +77,20 @@ public record UserPreferences(
         public Privacy {
             allowRoomInvites = allowRoomInvites == null ? RoomInvites.EVERYONE : allowRoomInvites;
             showOnlineStatus = showOnlineStatus == null || showOnlineStatus;
+        }
+    }
+
+    @Serdeable
+    public record Engagement(
+            @Nullable Boolean personalizationEnabled,
+            @JsonInclude(JsonInclude.Include.ALWAYS)
+            @Nullable @Size(max = 15) List<@NotNull @Pattern(
+                    regexp = "science|geography|history|tech|film_tv|music|books_language|sports|animals|food|daily_life|work_study|relationships|hobbies|wellness") String> preferredCategories) {
+        public Engagement {
+            personalizationEnabled = personalizationEnabled != null && personalizationEnabled;
+            preferredCategories = preferredCategories == null
+                    ? List.of()
+                    : preferredCategories.stream().distinct().toList();
         }
     }
 }
