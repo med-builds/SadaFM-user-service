@@ -118,7 +118,7 @@ class NotificationController {
     @Get(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM)
     Flux<Event<?>> stream(@CurrentUser UUID userId, @Nullable @Header("Last-Event-ID") String lastEventId) {
         return Flux.defer(() -> {
-            Sinks.Many<Event<NotificationResponse>> sink = streamRegistry.register(userId);
+            Sinks.Many<Event<?>> sink = streamRegistry.register(userId);
             Set<UUID> replayedIds = ConcurrentHashMap.newKeySet();
 
             Flux<Event<NotificationResponse>> replayFlux = (lastEventId == null || lastEventId.isBlank())
@@ -137,8 +137,9 @@ class NotificationController {
                                 return Flux.empty();
                             });
 
-            Flux<Event<NotificationResponse>> liveFlux = sink.asFlux()
-                    .filter(event -> event.getData() == null || !replayedIds.contains(event.getData().id()));
+            Flux<Event<?>> liveFlux = sink.asFlux()
+                    .filter(event -> !(event.getData() instanceof NotificationResponse item)
+                            || !replayedIds.contains(item.id()));
 
             Flux<Event<?>> heartbeats = Flux.interval(properties.sseHeartbeatInterval())
                     .map(_ -> Event.of("").comment("ping"));
