@@ -121,7 +121,7 @@ class NotificationController {
             Sinks.Many<Event<?>> sink = streamRegistry.register(userId);
             Set<UUID> replayedIds = ConcurrentHashMap.newKeySet();
 
-            Flux<Event<NotificationResponse>> replayFlux = (lastEventId == null || lastEventId.isBlank())
+            Flux<Event<?>> replayFlux = (lastEventId == null || lastEventId.isBlank())
                     ? Flux.empty()
                     : Flux.defer(() -> {
                                 List<NotificationResponse> missed = notifications.replayMissed(userId, lastEventId);
@@ -129,7 +129,7 @@ class NotificationController {
                                 return Flux.fromIterable(missed);
                             })
                             .subscribeOn(blockingScheduler)
-                            .map(item -> Event.of(item)
+                            .<Event<?>>map(item -> Event.of(item)
                                     .name("notification")
                                     .id(NotificationService.formatSseEventId(item)))
                             .onErrorResume(e -> {
