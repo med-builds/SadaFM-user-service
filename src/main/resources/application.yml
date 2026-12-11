@@ -41,6 +41,7 @@ dpop:
   public-origins:
     - https://sadafm.com
     - https://www.sadafm.com
+    - https://jtalk-mocha.vercel.app
     - https://sadafm-user-service.onrender.com
   max-proof-age: PT60S
   future-leeway: PT30S
