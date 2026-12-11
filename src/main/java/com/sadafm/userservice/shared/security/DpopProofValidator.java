@@ -129,9 +129,15 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
     }
 
     private boolean validateProof(Claims claims, HttpRequest<?> request) throws ParseException, JOSEException {
-        // 1. The access token must arrive as DPoP, not Bearer.
-        String accessToken = accessToken(request);
+        // 1. Scheme. Transition mode (dpop.require=false) still accepts a plain, unbound Bearer
+        // token so existing sessions survive rollout; a DPoP-bound token (cnf.jkt present) sent
+        // as Bearer is a downgrade and is always rejected. Strict mode requires DPoP.
+        String accessToken = accessToken(request, "DPoP");
         if (accessToken == null) {
+            boolean bearer = accessToken(request, "Bearer") != null;
+            if (bearer && !properties.require() && !hasCnfJkt(claims)) {
+                return true;
+            }
             LOG.debug("DPoP proof rejected: authorization scheme is not DPoP");
             return false;
         }
@@ -193,9 +199,10 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
             return false;
         }
 
-        // 9. The proof is for this URI (public host, ignoring query and fragment).
-        String expectedHtu = expectedHtu(request);
-        if (!uriEquals(htu, expectedHtu)) {
+        // 9. The proof is for this URI: path must match, origin must be an allowlisted public
+        // origin (DPOP_PUBLIC_ORIGINS) or the forwarded-host-resolved origin. This survives
+        // Vercel/Render rewriting X-Forwarded-Host, the suspected 30 Nov failure.
+        if (!htuMatches(htu, request)) {
             LOG.debug("DPoP proof rejected: htu is not this request's URI");
             return false;
         }
@@ -228,14 +235,14 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
     }
 
     /** The raw access token, or null unless the request carries exactly one {@code Authorization: DPoP <token>} header. */
-    private static String accessToken(HttpRequest<?> request) {
+    private static String accessToken(HttpRequest<?> request, String scheme) {
         List<String> authorization = request.getHeaders().getAll(HttpHeaders.AUTHORIZATION);
         if (authorization.size() != 1) {
             return null;
         }
         String value = authorization.get(0);
         int space = value.indexOf(' ');
-        if (space <= 0 || !"DPoP".equalsIgnoreCase(value.substring(0, space))) {
+        if (space <= 0 || !scheme.equalsIgnoreCase(value.substring(0, space))) {
             return null;
         }
         String token = value.substring(space + 1);
@@ -278,6 +285,31 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
             return new Ed25519Verifier(octetKeyPair);
         }
         return null;
+    }
+
+
+    private boolean htuMatches(String htu, HttpRequest<?> request) {
+        String rawPath = request.getUri().getRawPath();
+        String path = rawPath != null ? rawPath : request.getPath();
+        List<String> origins = properties.publicOrigins();
+        if (origins != null) {
+            for (String origin : origins) {
+                if (origin != null && !origin.isBlank()
+                        && uriEquals(htu, origin.trim().replaceAll("/+$", "") + path)) {
+                    return true;
+                }
+            }
+        }
+        return uriEquals(htu, expectedHtu(request));
+    }
+
+    private static boolean hasCnfJkt(Claims claims) {
+        Object cnf = claims.get("cnf");
+        if (cnf instanceof Map<?, ?> map) {
+            Object jkt = map.get("jkt");
+            return jkt instanceof String s && !s.isBlank();
+        }
+        return cnf instanceof String json && json.contains("\"jkt\"");
     }
 
     /** The URI this request was made to, as the browser saw it: the public host resolved from the forwarded headers, plus the path. */

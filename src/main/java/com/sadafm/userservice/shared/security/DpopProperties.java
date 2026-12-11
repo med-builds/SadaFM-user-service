@@ -10,6 +10,10 @@ import java.util.List;
 @ConfigurationProperties("dpop")
 public record DpopProperties(
         @Bindable(defaultValue = "false") boolean enabled,
+        /* Transition mode: false accepts plain Bearer (unbound) tokens alongside DPoP; true requires DPoP. Flip only after the frontend is live everywhere. */
+        @Bindable(defaultValue = "false") boolean require,
+        /* Public origins a proof htu may name (comma-separated in DPOP_PUBLIC_ORIGINS). Empty = trust forwarded-host resolution only. */
+        @Bindable(defaultValue = "") List<String> publicOrigins,
         /* A proof older than this is rejected: proofs are minted per request, so a minute is generous and bounds replay. */
         @Bindable(defaultValue = "PT60S") Duration maxProofAge,
         /* How far in the future a proof's {@code iat} may be, for clock skew between the browser and this service. */
