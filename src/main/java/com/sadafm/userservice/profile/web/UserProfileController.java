@@ -92,7 +92,7 @@ class UserProfileController {
 
     @Get("/{userId}")
     UserProfileResponse getProfile(@CurrentUser UUID viewerId, UUID userId, @Nullable @QueryValue String expand) {
-        UserProfileResponse profile = users.getProfile(userId);
+        UserProfileResponse profile = users.getProfile(viewerId, userId);
         return "socialStats".equalsIgnoreCase(expand) ? profile.withSocialStats(graph.stats(viewerId, userId)) : profile;
     }
 

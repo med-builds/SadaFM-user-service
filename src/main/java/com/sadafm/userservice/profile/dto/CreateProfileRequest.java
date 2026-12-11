@@ -2,6 +2,9 @@ package com.sadafm.userservice.profile.dto;
 
 import com.sadafm.userservice.profile.config.VisibleText;
 import com.sadafm.userservice.profile.domain.Gender;
+import com.sadafm.userservice.profile.domain.Interest;
+import com.sadafm.userservice.profile.domain.LearningObjective;
+import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.shared.config.UserConstants;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
@@ -30,5 +33,9 @@ public record CreateProfileRequest(
         @Nullable @Pattern(regexp = UserConstants.COUNTRY_PATTERN, message = "must be an ISO 3166-1 alpha-2 code such as MA") String countryCode,
         @NotBlank @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String nativeLanguage,
         @NotNull Gender gender,
-        @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages) {
+        @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages,
+        @Nullable @Size(max = ProfileDetailsService.MAX_INTERESTS) List<@NotNull Interest> interests,
+        @Nullable @Size(max = ProfileDetailsService.MAX_OBJECTIVES) List<@NotNull LearningObjective> learningObjectives,
+        @Nullable @Size(max = ProfileDetailsService.MAX_AVAILABILITY_ENTRIES) List<@NotNull @Valid AvailabilityEntry> availability,
+        @Nullable @Size(max = 64) String timezone) {
 }

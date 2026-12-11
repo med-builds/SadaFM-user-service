@@ -192,7 +192,7 @@ class NotificationServiceSecurityTest {
     private static NotificationProperties defaultProps() {
         return new NotificationProperties(
                 "sec", null,
-                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24),
+                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
                 Duration.ofSeconds(25), 14, 30);
     }
 }

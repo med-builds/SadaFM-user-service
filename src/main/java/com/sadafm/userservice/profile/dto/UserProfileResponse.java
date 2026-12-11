@@ -2,6 +2,8 @@ package com.sadafm.userservice.profile.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.profile.domain.Gender;
+import com.sadafm.userservice.profile.domain.Interest;
+import com.sadafm.userservice.profile.domain.LearningObjective;
 import com.sadafm.userservice.social.dto.SocialStatsResponse;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
@@ -24,7 +26,12 @@ public record UserProfileResponse(
         @JsonInclude(JsonInclude.Include.ALWAYS) List<LanguageEntryResponse> learningLanguages,
         Instant createdAt,
         @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable SocialStatsResponse socialStats,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Gender gender) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Gender gender,
+        @JsonInclude(JsonInclude.Include.ALWAYS) List<Interest> interests,
+        @JsonInclude(JsonInclude.Include.ALWAYS) List<LearningObjective> learningObjectives,
+        @JsonInclude(JsonInclude.Include.ALWAYS) List<AvailabilityEntry> availability,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String timezone,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable MatchExplanationResponse matchExplanation) {
 
     public UserProfileResponse(
             UUID id,
@@ -38,16 +45,24 @@ public record UserProfileResponse(
             List<LanguageEntryResponse> learningLanguages,
             Instant createdAt) {
         this(id, username, displayName, bio, avatarUrl, countryCode, nativeLanguage,
-                nativeLanguages, learningLanguages, createdAt, null, null);
+                nativeLanguages, learningLanguages, createdAt, null, null, List.of(), List.of(), List.of(), null, null);
     }
 
     public UserProfileResponse withSocialStats(SocialStatsResponse stats) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
-                nativeLanguage, nativeLanguages, learningLanguages, createdAt, stats, gender);
+                nativeLanguage, nativeLanguages, learningLanguages, createdAt, stats, gender,
+                interests, learningObjectives, availability, timezone, matchExplanation);
     }
 
     public UserProfileResponse withGender(@Nullable Gender value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
-                nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, value);
+                nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, value,
+                interests, learningObjectives, availability, timezone, matchExplanation);
+    }
+
+    public UserProfileResponse withMatchExplanation(@Nullable MatchExplanationResponse value) {
+        return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
+                nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
+                interests, learningObjectives, availability, timezone, value);
     }
 }

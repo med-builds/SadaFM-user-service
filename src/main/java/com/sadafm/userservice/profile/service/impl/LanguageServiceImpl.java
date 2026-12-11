@@ -6,10 +6,13 @@ import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import com.sadafm.userservice.profile.dto.AddLanguageRequest;
 import com.sadafm.userservice.profile.dto.ApiMapper;
+import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
+import com.sadafm.userservice.profile.dto.MatchExplanationResponse;
 import com.sadafm.userservice.profile.dto.LanguageMatrixResponse;
 import com.sadafm.userservice.profile.dto.UserPageResponse;
 import com.sadafm.userservice.profile.repository.ProfileStore;
 import com.sadafm.userservice.profile.service.LanguageService;
+import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserProperties;
@@ -19,7 +22,10 @@ import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -31,6 +37,7 @@ class LanguageServiceImpl implements LanguageService {
 
     private final UserService userService;
     private final ProfileStore store;
+    private final ProfileDetailsService details;
     private final ApiMapper mapper;
     private final UserProperties properties;
 
@@ -115,9 +122,24 @@ class LanguageServiceImpl implements LanguageService {
                 : store.findMatchesAfter(viewerId, learns, speaks, afterCreatedAt, afterId, limit);
         boolean hasNext = rows.size() > size;
         List<DiscoveredUser> page = hasNext ? rows.subList(0, size) : rows;
+        // Cursor from the oldest fetched row, before ranking: sorting the page must not move the keyset boundary.
         DiscoveredUser last = page.isEmpty() ? null : page.getLast();
-        return new UserPageResponse(mapper.toDiscoveries(page), hasNext,
+        Map<UUID, MatchExplanationResponse> explanations =
+                details.explainMatches(viewerId, page.stream().map(DiscoveredUser::id).toList());
+        List<DiscoveredUser> ranked = new ArrayList<>(page);
+        ranked.sort(Comparator
+                .comparingInt((DiscoveredUser row) -> scoreOf(explanations.get(row.id()))).reversed()
+                .thenComparing(DiscoveredUser::createdAt, Comparator.reverseOrder())
+                .thenComparing(DiscoveredUser::id, Comparator.reverseOrder()));
+        List<DiscoveredUserResponse> content = ranked.stream()
+                .map(row -> mapper.toDiscovery(row).withMatchExplanation(explanations.get(row.id())))
+                .toList();
+        return new UserPageResponse(content, hasNext,
                 hasNext ? last.createdAt() : null, hasNext ? last.id() : null);
+    }
+
+    private static int scoreOf(@Nullable MatchExplanationResponse explanation) {
+        return explanation == null ? -1 : explanation.score();
     }
 
     private LanguageMatrixResponse matrix(UUID userId) {

@@ -2,9 +2,11 @@ package com.sadafm.userservice.profile.repository;
 
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.User;
+import com.sadafm.userservice.profile.domain.UserTimezone;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.repository.CrudRepository;
 
 import java.time.Instant;
@@ -24,6 +26,15 @@ interface UserRepository extends CrudRepository<User, UUID> {
 
     @Query("SELECT gender FROM user_service.users WHERE id = :userId")
     Optional<String> findGender(UUID userId);
+
+    @Query("SELECT timezone FROM user_service.users WHERE id = :userId")
+    Optional<String> findTimezone(UUID userId);
+
+    @Query(value = "SELECT id, timezone FROM user_service.users WHERE id IN (:userIds)", nativeQuery = true)
+    List<UserTimezone> findTimezonesByIdIn(Collection<UUID> userIds);
+
+    @Query("UPDATE user_service.users SET timezone = :timezone WHERE id = :userId")
+    void updateTimezone(UUID userId, @Nullable String timezone);
 
     /** When this user last changed their username; empty if they never did. */
     @Query("SELECT username_changed_at FROM user_service.users WHERE id = :userId")

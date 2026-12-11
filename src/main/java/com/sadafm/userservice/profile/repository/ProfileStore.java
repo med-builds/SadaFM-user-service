@@ -4,7 +4,11 @@ import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.UserAvatar;
+import com.sadafm.userservice.profile.domain.UserAvailability;
+import com.sadafm.userservice.profile.domain.UserInterest;
 import com.sadafm.userservice.profile.domain.UserLanguage;
+import com.sadafm.userservice.profile.domain.UserLearningObjective;
+import com.sadafm.userservice.profile.domain.UserTimezone;
 import jakarta.inject.Singleton;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +26,9 @@ public class ProfileStore {
     private final UserRepository users;
     private final UserLanguageRepository languages;
     private final UserAvatarRepository avatars;
+    private final UserInterestRepository interests;
+    private final UserLearningObjectiveRepository objectives;
+    private final UserAvailabilityRepository availability;
     private final UserRedisRepository cache;
 
     public boolean existsByUsername(String username) {
@@ -118,6 +125,57 @@ public class ProfileStore {
 
     public void deleteAvatar(UUID id) {
         avatars.deleteById(id);
+    }
+
+    public List<UserInterest> findInterestsByUserIdIn(Collection<UUID> userIds) {
+        return interests.findByUserIdIn(userIds);
+    }
+
+    public List<UserLearningObjective> findObjectivesByUserIdIn(Collection<UUID> userIds) {
+        return objectives.findByUserIdIn(userIds);
+    }
+
+    public List<UserAvailability> findAvailabilityByUserIdIn(Collection<UUID> userIds) {
+        return availability.findByUserIdIn(userIds);
+    }
+
+    public void replaceInterests(UUID userId, List<UserInterest> rows) {
+        interests.deleteByUserId(userId);
+        rows.forEach(interests::save);
+    }
+
+    public void replaceObjectives(UUID userId, List<UserLearningObjective> rows) {
+        objectives.deleteByUserId(userId);
+        rows.forEach(objectives::save);
+    }
+
+    public void replaceAvailability(UUID userId, List<UserAvailability> rows) {
+        availability.deleteByUserId(userId);
+        rows.forEach(availability::save);
+    }
+
+    /** The stored IANA timezone, read like the private gender: it is not part of the User entity. */
+    public Optional<String> findTimezone(UUID userId) {
+        return users.findTimezone(userId);
+    }
+
+    public Map<UUID, String> findTimezonesByIdIn(Collection<UUID> userIds) {
+        Map<UUID, String> result = new java.util.HashMap<>();
+        for (UserTimezone row : users.findTimezonesByIdIn(userIds)) {
+            if (row.timezone() != null) {
+                result.put(row.id(), row.timezone());
+            }
+        }
+        return result;
+    }
+
+    public void updateTimezone(UUID userId, @io.micronaut.core.annotation.Nullable String timezone) {
+        users.updateTimezone(userId, timezone);
+    }
+
+    /** Languages for a whole page of candidates, for match scoring. */
+    public List<UserLanguage> findLanguagesByUserIdIn(Collection<UUID> userIds) {
+        return languages.findByUserIdIn(userIds);
     }
 
     public Map<UUID, User> getCachedProfiles(Collection<UUID> userIds) {

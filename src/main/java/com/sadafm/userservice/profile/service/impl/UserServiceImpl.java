@@ -2,9 +2,12 @@ package com.sadafm.userservice.profile.service.impl;
 
 import com.sadafm.userservice.profile.config.TextSanitizer;
 import com.sadafm.userservice.profile.domain.Gender;
+import com.sadafm.userservice.profile.domain.Interest;
+import com.sadafm.userservice.profile.domain.LearningObjective;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import com.sadafm.userservice.profile.dto.ApiMapper;
+import com.sadafm.userservice.profile.dto.AvailabilityEntry;
 import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
 import com.sadafm.userservice.profile.dto.LearningLanguageRequest;
@@ -14,6 +17,7 @@ import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.event.UserDeletedEvent;
 import com.sadafm.userservice.profile.event.UserProfileUpdatedEvent;
 import com.sadafm.userservice.profile.repository.ProfileStore;
+import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.ProblemType;
@@ -62,6 +66,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
             List.of("preset-2", "preset-6", "preset-8");
 
     private final ProfileStore store;
+    private final ProfileDetailsService details;
     private final ApiMapper mapper;
     private final UserProperties properties;
     private final ApplicationEventPublisher<UserProfileUpdatedEvent> updated;
@@ -91,6 +96,8 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         if (request.learningLanguages() != null) {
             setLearning(userId, saved.nativeLanguage(), request.learningLanguages());
         }
+        replaceDetails(userId, request.interests(), request.learningObjectives(),
+                request.availability(), request.timezone());
         updated.publishEvent(new UserProfileUpdatedEvent(saved));
         log.info("Created profile {} ({})", saved.id(), saved.username());
         return profileOf(saved);
@@ -159,6 +166,24 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     @Override
     public UserProfileResponse getProfile(UUID userId) {
         return profileOf(getRequiredUser(userId));
+    }
+
+    @Override
+    public UserProfileResponse getProfile(UUID viewerId, UUID userId) {
+        UserProfileResponse profile = getProfile(userId);
+        return viewerId.equals(userId) ? profile
+                : profile.withMatchExplanation(details.explainMatch(viewerId, userId).orElse(null));
+    }
+
+    private void replaceDetails(UUID userId, @Nullable List<Interest> interests,
+                                @Nullable List<LearningObjective> objectives,
+                                @Nullable List<AvailabilityEntry> availability,
+                                @Nullable String timezone) {
+        try {
+            details.replaceDetails(userId, interests, objectives, availability, timezone);
+        } catch (IllegalArgumentException invalid) {
+            throw ProblemType.INVALID_INPUT.because(invalid.getMessage());
+        }
     }
 
     @Override
@@ -231,6 +256,8 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         if (request.learningLanguages() != null) {
             setLearning(userId, saved.nativeLanguage(), request.learningLanguages());
         }
+        replaceDetails(userId, request.interests(), request.learningObjectives(),
+                request.availability(), request.timezone());
         if (saved != current) {
             updated.publishEvent(new UserProfileUpdatedEvent(saved));
         }
@@ -298,7 +325,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     }
 
     private UserProfileResponse profileOf(User user) {
-        return mapper.toProfile(user, store.findByUserIdOrderByLanguageCode(user.id()));
+        return mapper.toProfile(user, store.findByUserIdOrderByLanguageCode(user.id()), details.detailsOf(user.id()), null);
     }
 
     /** The primary native language always has a NATIVE row: a language the user was learning becomes native, and a new one is added. */

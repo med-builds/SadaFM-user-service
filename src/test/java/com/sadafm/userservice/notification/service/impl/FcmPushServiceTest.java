@@ -85,7 +85,7 @@ class FcmPushServiceTest {
 
         NotificationProperties props = new NotificationProperties(
                 "sec", null,
-                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24),
+                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
                 Duration.ofSeconds(25), 14, 30);
 
         AtomicInteger inFlight = new AtomicInteger();
@@ -146,7 +146,7 @@ class FcmPushServiceTest {
 
         NotificationProperties props = new NotificationProperties(
                 "sec", null,
-                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24),
+                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
                 Duration.ofSeconds(25), 14, 30);
 
         try (ExecutorService virtualPool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -166,7 +166,7 @@ class FcmPushServiceTest {
     void buildFcmMessageDeepLinksFollowAppRoutes() throws Exception {
         NotificationProperties props = new NotificationProperties(
                 "sec", null,
-                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24),
+                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
                 Duration.ofSeconds(25), 14, 30);
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             FcmPushServiceImpl service = new FcmPushServiceImpl(

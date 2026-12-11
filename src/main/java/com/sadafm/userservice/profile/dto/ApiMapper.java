@@ -3,7 +3,8 @@ package com.sadafm.userservice.profile.dto;
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserLanguage;
-import com.sadafm.userservice.profile.dto.UserSummaryResponse;
+import com.sadafm.userservice.profile.service.ProfileDetailsService;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.context.annotation.Mapper;
 import jakarta.inject.Singleton;
 
@@ -20,16 +21,27 @@ public interface ApiMapper {
 
     /** A profile with its languages. Built by hand because the languages come from another table, not from the user. */
     default UserProfileResponse toProfile(User user, List<UserLanguage> languages) {
+        return toProfile(user, languages, ProfileDetailsService.Details.empty(), null);
+    }
+
+    default UserProfileResponse toProfile(User user, List<UserLanguage> languages,
+                                          ProfileDetailsService.Details details,
+                                          @Nullable MatchExplanationResponse matchExplanation) {
         LanguageMatrixResponse matrix = toMatrix(user.id(), languages);
         return new UserProfileResponse(user.id(), user.username(), user.displayName(), user.bio(), user.avatarUrl(), user.countryCode(),
-                user.nativeLanguage(), matrix.nativeLanguages(), matrix.learningLanguages(), user.createdAt());
+                user.nativeLanguage(), matrix.nativeLanguages(), matrix.learningLanguages(), user.createdAt(),
+                null, null, details.interests(), details.objectives(), details.availability(),
+                details.timezone(), matchExplanation);
     }
 
     @Mapper
     UserSummaryResponse toSummary(User user);
 
-    @Mapper
-    DiscoveredUserResponse toDiscovery(DiscoveredUser user);
+    /** By hand: the match explanation is computed per viewer, it is not a column of the row. Search results carry none. */
+    default DiscoveredUserResponse toDiscovery(DiscoveredUser user) {
+        return new DiscoveredUserResponse(user.id(), user.username(), user.displayName(), user.avatarUrl(),
+                user.countryCode(), user.nativeLanguage(), user.followedByMe(), null);
+    }
 
     default List<DiscoveredUserResponse> toDiscoveries(List<DiscoveredUser> users) {
         return users.stream().map(this::toDiscovery).toList();

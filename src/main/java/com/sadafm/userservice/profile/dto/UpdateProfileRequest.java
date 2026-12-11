@@ -2,6 +2,9 @@ package com.sadafm.userservice.profile.dto;
 
 import com.sadafm.userservice.profile.config.VisibleText;
 import com.sadafm.userservice.profile.domain.Gender;
+import com.sadafm.userservice.profile.domain.Interest;
+import com.sadafm.userservice.profile.domain.LearningObjective;
+import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.shared.config.UserConstants;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
@@ -29,5 +32,9 @@ public record UpdateProfileRequest(
         @Nullable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String nativeLanguage,
         @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages,
         @Nullable @Pattern(regexp = UserConstants.USERNAME_PATTERN, message = "must be 3-30 lowercase letters, digits, '_' or '.'") String username,
-        @Nullable Gender gender) {
+        @Nullable Gender gender,
+        @Nullable @Size(max = ProfileDetailsService.MAX_INTERESTS) List<@NotNull Interest> interests,
+        @Nullable @Size(max = ProfileDetailsService.MAX_OBJECTIVES) List<@NotNull LearningObjective> learningObjectives,
+        @Nullable @Size(max = ProfileDetailsService.MAX_AVAILABILITY_ENTRIES) List<@NotNull @Valid AvailabilityEntry> availability,
+        @Nullable @Size(max = 64) String timezone) {
 }

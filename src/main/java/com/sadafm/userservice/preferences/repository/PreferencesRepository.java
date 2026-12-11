@@ -33,7 +33,11 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
                        CAST(settings.quiet->>'start' AS time) AS starts,
                        CAST(settings.quiet->>'end' AS time) AS ends
             ) hours
-            WHERE COALESCE(CAST(p.preferences->'notifications'->>CAST(:flag AS text) AS boolean), TRUE)
+            WHERE COALESCE(CAST(p.preferences->'notifications'->>CAST(:flag AS text) AS boolean),
+                           CASE WHEN CAST(:flag AS text) = 'commentReply'
+                                THEN CAST(p.preferences->'notifications'->>'commentMentions' AS boolean)
+                           END,
+                           TRUE)
               AND NOT COALESCE(CASE WHEN hours.starts <= hours.ends
                                      THEN hours.local_time >= hours.starts AND hours.local_time < hours.ends
                                      ELSE hours.local_time >= hours.starts OR hours.local_time < hours.ends END, FALSE)

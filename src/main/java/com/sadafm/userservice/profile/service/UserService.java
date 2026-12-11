@@ -30,6 +30,11 @@ public interface UserService {
 
     UserProfileResponse getProfile(@NonNull UUID userId);
 
+    /** Someone else's profile as the viewer sees it, with why they suit the viewer; own profile carries no explanation. */
+    default UserProfileResponse getProfile(@NonNull UUID viewerId, @NonNull UUID userId) {
+        return getProfile(userId);
+    }
+
     /** The user, read through the cache; a missing or unknown id is the same 404 everywhere. */
     User getRequiredUser(@NonNull UUID userId);
 

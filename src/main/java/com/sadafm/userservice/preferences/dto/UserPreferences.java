@@ -30,7 +30,7 @@ public record UserPreferences(
         theme = theme == null ? Theme.SYSTEM : theme;
         uiLanguage = uiLanguage == null ? Language.en : uiLanguage;
         roomLanguages = roomLanguages == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(roomLanguages));
-        notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null) : notifications;
+        notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null, null) : notifications;
         privacy = privacy == null ? new Privacy(null, null) : privacy;
         engagement = engagement == null ? new Engagement(null, null) : engagement;
     }
@@ -49,6 +49,7 @@ public record UserPreferences(
             @Nullable Boolean hostWentLive,
             @Nullable Boolean roomDirectInvite,
             @Nullable Boolean commentMentions,
+            @Nullable Boolean commentReply,
             @Nullable Boolean newFollower,
             @Nullable Boolean stageHandRaiseSound,
             @Nullable Boolean stageHandRaiseVibration,
@@ -57,6 +58,9 @@ public record UserPreferences(
             hostWentLive = hostWentLive == null || hostWentLive;
             roomDirectInvite = roomDirectInvite == null || roomDirectInvite;
             commentMentions = commentMentions == null || commentMentions;
+            // Preferences saved before the Mentions/Replies split have no
+            // commentReply: inherit the old combined toggle's value.
+            commentReply = commentReply == null ? commentMentions : commentReply;
             newFollower = newFollower == null || newFollower;
             stageHandRaiseSound = stageHandRaiseSound == null || stageHandRaiseSound;
             stageHandRaiseVibration = stageHandRaiseVibration != null && stageHandRaiseVibration;

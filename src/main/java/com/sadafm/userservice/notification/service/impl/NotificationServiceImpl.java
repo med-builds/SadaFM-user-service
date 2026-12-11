@@ -290,7 +290,7 @@ class NotificationServiceImpl implements NotificationService {
             case HOST_WENT_LIVE -> properties.dedupHostLiveTtl();
             case ROOM_DIRECT_INVITE -> properties.dedupDirectInviteTtl();
             case NEW_FOLLOWER -> properties.dedupNewFollowerTtl();
-            case COMMENT_MENTION, COMMENT_REPLY -> null;
+            case COMMENT_MENTION, COMMENT_REPLY -> properties.dedupCommentTtl();
         };
     }
 
