@@ -8,6 +8,7 @@ import com.sadafm.userservice.notification.repository.TestNotificationStore;
 import io.micronaut.serde.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,7 +33,7 @@ class FcmPushServiceTest {
      * (it has no readTree(); Map decoding is the equivalent).
      */
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> readJson(byte[] body) throws Exception {
+    private static Map<String, Object> readJson(byte[] body) throws IOException {
         return (Map<String, Object>) ObjectMapper.getDefault().readValue(body, Map.class);
     }
 
