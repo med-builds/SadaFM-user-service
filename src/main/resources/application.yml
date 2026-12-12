@@ -1,4 +1,21 @@
 micronaut:
+  metrics:
+    enabled: true
+    binders:
+      web:
+        enabled: true
+        server:
+          percentiles: [0.5, 0.95]
+        client:
+          percentiles: [0.5, 0.95]
+        client-errors-uris:
+          enabled: false
+      jvm:
+        enabled: true
+      processor:
+        enabled: true
+      jdbc:
+        enabled: true
   application:
     name: user-service
   security:
@@ -77,6 +94,9 @@ endpoints:
     enabled: true
     sensitive: false
     details-visible: AUTHENTICATED
+  metrics:
+    enabled: ${METRICS_ENDPOINT_ENABLED:false}
+    sensitive: true
 
 # Optional Auth0 Management API M2M credentials for removing the Auth0 identity on DELETE /api/v1/users/me.
 auth0:

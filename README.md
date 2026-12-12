@@ -37,6 +37,14 @@ live communication service): `users`, `user_languages`, `follows`, `blocks`.
 
 ## Performance
 
+### Runtime metrics
+
+Micrometer records HTTP server/client request counts and p50/p95 timings, JVM/CPU measurements, and Hikari connection-pool activity. Values are
+process-local and reset when a free Render instance sleeps or restarts. `/metrics` is disabled by default. For a short diagnostic window, set
+`METRICS_ENDPOINT_ENABLED=true` in Render; the sensitive endpoint requires a valid bearer token, but access is not admin-only, so turn it off
+afterwards. Use the Neon and Upstash dashboards for project CU-hours, Redis command count, and bandwidth; those quotas cannot be inferred reliably
+from API request counts.
+
 Measured, not guessed: the queries were run under `EXPLAIN (ANALYZE, BUFFERS)` on a throwaway PostgreSQL 18 holding 500k users, 1.2M language
 rows, 220k blocks and 1.6M follows (`perf/` has the seed and the scripts), and the Redis traffic was counted per request.
 
