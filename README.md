@@ -134,7 +134,11 @@ Needs JDK 25 and Docker; PostgreSQL and Redis are started by Micronaut Test Reso
 ```bash
 export AUTH0_DOMAIN=your-tenant.eu.auth0.com      # your Auth0 tenant, without https://
 export AUTH0_AUDIENCE=https://api.jtalk.app   # the Auth0 API identifier (it still carries the old JTalk name — renaming it is a separate migration, and the token's audience must match it exactly)
-./gradlew run
+# Local sign-in needs the dev profile: strict DPoP in application.yml only allows
+# production origins, so proofs signed for http://localhost:4200 are rejected.
+# application-dev.yml adds the local dev origins and turns DPoP on, matching production.
+# Port 8081: the live communication service expects this service there locally.
+MICRONAUT_ENVIRONMENTS=dev MICRONAUT_SERVER_PORT=8081 ./gradlew run
 ./gradlew test                                   # needs no Auth0: the tests run a fake tenant (support/FakeAuth0)
 ```
 
