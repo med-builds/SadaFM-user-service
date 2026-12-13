@@ -10,7 +10,9 @@ import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
 import com.sadafm.userservice.notification.service.PushService;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import com.sadafm.userservice.social.service.SocialRelationships;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.zalando.problem.ThrowableProblem;
 
@@ -186,7 +188,8 @@ class NotificationServiceSecurityTest {
                 return recipients;
             }
         };
-        return new NotificationServiceImpl(store, relationships, userSvc, registry, push, defaultProps(), preferences);
+        return new NotificationServiceImpl(store, relationships, userSvc, registry, push, defaultProps(), preferences,
+                new BusinessMetrics(new SimpleMeterRegistry()));
     }
 
     private static NotificationProperties defaultProps() {

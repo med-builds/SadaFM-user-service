@@ -38,6 +38,10 @@ services:
         value: PT1M
       - key: OTEL_TRACES_EXPORTER
         sync: false
+      # Log export is opt-in separately: set to "otlp" in the dashboard to ship
+      # Logback records to Grafana Cloud Loki via the same OTLP endpoint/headers.
+      - key: OTEL_LOGS_EXPORTER
+        sync: false
       - key: OTEL_EXPORTER_OTLP_PROTOCOL
         value: http/protobuf
       - key: OTEL_SERVICE_NAME

@@ -47,8 +47,13 @@ dependencies {
     // The SDK sender reads FIREBASE_SERVICE_ACCOUNT_JSON (Render dashboard, never the repo).
     implementation("com.google.auth:google-auth-library-oauth2-http:1.58.0")
     compileOnly("org.projectlombok:lombok")
+    compileOnly("ch.qos.logback:logback-classic")
     runtimeOnly("ch.qos.logback:logback-classic")
     runtimeOnly("io.opentelemetry.instrumentation:opentelemetry-logback-mdc-1.0")
+    // Logback -> OpenTelemetry Logs SDK -> OTLP exporter above. Micronaut installs its
+    // OpenTelemetry bean into this appender automatically; export stays off until
+    // OTEL_LOGS_EXPORTER=otlp (see application.yml / render.yaml).
+    implementation("io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
     runtimeOnly("org.yaml:snakeyaml")

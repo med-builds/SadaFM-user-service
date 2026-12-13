@@ -24,6 +24,7 @@ import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserProperties;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import com.sadafm.userservice.social.service.SocialRelationships;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.core.annotation.Nullable;
@@ -80,6 +81,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     private final Auth0IdentityDeleter auth0Deleter;
     private final TransactionOperations<Connection> transactions;
     private final MeterRegistry metrics;
+    private final BusinessMetrics businessMetrics;
 
     @Override
     @Transactional
@@ -104,7 +106,10 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         replaceDetails(userId, request.interests(), request.learningObjectives(),
                 request.availability(), request.timezone());
         updated.publishEvent(new UserProfileUpdatedEvent(saved));
-        log.info("Created profile {} ({})", saved.id(), saved.username());
+        // Auth0 signups are not visible to this service; first profile creation is
+        // the signup-completion signal it can count truthfully.
+        businessMetrics.profileCreated();
+        log.info("Created profile");
         return profileOf(saved);
     }
 

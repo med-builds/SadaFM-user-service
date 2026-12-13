@@ -25,6 +25,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.server.util.HttpHostResolver;
 import io.micronaut.security.token.Claims;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import io.micronaut.security.token.jwt.validator.GenericJwtClaimsValidator;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
@@ -113,18 +114,18 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
     private final DpopProperties properties;
     private final StatefulRedisConnection<String, String> redis;
     private final HttpHostResolver httpHostResolver;
+    private final BusinessMetrics metrics;
 
     @Override
     public boolean validate(Claims claims, HttpRequest<?> request) {
         if (request == null) {
-            return false;
+            return reject("other", "DPoP proof rejected: no request");
         }
         try {
             return validateProof(claims, request);
         } catch (Exception e) {
             // Every failure mode is a rejection; the reason is logged, never any token or proof material.
-            LOG.warn("DPoP proof rejected: {}", e.toString());
-            return false;
+            return reject("other", "DPoP proof rejected: " + e);
         }
     }
 
@@ -138,45 +139,39 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
             if (bearer && !properties.require() && !hasCnfJkt(claims)) {
                 return true;
             }
-            LOG.warn("DPoP proof rejected: authorization scheme is not DPoP");
-            return false;
+            return reject("other", "DPoP proof rejected: authorization scheme is not DPoP");
         }
 
         // 2. Exactly one DPoP header, parsing as a single JWT.
         List<String> proofs = request.getHeaders().getAll("DPoP");
         if (proofs.size() != 1 || proofs.get(0).isBlank()) {
-            LOG.warn("DPoP proof rejected: expected exactly one DPoP header");
-            return false;
+            return reject("other", "DPoP proof rejected: expected exactly one DPoP header");
         }
         JWSObject proof = JWSObject.parse(proofs.get(0).trim());
 
         // 3. Header type (JOSEObjectType.equals is case-insensitive).
         JWSHeader header = proof.getHeader();
         if (!new JOSEObjectType("dpop+jwt").equals(header.getType())) {
-            LOG.warn("DPoP proof rejected: typ is not dpop+jwt");
-            return false;
+            return reject("other", "DPoP proof rejected: typ is not dpop+jwt");
         }
 
         // 4. Algorithm: registered, asymmetric, allowed — never none, never HMAC.
         JWSAlgorithm alg = header.getAlgorithm();
         if (alg == null || "none".equalsIgnoreCase(alg.getName()) || SYMMETRIC_ALGORITHMS.contains(alg.getName())
                 || !allowedAlgorithms().contains(alg.getName())) {
-            LOG.warn("DPoP proof rejected: alg is not an allowed asymmetric algorithm");
-            return false;
+            return reject("other", "DPoP proof rejected: alg is not an allowed asymmetric algorithm");
         }
 
         // 5. The proof's key must be public-only: a proof that ships its own private key proves nothing and leaks it.
         JWK jwk = header.getJWK();
         if (jwk == null || jwk.isPrivate()) {
-            LOG.warn("DPoP proof rejected: header jwk is missing or carries private key material");
-            return false;
+            return reject("other", "DPoP proof rejected: header jwk is missing or carries private key material");
         }
 
         // 6. The signature must verify with that key. The proof is self-signed; trust comes from the binding in step 11.
         JWSVerifier verifier = verifierFor(alg, jwk);
         if (verifier == null || !proof.verify(verifier)) {
-            LOG.warn("DPoP proof rejected: signature does not verify with the header jwk");
-            return false;
+            return reject("other", "DPoP proof rejected: signature does not verify with the header jwk");
         }
 
         // 7. Required claims, with the types the checks below need.
@@ -188,53 +183,52 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         Object iatValue = proofClaims.get("iat");
         if (jti == null || jti.isBlank() || jti.length() > MAX_JTI_LENGTH
                 || htm == null || htu == null || ath == null || !(iatValue instanceof Number)) {
-            LOG.warn("DPoP proof rejected: a required claim is missing or mistyped");
-            return false;
+            return reject("other", "DPoP proof rejected: a required claim is missing or mistyped");
         }
         long iat = ((Number) iatValue).longValue();
 
         // 8. The proof is for this method.
         if (!htm.equals(request.getMethod().name())) {
-            LOG.warn("DPoP proof rejected: htm is not this request's method");
-            return false;
+            return reject("other", "DPoP proof rejected: htm is not this request's method");
         }
 
         // 9. The proof is for this URI: path must match, origin must be an allowlisted public
         // origin (DPOP_PUBLIC_ORIGINS) or the forwarded-host-resolved origin. This survives
         // Vercel/Render rewriting X-Forwarded-Host, the suspected 30 Nov failure.
         if (!htuMatches(htu, request)) {
-            // URLs only: the claimed htu and every expected candidate, so a host/path
-            // mismatch (www vs apex, rewrite path change) is diagnosable from logs alone.
-            LOG.warn("DPoP proof rejected: htu is not this request's URI; htu={} expected={}",
-                    htu, expectedHtuCandidates(request));
-            return false;
+            // No claimed/expected URLs in the log line: request paths carry user
+            // UUIDs, and logs now leave the box when OTEL_LOGS_EXPORTER=otlp.
+            return reject("htu", "DPoP proof rejected: htu is not this request's URI");
         }
 
         // 10. The proof is fresh.
         long now = Instant.now().getEpochSecond();
         if (iat < now - properties.maxProofAge().getSeconds() || iat > now + properties.futureLeeway().getSeconds()) {
-            LOG.warn("DPoP proof rejected: iat is stale or too far in the future");
-            return false;
+            return reject("expired", "DPoP proof rejected: iat is stale or too far in the future");
         }
 
         // 11. The proof is bound to this access token.
         if (!athMatches(ath, accessToken)) {
-            LOG.warn("DPoP proof rejected: ath is not the hash of the access token");
-            return false;
+            return reject("ath", "DPoP proof rejected: ath is not the hash of the access token");
         }
 
         // 12. The access token is bound to the proof's key.
         if (!cnfMatches(claims, jwk)) {
-            LOG.warn("DPoP proof rejected: cnf.jkt is not the thumbprint of the proof's jwk");
-            return false;
+            return reject("other", "DPoP proof rejected: cnf.jkt is not the thumbprint of the proof's jwk");
         }
 
         // 13. The proof has not been used before.
         if (!claimJti(jti)) {
-            LOG.warn("DPoP proof rejected: jti was already claimed or Redis did not answer in time");
-            return false;
+            return reject("jti", "DPoP proof rejected: jti was already claimed or Redis did not answer in time");
         }
         return true;
+    }
+
+    /** Counts the rejection under a bounded reason tag, logs it, and rejects. */
+    private boolean reject(String reason, String message) {
+        metrics.dpopRejection(reason);
+        LOG.warn("{}", message);
+        return false;
     }
 
     /** The raw access token, or null unless the request carries exactly one {@code Authorization: DPoP <token>} header. */

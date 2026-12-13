@@ -5,6 +5,8 @@ import com.sadafm.userservice.notification.domain.NotificationType;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
 import com.sadafm.userservice.notification.repository.TestNotificationStore;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.serde.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -119,7 +121,7 @@ class FcmPushServiceTest {
         try (ExecutorService virtualPool = Executors.newVirtualThreadPerTaskExecutor()) {
             FcmPushServiceImpl service = new FcmPushServiceImpl(
                     repo, props, ObjectMapper.getDefault(), virtualPool, fakeTransport,
-                    "sadafm-push", () -> "test-access-token");
+                    new BusinessMetrics(new SimpleMeterRegistry()), "sadafm-push", () -> "test-access-token");
             service.sendBatch(batch);
 
             long deadline = System.currentTimeMillis() + 5000;
@@ -153,7 +155,8 @@ class FcmPushServiceTest {
         try (ExecutorService virtualPool = Executors.newVirtualThreadPerTaskExecutor()) {
             FcmPushServiceImpl service = new FcmPushServiceImpl(
                     new TestNotificationStore() {
-                    }, props, ObjectMapper.getDefault(), virtualPool, fakeTransport, null, null);
+                    }, props, ObjectMapper.getDefault(), virtualPool, fakeTransport,
+                    new BusinessMetrics(new SimpleMeterRegistry()), null, null);
             service.sendBatch(Map.of(UUID.randomUUID(), new NotificationResponse(
                     UUID.randomUUID(), UUID.randomUUID(), "Alice", null,
                     NotificationType.HOST_WENT_LIVE, UUID.randomUUID(),
@@ -174,7 +177,7 @@ class FcmPushServiceTest {
                     new TestNotificationStore() {
                     }, props, ObjectMapper.getDefault(), pool,
                     (projectId, accessToken, token, body) -> new FcmPushServiceImpl.SendResult(200, null),
-                    "sadafm-push", () -> "test-access-token");
+                    new BusinessMetrics(new SimpleMeterRegistry()), "sadafm-push", () -> "test-access-token");
 
             var follower = new NotificationResponse(UUID.randomUUID(), UUID.randomUUID(), "Nadia", null,
                     NotificationType.NEW_FOLLOWER, null, "Nadia followed you", null, false, Instant.now());

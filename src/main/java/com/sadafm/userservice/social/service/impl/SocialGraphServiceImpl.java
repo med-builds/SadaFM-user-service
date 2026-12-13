@@ -5,6 +5,7 @@ import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.config.UserProperties;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import com.sadafm.userservice.social.domain.GraphDirection;
 import com.sadafm.userservice.social.dto.ConnectionUserResponse;
 import com.sadafm.userservice.social.dto.FollowListResponse;
@@ -38,6 +39,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
     private final ApplicationEventPublisher<FollowGraphInvalidated> invalidated;
     private final ApplicationEventPublisher<NewFollowerEvent> newFollowers;
     private final UserProperties properties;
+    private final BusinessMetrics metrics;
 
     @Override
     public boolean liveNotificationsMuted(UUID followerId, UUID targetId) {
@@ -83,6 +85,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
         }
 
         if (graph.follow(followerId, targetId)) {
+            metrics.follow();
             newFollowers.publishEvent(new NewFollowerEvent(followerId, targetId));
         }
     }
@@ -91,6 +94,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
     @Transactional
     public void unfollow(UUID followerId, UUID targetId) {
         if (graph.unfollow(followerId, targetId)) {
+            metrics.unfollow();
             removedFollows.publishEvent(new FollowRemovedEvent(followerId, targetId));
             invalidated.publishEvent(new FollowGraphInvalidated(Set.of(followerId, targetId)));
         }

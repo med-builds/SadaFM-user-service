@@ -1,5 +1,6 @@
 <configuration>
 
+    <!-- Console: JSON, with trace_id/span_id from MDC (TRACE_CONTEXT below). -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder class="ch.qos.logback.classic.encoder.JsonEncoder">
             <withFormattedMessage>true</withFormattedMessage>
@@ -13,7 +14,33 @@
         <appender-ref ref="STDOUT" />
     </appender>
 
+    <!-- OTLP log export to Grafana Cloud (Loki), opt-in via OTEL_LOGS_EXPORTER=otlp
+         (application.yml); with the exporter off the SDK drops these records.
+         The redacting subclass masks UUIDs/subjects/URLs/tokens and strips
+         throwables to a class name before export. No MDC, code, or experimental
+         attributes are captured; trace/span ids ride on the log record itself.
+         Attached directly to root (not async) so trace context is not lost.
+         The pre-install cache is small: if the SDK bean never arrives, startup
+         logs are bounded instead of accumulating. -->
+    <appender name="OTEL" class="com.sadafm.userservice.shared.observability.RedactingOpenTelemetryAppender">
+        <captureExperimentalAttributes>false</captureExperimentalAttributes>
+        <captureCodeAttributes>false</captureCodeAttributes>
+        <numLogsCapturedBeforeOtelInstall>100</numLogsCapturedBeforeOtelInstall>
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>INFO</level>
+        </filter>
+    </appender>
+
+    <!-- Framework loggers that can echo SQL, connection strings, or Redis keys:
+         warnings only, on console and OTLP alike. -->
+    <logger name="io.micronaut.data" level="WARN"/>
+    <logger name="org.postgresql" level="WARN"/>
+    <logger name="com.zaxxer.hikari" level="WARN"/>
+    <logger name="io.lettuce" level="WARN"/>
+    <logger name="org.flywaydb" level="WARN"/>
+
     <root level="info">
         <appender-ref ref="TRACE_CONTEXT" />
+        <appender-ref ref="OTEL" />
     </root>
 </configuration>

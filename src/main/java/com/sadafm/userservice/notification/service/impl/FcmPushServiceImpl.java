@@ -7,6 +7,7 @@ import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
 import com.sadafm.userservice.notification.repository.NotificationStore;
 import com.sadafm.userservice.notification.service.PushService;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.scheduling.TaskExecutors;
@@ -65,6 +66,7 @@ class FcmPushServiceImpl implements PushService {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(8);
 
     private final NotificationStore store;
+    private final BusinessMetrics metrics;
     private final NotificationProperties properties;
     private final ObjectMapper objectMapper;
     private final ExecutorService blockingExecutor;
@@ -81,8 +83,9 @@ class FcmPushServiceImpl implements PushService {
             NotificationProperties properties,
             ObjectMapper objectMapper,
             @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor,
-            @Value("${FIREBASE_SERVICE_ACCOUNT_JSON:}") @Nullable String serviceAccountJson) {
-        this(store, properties, objectMapper, blockingExecutor, defaultTransport(),
+            @Value("${FIREBASE_SERVICE_ACCOUNT_JSON:}") @Nullable String serviceAccountJson,
+            BusinessMetrics metrics) {
+        this(store, properties, objectMapper, blockingExecutor, defaultTransport(), metrics,
                 parseProjectId(serviceAccountJson, objectMapper), tokenProviderFor(serviceAccountJson));
     }
 
@@ -92,9 +95,11 @@ class FcmPushServiceImpl implements PushService {
             ObjectMapper objectMapper,
             ExecutorService blockingExecutor,
             FcmHttpTransport transport,
+            BusinessMetrics metrics,
             @Nullable String projectId,
             @Nullable AccessTokenProvider tokenProvider) {
         this.store = store;
+        this.metrics = metrics;
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.blockingExecutor = blockingExecutor;
@@ -116,6 +121,7 @@ class FcmPushServiceImpl implements PushService {
         try {
             accessToken = tokenProvider.accessToken();
         } catch (IOException e) {
+            metrics.fcmFailure("auth");
             log.warn("Could not obtain FCM access token; skipping push batch", e);
             return;
         }
@@ -162,14 +168,21 @@ class FcmPushServiceImpl implements PushService {
             byte[] body = buildFcmMessage(deviceToken.token(), notification);
             SendResult result = transport.send(projectId, accessToken, deviceToken.token(), body);
             if (result.status() == 404 || "UNREGISTERED".equals(result.errorStatus())) {
+                metrics.fcmFailure("unregistered");
                 staleTokens.add(deviceToken.token());
+            } else if (result.status() >= 500) {
+                metrics.fcmFailure("http_5xx");
+                log.debug("FCM delivery returned HTTP {} ({})", result.status(), result.errorStatus());
             } else if (result.status() >= 400) {
+                metrics.fcmFailure("http_4xx");
                 log.debug("FCM delivery returned HTTP {} ({})", result.status(), result.errorStatus());
             }
         } catch (InterruptedException e) {
+            metrics.fcmFailure("transport");
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            log.debug("FCM delivery failed for device token {}: {}", deviceToken.id(), e.toString());
+            metrics.fcmFailure("transport");
+            log.debug("FCM delivery failed: {}", e.toString());
         } finally {
             if (acquired) {
                 concurrencyLimiter.release();

@@ -15,6 +15,7 @@ import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
+import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import com.sadafm.userservice.social.service.SocialRelationships;
 import com.sadafm.userservice.notification.domain.Notification;
 import io.micronaut.core.annotation.Nullable;
@@ -66,6 +67,7 @@ class NotificationServiceImpl implements NotificationService {
     private final PushService push;
     private final NotificationProperties properties;
     private final NotificationPreferences preferences;
+    private final BusinessMetrics metrics;
 
     @Override
     public CursoredPage<NotificationResponse> listInbox(
@@ -195,6 +197,9 @@ class NotificationServiceImpl implements NotificationService {
             return new DispatchNotificationResponse(0, batch.deduplicated());
         }
 
+        // Persisted rows are the "sent" count: deduplicated recipients never reach here,
+        // and NEW_FOLLOWER (notifyNewFollower) funnels through this same path once.
+        metrics.notificationsSent(request.type().name(), insertedIds.size());
         deliverRealTimeAndPush(
                 insertedIds, request.actorId(), actor, request.type(), request.referenceId(), title, body, now);
 
