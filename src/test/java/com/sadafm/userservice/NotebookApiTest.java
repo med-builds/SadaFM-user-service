@@ -3,6 +3,7 @@ package com.sadafm.userservice;
 import com.sadafm.userservice.learning.domain.NotebookEntry;
 import com.sadafm.userservice.learning.repository.NotebookEntryRepository;
 import com.sadafm.userservice.support.ApiTestBase;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import jakarta.inject.Inject;
@@ -41,6 +42,10 @@ class NotebookApiTest extends ApiTestBase {
         assertEquals(1_700_000_000_000L, saved.get("savedAt"));
         assertEquals(List.of(saved), getList(PATH, "alice"));
         assertEquals(List.of(), getList(PATH, "bob"));
+
+        var response = send(HttpRequest.GET(PATH), "alice");
+        assertEquals("private, no-store", response.getHeaders().get(HttpHeaders.CACHE_CONTROL));
+        assertEquals(HttpHeaders.AUTHORIZATION, response.getHeaders().get(HttpHeaders.VARY));
     }
 
     @Test
@@ -119,7 +124,10 @@ class NotebookApiTest extends ApiTestBase {
 
         send(HttpRequest.DELETE(PATH + "/word-1"), "bob");
         assertEquals(1, getList(PATH, "alice").size());
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(PATH + "/word-1"), "alice").status());
+        var deleted = send(HttpRequest.DELETE(PATH + "/word-1"), "alice");
+        assertEquals(HttpStatus.NO_CONTENT, deleted.status());
+        assertEquals("private, no-store", deleted.getHeaders().get(HttpHeaders.CACHE_CONTROL));
+        assertEquals(HttpHeaders.AUTHORIZATION, deleted.getHeaders().get(HttpHeaders.VARY));
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(PATH + "/word-1"), "alice").status());
         assertEquals(List.of(), getList(PATH, "alice"));
     }

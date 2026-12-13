@@ -23,6 +23,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Patch;
+import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.QueryValue;
 import io.micronaut.http.annotation.Status;
@@ -150,7 +151,9 @@ class UserProfileController {
     }
 
     @Delete("/me/languages/{languageCode}")
-    LanguageMatrixResponse removeLanguage(@CurrentUser UUID userId, String languageCode) {
+    LanguageMatrixResponse removeLanguage(
+            @CurrentUser UUID userId,
+            @PathVariable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode) {
         return languages.removeLanguage(userId, languageCode);
     }
 }

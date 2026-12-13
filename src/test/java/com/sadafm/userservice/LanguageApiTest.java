@@ -104,6 +104,8 @@ class LanguageApiTest extends ApiTestBase {
                 () -> http.exchange(withDpop(HttpRequest.DELETE("/api/v1/users/me/languages/en"), "alice")));
         assertProblem(HttpStatus.NOT_FOUND, "language-not-found",
                 () -> http.exchange(withDpop(HttpRequest.DELETE("/api/v1/users/me/languages/ja"), "alice")));
+        assertProblem(HttpStatus.BAD_REQUEST, null,
+                () -> http.exchange(withDpop(HttpRequest.DELETE("/api/v1/users/me/languages/EN"), "alice")));
     }
 
     @Test

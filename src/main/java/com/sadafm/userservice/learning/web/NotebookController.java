@@ -6,6 +6,7 @@ import com.sadafm.userservice.learning.service.NotebookService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Delete;
@@ -37,33 +38,31 @@ class NotebookController {
 
     @Get
     HttpResponse<List<NotebookEntryResponse>> list(@CurrentUser UUID userId) {
-        return privateResponse(notebook.list(userId));
+        return privateResponse(HttpResponse.ok(notebook.list(userId)));
     }
 
     @Put("/{entryId}")
     HttpResponse<NotebookEntryResponse> upsert(@CurrentUser UUID userId,
                                                @PathVariable @NotBlank @Size(max = 120) @Pattern(regexp = "[A-Za-z0-9_-]+") String entryId,
                                                @Body @Valid NotebookEntryRequest request) {
-        return privateResponse(notebook.upsert(userId, entryId, request));
+        return privateResponse(HttpResponse.ok(notebook.upsert(userId, entryId, request)));
     }
 
     @Post("/{entryId}/review")
     HttpResponse<NotebookEntryResponse> review(@CurrentUser UUID userId,
                                                @PathVariable @NotBlank @Size(max = 120) @Pattern(regexp = "[A-Za-z0-9_-]+") String entryId) {
-        return privateResponse(notebook.review(userId, entryId));
+        return privateResponse(HttpResponse.ok(notebook.review(userId, entryId)));
     }
 
     @Delete("/{entryId}")
     HttpResponse<?> delete(@CurrentUser UUID userId,
                            @PathVariable @NotBlank @Size(max = 120) @Pattern(regexp = "[A-Za-z0-9_-]+") String entryId) {
         notebook.delete(userId, entryId);
-        return HttpResponse.noContent()
-                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
-                .header(HttpHeaders.VARY, HttpHeaders.AUTHORIZATION);
+        return privateResponse(HttpResponse.noContent());
     }
 
-    private static <T> HttpResponse<T> privateResponse(T value) {
-        return HttpResponse.ok(value)
+    private static <T> MutableHttpResponse<T> privateResponse(MutableHttpResponse<T> response) {
+        return response
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header(HttpHeaders.VARY, HttpHeaders.AUTHORIZATION);
     }
