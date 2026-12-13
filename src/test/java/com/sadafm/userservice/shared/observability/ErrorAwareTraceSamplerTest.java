@@ -50,6 +50,18 @@ class ErrorAwareTraceSamplerTest {
     }
 
     @Test
+    void parentTraceStateIsPreservedOnRecordOnly() {
+        TraceState state = TraceState.builder().put("vendor", "value").build();
+        SpanContext parent = SpanContext.create(
+                TRACE_ID, "1234567890abcdef", TraceFlags.getDefault(), state);
+        Context context = Context.root().with(Span.wrap(parent));
+        var result = new ErrorAwareTraceSampler(1.0).shouldSample(context, TRACE_ID,
+                "GET /api/v1/users/me", SpanKind.SERVER, Attributes.empty(), List.of());
+        assertEquals(SamplingDecision.RECORD_ONLY, result.getDecision());
+        assertEquals("value", result.getUpdatedTraceState().get("vendor"));
+    }
+
+    @Test
     void unsampledParentIsRecordedOnly() {
         assertEquals(SamplingDecision.RECORD_ONLY,
                 decide(new ErrorAwareTraceSampler(1.0), parentWithFlags(TraceFlags.getDefault())));
