@@ -65,6 +65,19 @@ otel:
     attributes: deployment.environment=${OTEL_DEPLOYMENT_ENVIRONMENT:development}
   traces:
     exporter: ${OTEL_TRACES_EXPORTER:none}
+    # Head sampling only: the decision is made when the root span starts,
+    # before the outcome is known, so parentbased_traceidratio at 0.1 keeps
+    # roughly 10% of error traces too -- it cannot preferentially retain
+    # errors. Guaranteeing error traces needs tail sampling after the trace
+    # completes (Grafana Alloy/Collector tail_sampling, or Grafana Cloud
+    # Adaptive Traces), which this direct-to-Grafana-Cloud OTLP setup does
+    # not have. While the ErrorAwareTraceSampler bean below is enabled it
+    # wraps parentBased(traceIdRatioBased(sampler.arg)) and upgrades DROP
+    # to RECORD_ONLY (spans recorded locally, sampled flag still unset, so
+    # still not exported); OTEL_TRACES_SAMPLER then no longer selects the
+    # algorithm, only OTEL_TRACES_SAMPLER_ARG sets the ratio. Set
+    # RECORD_ONLY_SAMPLER_ENABLED=false to fall back to the plain
+    # OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG autoconfigure sampler.
     sampler: ${OTEL_TRACES_SAMPLER:parentbased_traceidratio}
     "sampler.arg": ${OTEL_TRACES_SAMPLER_ARG:0.1}
   # Opt-in like traces: OTEL_LOGS_EXPORTER=otlp sends Logback records (see logback.xml)
@@ -76,6 +89,15 @@ otel:
     otlp:
       endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4317}
       protocol: ${OTEL_EXPORTER_OTLP_PROTOCOL:grpc}
+  # Health probes are excluded so Render's checks do not spend the sampling
+  # budget (same exclusion as live-communication-service).
+  exclusions:
+    - /health.*
+
+sadafm:
+  observability:
+    record-only-sampler:
+      enabled: ${RECORD_ONLY_SAMPLER_ENABLED:true}
 
 # DPoP (RFC 9449) proof verification, bound from DpopProperties. No nonce flow: this service never sends a DPoP-Nonce challenge, so no
 # nonce claim is expected. A proof older than max-proof-age, or more than future-leeway in the future, is rejected.
