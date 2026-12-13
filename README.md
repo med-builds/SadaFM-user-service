@@ -68,7 +68,7 @@ service name defaults to `user-service`, and `OTEL_DEPLOYMENT_ENVIRONMENT` defau
 | --- | --- | --- |
 | `METRICS_OTLP_ENABLED` | Enables Micrometer OTLP export | `false` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Shared base endpoint; Grafana endpoint includes `/otlp` | `http://localhost:4317` for traces |
-| `METRICS_OTLP_URL` | Optional metrics URL override; include the full `/v1/metrics` path | Derived from the shared endpoint, or `http://localhost:4318/v1/metrics` when unset |
+| `MICRONAUT_METRICS_EXPORT_OTLP_URL` | Optional metrics URL override; include the full `/v1/metrics` path | Derived from `OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/metrics`, or `http://localhost:4318/v1/metrics` when unset |
 | `METRICS_OTLP_STEP` | Metrics export interval | `PT1M` |
 | `OTEL_TRACES_EXPORTER` | Set to `otlp` to export traces | `none` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf`; Grafana Cloud uses `http/protobuf` | `grpc` |

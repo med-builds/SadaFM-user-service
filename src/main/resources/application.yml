@@ -19,7 +19,7 @@ micronaut:
     export:
       otlp:
         enabled: ${METRICS_OTLP_ENABLED:false}
-        url: ${METRICS_OTLP_URL:${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics}
+        url: ${OTEL_EXPORTER_OTLP_ENDPOINT:`http://localhost:4318`}/v1/metrics
         step: ${METRICS_OTLP_STEP:PT1M}
         resourceAttributes:
           service.name: ${OTEL_SERVICE_NAME:user-service}
