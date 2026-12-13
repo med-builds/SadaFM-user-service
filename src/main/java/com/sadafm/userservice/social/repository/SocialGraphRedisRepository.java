@@ -44,8 +44,8 @@ class SocialGraphRedisRepository extends RedisRepository {
 
     static final String SENTINEL = "-";
     private static final int BUILD_TTL_SECONDS = 300;
-    /** A rebuild streams chunks without waiting for each; after this many in flight it waits, so a huge graph cannot queue unboundedly. */
-    private static final int MAX_CHUNKS_IN_FLIGHT = 32;
+    /** A rebuild streams chunks without waiting for each; after this many commands it waits, so a huge graph cannot queue unboundedly. */
+    private static final int MAX_COMMANDS_IN_FLIGHT = 32;
 
     /**
      * Adds a member to a set only if that set is in Redis. A set that is not there is rebuilt from PostgreSQL the next time it is read, and
@@ -218,11 +218,9 @@ class SocialGraphRedisRepository extends RedisRepository {
                 scoresAndMembers[2 * i + 1] = edges.get(i).userId().toString();
             }
             RedisAsyncCommands<String, String> redis = connection.async();
-            if (inFlight.isEmpty()) {
-                inFlight.add(redis.expire(buildKey, BUILD_TTL_SECONDS));   // an abandoned build cleans itself up
-            }
             inFlight.add(redis.zadd(buildKey, scoresAndMembers));
-            if (inFlight.size() >= MAX_CHUNKS_IN_FLIGHT) {
+            inFlight.add(redis.expire(buildKey, BUILD_TTL_SECONDS));
+            if (inFlight.size() >= MAX_COMMANDS_IN_FLIGHT) {
                 await(inFlight.toArray(RedisFuture<?>[]::new));
                 inFlight.clear();
             }
