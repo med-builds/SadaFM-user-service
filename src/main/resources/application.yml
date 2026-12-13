@@ -24,6 +24,9 @@ micronaut:
         resourceAttributes:
           service.name: ${OTEL_SERVICE_NAME:user-service}
           deployment.environment: ${OTEL_DEPLOYMENT_ENVIRONMENT:development}
+          # Grafana host identification for Docker/Render (no k8s.node.name/host.id):
+          # RENDER_SERVICE_ID is stable and unique per Render service.
+          grafana.host.id: ${RENDER_SERVICE_ID:user-service}
   application:
     name: user-service
   security:
@@ -62,7 +65,7 @@ otel:
   service:
     name: ${OTEL_SERVICE_NAME:user-service}
   resource:
-    attributes: deployment.environment=${OTEL_DEPLOYMENT_ENVIRONMENT:development}
+    attributes: deployment.environment=${OTEL_DEPLOYMENT_ENVIRONMENT:development},grafana.host.id=${RENDER_SERVICE_ID:user-service}
   traces:
     exporter: ${OTEL_TRACES_EXPORTER:none}
     # Head sampling only: the decision is made when the root span starts,
