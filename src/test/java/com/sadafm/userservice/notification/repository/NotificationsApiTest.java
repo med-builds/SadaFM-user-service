@@ -10,6 +10,7 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.transaction.SynchronousTransactionManager;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +49,9 @@ class NotificationsApiTest extends ApiTestBase {
     @Inject
     NotificationStreamRegistry streamRegistry;
 
+    @Inject
+    SynchronousTransactionManager<Connection> transactions;
+
     @Override
     public Map<String, String> getProperties() {
         Map<String, String> props = new HashMap<>(super.getProperties());
@@ -59,6 +65,13 @@ class NotificationsApiTest extends ApiTestBase {
     void clearNotifications() {
         notificationRepository.deleteAll();
         pushDeviceTokenRepository.deleteAll();
+        transactions.executeWrite(status -> {
+            try (Statement statement = status.getConnection().createStatement()) {
+                return statement.executeUpdate("DELETE FROM notifications_schema.dispatch_claims");
+            } catch (java.sql.SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
     }
 
     @Test
@@ -136,7 +149,7 @@ class NotificationsApiTest extends ApiTestBase {
         assertEquals(false, result.get("deduplicated"));
         assertEquals(1L, notificationService.unreadCount(followerIds.getFirst()));
 
-        // Duplicate HOST_WENT_LIVE for the same roomId within 30 min is deduplicated
+        // A host-wide live claim suppresses duplicate alerts across all rooms for 30 minutes.
         Map<String, Object> deduped = http.retrieve(
                 HttpRequest.POST("/api/v1/notifications/internal/dispatch", payload)
                         .header("X-Internal-Service-Secret", PREVIOUS_SECRET),
@@ -157,21 +170,20 @@ class NotificationsApiTest extends ApiTestBase {
                 HttpRequest.POST("/api/v1/notifications/internal/dispatch", secondRoomPayload)
                         .header("X-Internal-Service-Secret", INTERNAL_SECRET),
                 MAP);
-        assertEquals(50, ((Number) secondRoomResult.get("delivered")).intValue());
-        assertEquals(false, secondRoomResult.get("deduplicated"));
+        assertEquals(0, ((Number) secondRoomResult.get("delivered")).intValue());
+        assertEquals(true, secondRoomResult.get("deduplicated"));
     }
 
     @Test
     void markAllReadAndCursorPaginationWork() {
         register("alice");
         register("bob");
-        UUID roomId = UUID.randomUUID();
         for (int i = 0; i < 5; i++) {
             http.exchange(HttpRequest.POST("/api/v1/notifications/internal/dispatch", Map.of(
                     "type", NotificationType.COMMENT_MENTION.name(),
                     "actorId", id("alice").toString(),
                     "actorName", "alice",
-                    "referenceId", roomId.toString(),
+                    "referenceId", UUID.randomUUID().toString(),
                     "title", "Mention " + i,
                     "body", "Hey @bob #" + i,
                     "recipientIds", List.of(id("bob").toString())))
@@ -289,7 +301,7 @@ class NotificationsApiTest extends ApiTestBase {
                                     "type", NotificationType.COMMENT_MENTION.name(),
                                     "actorId", id("alice").toString(),
                                     "actorName", "alice",
-                                    "referenceId", roomId.toString(),
+                                    "referenceId", UUID.randomUUID().toString(),
                                     "title", "Third",
                                     "body", "Live frame",
                                     "recipientIds", List.of(id("bob").toString())))

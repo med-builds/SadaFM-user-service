@@ -4,6 +4,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
+import com.sadafm.userservice.notification.domain.NotificationDeduplication;
+import com.sadafm.userservice.notification.domain.NotificationType;
+import com.sadafm.userservice.notification.repository.NotificationStore;
+import com.sadafm.userservice.notification.service.NotificationService;
 import com.sadafm.userservice.support.ApiTestBase;
 import com.sadafm.userservice.support.RedisCommandRecorder;
 import com.sadafm.userservice.support.RedisCommandRecorder.Trace;
@@ -30,6 +34,12 @@ class PerformanceBudgetTest extends ApiTestBase {
 
     @Inject
     RedisCommandRecorder redisCommands;
+
+    @Inject
+    NotificationService notifications;
+
+    @Inject
+    NotificationStore notificationStore;
 
     private List<String> names(int count) {
         return IntStream.range(0, count).mapToObj(i -> "user" + i).toList();
@@ -81,9 +91,13 @@ class PerformanceBudgetTest extends ApiTestBase {
 
     @Test
     void aFollowRepeatedIsTwoRoundTripsAndNeverTouchesTheDatabaseOrTheProfiles() {
+        notificationStore.clearDedup(NotificationDeduplication.buildDedupKey(
+                NotificationType.NEW_FOLLOWER, id("alice"), id("alice"), id("bob")));
+        notifications.clearNotifications(id("bob"), "all");
         register("alice");
         register("bob");
         follow("alice", "bob");
+        await("new follower notification", 3000, () -> notifications.unreadCount(id("bob")) == 1);
 
         Trace repeat = redisCommands.during(() -> follow("alice", "bob"));
 
@@ -116,7 +130,7 @@ class PerformanceBudgetTest extends ApiTestBase {
 
         Trace page = redisCommands.during(() -> get(userPath("star", "/followers?size=10"), "fan0"));
 
-        assertEquals(3, page.roundTrips(), "the DPoP claim, then the set's page and size together, then the profiles of the page together");
+        assertEquals(4, page.roundTrips(), "the DPoP claim, then the set page, profile batch, and viewer relationship state");
         assertEquals(1, page.count("ZREVRANGE"));
         assertEquals(10, page.count("HGETALL"), "one per person on the page, pipelined");
     }

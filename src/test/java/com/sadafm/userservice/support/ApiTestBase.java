@@ -85,6 +85,7 @@ public abstract class ApiTestBase implements TestPropertyProvider {
     public Map<String, String> getProperties() {
         var props = new java.util.LinkedHashMap<>(FakeAuth0.properties());
         props.put("dpop.enabled", "true");
+        props.put("dpop.require", "true");
         return props;
     }
 

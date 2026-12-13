@@ -11,9 +11,9 @@ The other SadaFM repos: [SadaFM-frontend](https://github.com/Melkabli05/SadaFM-f
 
 ## Structure
 
-Under `com.sadafm.userservice`, `profile` owns identities, avatars, languages and discovery. `social` owns follows and blocks. `notification` owns inboxes, subscriptions, push delivery and streams. `shared` contains authentication, common configuration and Redis infrastructure.
+Under `com.sadafm.userservice`, `profile` owns identities, avatars, languages and discovery. `social` owns follows and blocks. `notification` owns inboxes, subscriptions, push delivery and streams. `learning` owns the personal word notebook. `shared` contains authentication, common configuration, text validation and Redis infrastructure.
 
-Each feature groups HTTP controllers in `web`, service contracts in `service`, transport records in `dto`, and persistence in `repository`. Package-private service implementations live in `service.impl`. Each feature’s store provides the persistence operations they need and keeps its JDBC and Redis repositories package-private. Java enforces repository visibility. `ArchitectureTest` verifies that callers in other features use only the permitted service contracts, response types and events.
+Each feature groups HTTP controllers in `web`, service contracts in `service`, transport records in `dto`, and persistence in `repository`. Implementations of shared service contracts stay package-private in `service.impl`; single-feature services can remain directly in `service`. Repository interfaces are feature-local; they remain package-private where a store facade is used, while the learning notebook service uses its `NotebookEntryRepository` directly within the same feature. `ArchitectureTest` verifies package visibility and that callers in other features use only permitted service contracts, response types and events.
 
 Profile discovery reads the social feature’s follow and block views so that visibility filtering, ordering and pagination run in one database query.
 
@@ -29,11 +29,14 @@ live communication service): `users`, `user_languages`, `follows`, `blocks`.
   down, reads fall back to PostgreSQL.
 - **Follow graph.** `user:following:{id}` and `user:followers:{id}` are sorted sets (member = other user, score = follow time). "Does A follow B" is a
   `ZSCORE`, a count is a `ZCARD`, a page is a `ZREVRANGE`. A set is built from PostgreSQL on first use, in chunks, into a temporary key that is renamed
-  into place, so it is either complete or absent; a follow is added only to a set that exists. Sets expire after 6 h and are rebuilt on demand.
+  into place, so it is either complete or absent; a follow is added only to a set that exists. Unfollow and block invalidate affected sets after the SQL
+  transaction commits, so a failed transaction cannot publish stale Redis or realtime state. Sets expire after 6 h and are rebuilt on demand.
 - **Matchmaking.** `GET /users/matchmaking` returns users who are *native* in **any** language you are learning and *learning* **any** language you
-  speak, minus anyone blocked either way, newest first, keyset-paginated. Each person is listed once however many languages they share. Naming
-  `nativeLang` or `learningLang` narrows that side to the one language. The lists are a handful of languages (`IN (?, ?)`), which costs the same as the
-  single-language query (about 10 ms on a generic plan, 1-2 ms on a custom one, 500k users); an `= ANY(array)` form planned four times worse.
+  speak, minus anyone blocked either way. PostgreSQL keyset-paginates candidates by creation time; each fetched page is then ranked by the server's
+  compatibility score, with newer profiles first for ties. This keeps the query bounded, so ranking applies within each page rather than across every
+  possible match. Each person is listed once however many languages they share. Naming `nativeLang` or `learningLang` narrows that side to the one
+  language. The lists are a handful of languages (`IN (?, ?)`), which costs the same as the single-language query (about 10 ms on a generic plan,
+  1-2 ms on a custom one, 500k users); an `= ANY(array)` form planned four times worse.
 - **Explore.** `GET /users/explore` is general discovery, independent of reciprocal matchmaking. Optional `q`, `spokenLang` and `learningLang` filters
   are combined on the server; active users, self-exclusion and blocks apply before a stable `(created_at, id)` keyset page. Each result includes public
   language data plus `followedByMe`/`followsMe` relationship state, without calculating a compatibility score.
@@ -70,16 +73,17 @@ Search runs as two index ranges that stop after one page (handle matches first, 
 of matches. PostgreSQL never switched these statements to a generic plan in a varied run (`perf/04-plan-cache.sql`), so matchmaking keeps its fast
 custom plans without driver tricks.
 
-**Redis round trips** (what a request waits on over the network; counted by `PerformanceBudgetTest`, which fails if one regresses):
+**Redis round trips** (what a request waits on over the network; counted by `PerformanceBudgetTest`, which fails if one regresses). These current budgets
+include the extra DPoP replay-claim write made before every authenticated request:
 
-| Request | Before | After |
-| --- | --- | --- |
-| A profile's counts and follow flags | 7, one after another | 1 |
-| A page of followers | 5 | 2 (the page and its size, then the profiles of the page) |
-| Following someone already followed | 4 + a SQL query | 1 |
-| Following someone new | 7 | 3 |
-| Resolving a room of 200 people, cold cache | 200 script calls, one at a time | 1 (the script is loaded once and called by digest) |
-| Resolving a room, warm cache | 1 | 1 |
+| Request | Current budget |
+| --- | --- |
+| A profile's counts and follow flags, warm cache | 2 |
+| A page of followers, warm cache | 4 (proof, page, profile batch, viewer relationships) |
+| Following someone already followed | 2 (proof and graph membership; no profile read or SQL query) |
+| Following someone new, warm cache | 4 (proof, graph membership, profile batch, graph update) |
+| Resolving a room of 50 profiles, cold cache | At most 4 (proof, batch read, script load, batched writes) |
+| Resolving a room of 50 profiles, warm cache | 2 (proof and batch read) |
 
 How: a loaded set holds a marker, so "is it cached" is `ZCARD > 0` and needs no `EXISTS`; independent commands are sent together on the one
 shared connection and awaited once (never by turning auto-flush off, which is unsafe on a shared connection); existence checks run only on the

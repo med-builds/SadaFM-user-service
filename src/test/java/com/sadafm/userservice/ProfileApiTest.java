@@ -25,7 +25,7 @@ class ProfileApiTest extends ApiTestBase {
     void createReadAndPartiallyUpdateAProfile() {
         HttpResponse<Map<String, Object>> created = http.exchange(withDpop(HttpRequest.POST("/api/v1/users/me", Map.of(
                 "username", "sara.k", "displayName", "  Sara K  ", "bio", "I like tea", "avatarUrl", "https://cdn.example.com/sara.png",
-                "countryCode", "MA", "nativeLanguage", "ar")), "sara"), MAP);
+                "countryCode", "MA", "nativeLanguage", "ar", "gender", "FEMALE")), "sara"), MAP);
 
         assertEquals(HttpStatus.CREATED, created.status());
         assertEquals("/api/v1/users/" + id("sara"), created.header("Location"));
@@ -35,7 +35,12 @@ class ProfileApiTest extends ApiTestBase {
         assertNotNull(profile.get("createdAt"));
 
         // Anyone can read it, and "me" is the same profile plus socialStats.
-        assertEquals(profile, get(userPath("sara", ""), "someone"));
+        Map<String, Object> publicProfile = new HashMap<>(get(userPath("sara", ""), "someone"));
+        assertEquals(Map.of("score", 0), publicProfile.remove("matchExplanation"));
+        Map<String, Object> publicFields = new HashMap<>(profile);
+        publicFields.remove("gender");
+        assertEquals(publicFields, publicProfile);
+        assertFalse(publicProfile.containsKey("gender"), "gender is only returned to the profile owner");
         Map<String, Object> expanded = get(userPath("sara", "") + "?expand=socialStats", "someone");
         assertEquals(Map.of("followerCount", 0, "followingCount", 0, "followedByMe", false, "followsMe", false),
                 expanded.get("socialStats"));
@@ -51,7 +56,11 @@ class ProfileApiTest extends ApiTestBase {
         assertEquals("https://cdn.example.com/sara.png", updated.get("avatarUrl"));
         assertEquals("sara.k", updated.get("username"));
         assertEquals(profile.get("createdAt"), updated.get("createdAt"));
-        assertEquals(updated, get(userPath("sara", ""), "someone"), "the next read sees the change");
+        Map<String, Object> publicUpdated = new HashMap<>(get(userPath("sara", ""), "someone"));
+        assertEquals(Map.of("score", 0), publicUpdated.remove("matchExplanation"));
+        Map<String, Object> publicUpdatedFields = new HashMap<>(updated);
+        publicUpdatedFields.remove("gender");
+        assertEquals(publicUpdatedFields, publicUpdated, "the next read sees the change without exposing gender");
     }
 
     @Test
@@ -72,12 +81,12 @@ class ProfileApiTest extends ApiTestBase {
 
         assertProblem(HttpStatus.CONFLICT, "profile-already-exists", () -> register("sara"));
         assertProblem(HttpStatus.CONFLICT, "username-taken", () -> post("/api/v1/users/me", "omar",
-                Map.of("username", username("sara"), "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar")));
+                Map.of("username", username("sara"), "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar", "gender", "MALE")));
     }
 
     @Test
     void invalidInputIsRejectedBeforeItReachesTheDatabase() {
-        Map<String, Object> valid = Map.of("username", "omar", "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar");
+        Map<String, Object> valid = Map.of("username", "omar", "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar", "gender", "MALE");
         for (Map<String, Object> bad : List.of(
                 with(valid, "username", "Omar"),                                  // uppercase
                 with(valid, "username", "om"),                                    // too short
@@ -92,6 +101,9 @@ class ProfileApiTest extends ApiTestBase {
                 with(valid, "bio", "x".repeat(301)))) {
             assertProblemOrValidation(bad);
         }
+        Map<String, Object> missingGender = new HashMap<>(valid);
+        missingGender.remove("gender");
+        assertProblemOrValidation(missingGender);
         assertEquals(HttpStatus.CREATED, http.exchange(withDpop(HttpRequest.POST("/api/v1/users/me", valid), "omar")).status());
     }
 
@@ -110,13 +122,19 @@ class ProfileApiTest extends ApiTestBase {
     @Test
     void aProfileNeedsNoCountry_andMayUseAnAppPathAsItsPicture() {
         Map<String, Object> created = post("/api/v1/users/me", "nour", Map.of("username", "nour", "displayName", "Nour",
-                "avatarUrl", "/avatars/avatar-03.svg", "nativeLanguage", "ar"));
+                "avatarUrl", "/avatars/avatar-03.svg", "nativeLanguage", "ar", "gender", "FEMALE"));
 
         assertNull(created.get("countryCode"), "no country was given");
         assertEquals("/avatars/avatar-03.svg", created.get("avatarUrl"));
-        assertEquals(created, get(userPath("nour", ""), "someone"), "read back from the cache, which holds no country field either");
+        Map<String, Object> cached = new HashMap<>(get(userPath("nour", ""), "someone"));
+        assertEquals(Map.of("score", 0), cached.remove("matchExplanation"));
+        Map<String, Object> publicFields = new HashMap<>(created);
+        publicFields.remove("gender");
+        assertEquals(publicFields, cached, "read back from the cache, which holds no country field either");
         redis.sync().flushall();
-        assertEquals(created, get(userPath("nour", ""), "someone"), "and from the database");
+        Map<String, Object> fromDatabase = new HashMap<>(get(userPath("nour", ""), "someone"));
+        assertEquals(Map.of("score", 0), fromDatabase.remove("matchExplanation"));
+        assertEquals(publicFields, fromDatabase, "and from the database");
 
         Map<String, Object> changed = patch("/api/v1/users/me", "nour", Map.of("countryCode", "MA"));
         assertEquals("MA", changed.get("countryCode"));
@@ -129,7 +147,7 @@ class ProfileApiTest extends ApiTestBase {
     }
 
     private void registerAs(String user, String username, String displayName) {
-        post("/api/v1/users/me", user, Map.of("username", username, "displayName", displayName, "nativeLanguage", "en"));
+        post("/api/v1/users/me", user, Map.of("username", username, "displayName", displayName, "nativeLanguage", "en", "gender", "MALE"));
     }
 
     private List<String> found(String query, String asUser) {
@@ -219,7 +237,7 @@ class ProfileApiTest extends ApiTestBase {
         register("sarah");
         register("sam");
         register("viewer");
-        post("/api/v1/users/me", "zed", Map.of("username", "zed", "displayName", "Samira Z", "countryCode", "MA", "nativeLanguage", "ar"));
+        post("/api/v1/users/me", "zed", Map.of("username", "zed", "displayName", "Samira Z", "countryCode", "MA", "nativeLanguage", "ar", "gender", "FEMALE"));
 
         follow("viewer", "sarah");
         follow("sam", "viewer");

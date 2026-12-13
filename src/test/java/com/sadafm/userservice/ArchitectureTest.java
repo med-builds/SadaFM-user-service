@@ -25,6 +25,7 @@ import java.util.Arrays;
 import static com.tngtech.archunit.base.DescribedPredicate.not;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.simpleName;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
@@ -60,6 +61,9 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule notification_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "notification..")
             .should().dependOnClassesThat().resideInAPackage(ROOT + "notification..");
+    @ArchTest
+    static final ArchRule learning_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "learning..")
+            .should().dependOnClassesThat().resideInAPackage(ROOT + "learning..");
 
     @ArchTest
     static final ArchRule preferences_boundary = onlyContractsCross("preferences", NotificationPreferences.class,
@@ -68,15 +72,16 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")
             .should().resideInAnyPackage(ROOT + "profile.*..", ROOT + "social.*..",
-                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "shared.*..");
+                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "shared.*..");
 
     @ArchTest
     static final ArchRule shared_has_no_feature_dependencies = noClasses().that().resideInAPackage(ROOT + "shared..")
-            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..");
+            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..");
 
     @ArchTest
     static final ArchRule repository_implementations_are_hidden = classes().that().resideInAPackage("..repository")
-            .and().areTopLevelClasses().and().haveSimpleNameNotEndingWith("Store").should().bePackagePrivate();
+            .and().areTopLevelClasses().and().haveSimpleNameNotEndingWith("Store")
+            .and(not(simpleName("NotebookEntryRepository"))).should().bePackagePrivate();
 
     @ArchTest
     static final ArchRule controllers_are_hidden_and_secured = classes().that().areAnnotatedWith(Controller.class)

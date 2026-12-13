@@ -15,6 +15,7 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.Async;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
 import jakarta.inject.Singleton;
+import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,7 +43,8 @@ class NewFollowerNotificationListenerImpl {
         }
     }
 
-    @EventListener
+    @TransactionalEventListener
+    @Transactional(Transactional.TxType.REQUIRES_NEW)
     void onFollowRemoved(FollowRemovedEvent event) {
         try {
             store.clearDedup(NotificationDeduplication.buildDedupKey(NotificationType.NEW_FOLLOWER,

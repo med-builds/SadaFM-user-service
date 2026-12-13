@@ -129,9 +129,9 @@ class LanguageApiTest extends ApiTestBase {
         follow("gina", "alice");
 
         Map<String, Object> page = get("/api/v1/users/matchmaking", "alice");
-        assertEquals(List.of(id("gina").toString(), id("bob").toString()), contentIds(page),
-                "bob and gina; newest first; not carol (wrong language), dave (same side), erin or frank (blocked), nor alice herself");
-        assertEquals(List.of(false, true), ((List<?>) page.get("content")).stream()
+        assertEquals(List.of(id("bob").toString(), id("gina").toString()), contentIds(page),
+                "the closer proficiency match ranks first; carol (wrong language), dave (same side), erin and frank (blocked), and alice herself are excluded");
+        assertEquals(List.of(true, false), ((List<?>) page.get("content")).stream()
                 .map(user -> ((Map<?, ?>) user).get("followedByMe")).toList());
         assertFalse((Boolean) page.get("hasNext"));
         assertNull(page.get("nextAfterId"));

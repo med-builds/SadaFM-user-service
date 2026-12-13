@@ -1,4 +1,4 @@
-package com.sadafm.userservice.profile.config;
+package com.sadafm.userservice.shared.text;
 
 import io.micronaut.core.annotation.AnnotationValue;
 import io.micronaut.core.annotation.NonNull;

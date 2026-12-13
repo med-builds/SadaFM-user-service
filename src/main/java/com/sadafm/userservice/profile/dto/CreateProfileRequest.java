@@ -1,6 +1,6 @@
 package com.sadafm.userservice.profile.dto;
 
-import com.sadafm.userservice.profile.config.VisibleText;
+import com.sadafm.userservice.shared.text.VisibleText;
 import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.Interest;
 import com.sadafm.userservice.profile.domain.LearningObjective;

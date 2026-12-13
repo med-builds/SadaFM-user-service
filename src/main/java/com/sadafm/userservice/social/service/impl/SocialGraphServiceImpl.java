@@ -88,9 +88,11 @@ class SocialGraphServiceImpl implements SocialGraphService {
     }
 
     @Override
+    @Transactional
     public void unfollow(UUID followerId, UUID targetId) {
         if (graph.unfollow(followerId, targetId)) {
             removedFollows.publishEvent(new FollowRemovedEvent(followerId, targetId));
+            invalidated.publishEvent(new FollowGraphInvalidated(Set.of(followerId, targetId)));
         }
     }
 

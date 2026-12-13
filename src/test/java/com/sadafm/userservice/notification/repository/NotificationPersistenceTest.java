@@ -6,8 +6,13 @@ import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.exceptions.DataAccessException;
 import io.micronaut.http.HttpRequest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.micronaut.transaction.SynchronousTransactionManager;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -25,13 +30,28 @@ class NotificationPersistenceTest extends ApiTestBase {
     @Inject
     NotificationService service;
 
+    @Inject
+    SynchronousTransactionManager<Connection> transactions;
+
+    @BeforeEach
+    void clearDispatchClaims() throws SQLException {
+        transactions.executeWrite(status -> {
+            try (Statement statement = status.getConnection().createStatement()) {
+                return statement.executeUpdate("DELETE FROM notifications_schema.dispatch_claims");
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
     @Test
     void retriesAfterInsertRollbackAndDeduplicatesAfterCommit() {
         var recipients = List.of(UUID.randomUUID(), UUID.randomUUID());
+        UUID actor = UUID.randomUUID();
         UUID room = UUID.randomUUID();
-        assertThrows(DataAccessException.class, () -> insert(recipients, room, "x".repeat(121)));
-        assertEquals(2, insert(recipients, room, "Host is live").size());
-        assertTrue(insert(recipients, room, "Host is live").isEmpty());
+        assertThrows(DataAccessException.class, () -> insert(recipients, actor, room, "x".repeat(121)));
+        assertEquals(2, insert(recipients, actor, room, "Host is live").size());
+        assertTrue(insert(recipients, actor, room, "Host is live").isEmpty());
     }
 
     @Test
@@ -50,7 +70,7 @@ class NotificationPersistenceTest extends ApiTestBase {
         assertEquals(false, skipped.deduplicated());
 
         patchLiveAlerts(path, false);
-        assertEquals(1, insert(selectedBeforeMute, room, "Host is live").size());
+        assertEquals(1, insert(selectedBeforeMute, id("host"), room, "Host is live").size());
     }
 
     private void patchLiveAlerts(String path, boolean muted) {
@@ -60,8 +80,8 @@ class NotificationPersistenceTest extends ApiTestBase {
     @Test
     void unreadCountTracksDatabaseChangesWithoutRedis() {
         var recipient = UUID.randomUUID();
-        var first = insert(List.of(recipient), UUID.randomUUID(), "First").get(recipient);
-        insert(List.of(recipient), UUID.randomUUID(), "Second");
+        var first = insert(List.of(recipient), UUID.randomUUID(), UUID.randomUUID(), "First").get(recipient);
+        insert(List.of(recipient), UUID.randomUUID(), UUID.randomUUID(), "Second");
         assertEquals(2, service.unreadCount(recipient));
 
         service.markRead(recipient, first);
@@ -69,13 +89,13 @@ class NotificationPersistenceTest extends ApiTestBase {
         service.clearNotifications(recipient, "unread");
         assertEquals(0, service.unreadCount(recipient));
 
-        insert(List.of(recipient), UUID.randomUUID(), "Third");
+        insert(List.of(recipient), UUID.randomUUID(), UUID.randomUUID(), "Third");
         service.markAllRead(recipient);
         assertEquals(0, service.unreadCount(recipient));
     }
 
-    private Map<UUID, UUID> insert(List<UUID> recipients, UUID room, String title) {
-        return bulk.insertBatch(recipients, id("host"), "Host", null, NotificationType.HOST_WENT_LIVE,
+    private Map<UUID, UUID> insert(List<UUID> recipients, UUID actor, UUID room, String title) {
+        return bulk.insertBatch(recipients, actor, "Host", null, NotificationType.HOST_WENT_LIVE,
                 room, title, null, Instant.now(), Duration.ofMinutes(30)).insertedIds();
     }
 }

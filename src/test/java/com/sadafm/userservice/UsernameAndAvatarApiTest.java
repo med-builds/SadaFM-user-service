@@ -44,7 +44,7 @@ class UsernameAndAvatarApiTest extends ApiTestBase {
         assertEquals("sara.new", updated.get("username"));
         assertEquals("sara.new", get(userPath("sara", ""), "someone").get("username"), "the next read sees it");
         Map<String, Object> omar = post("/api/v1/users/me", "omar",
-                Map.of("username", "sara", "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar"));
+                Map.of("username", "sara", "displayName", "Omar", "countryCode", "MA", "nativeLanguage", "ar", "gender", "MALE"));
         assertEquals("sara", omar.get("username"), "the old handle is free for someone else at once");
     }
 

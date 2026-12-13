@@ -1,17 +1,40 @@
 package com.sadafm.userservice;
 
 import com.sadafm.userservice.support.ApiTestBase;
+import com.sadafm.userservice.notification.service.NotificationService;
+import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
+import com.sadafm.userservice.social.service.SocialGraphService;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.transaction.SynchronousTransactionManager;
+import io.micronaut.http.sse.Event;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Sinks;
 
+import java.sql.Connection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SocialGraphApiTest extends ApiTestBase {
+
+    @Inject
+    SocialGraphService socialGraph;
+
+    @Inject
+    NotificationService notifications;
+
+    @Inject
+    NotificationStreamRegistry streams;
+
+    @Inject
+    SynchronousTransactionManager<Connection> transactions;
 
     private static String following(String name) {
         return "user:following:{" + id(name) + "}";
@@ -72,6 +95,31 @@ class SocialGraphApiTest extends ApiTestBase {
         assertEquals(Map.of("followerCount", 0, "followingCount", 0, "followedByMe", false, "followsMe", false), social("alice", "bob"));
         assertEquals(List.of(), listedIds(get(userPath("bob", "/followers"), "alice")));
         assertEquals(List.of(), listedIds(get(userPath("alice", "/following"), "alice")));
+    }
+
+    @Test
+    void anUnfollowThatRollsBackDoesNotChangeRedisOrRealtimeState() {
+        register("rollbacka");
+        register("rollbackb");
+        follow("rollbacka", "rollbackb");
+        await("initial follower notification", 3000, () -> notifications.unreadCount(id("rollbackb")) == 1);
+
+        Sinks.Many<Event<?>> sink = streams.register(id("rollbacka"));
+        AtomicBoolean eventReceived = new AtomicBoolean();
+        var subscription = sink.asFlux().subscribe(_ -> eventReceived.set(true));
+        try {
+            assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
+                socialGraph.unfollow(id("rollbacka"), id("rollbackb"));
+                throw new IllegalStateException("rollback");
+            }));
+
+            assertFalse(eventReceived.get());
+            assertNotNull(redis.sync().zscore(following("rollbacka"), id("rollbackb").toString()));
+            assertEquals(1, social("rollbacka", "rollbackb").get("followerCount"));
+        } finally {
+            subscription.dispose();
+            streams.unregister(id("rollbacka"), sink);
+        }
     }
 
     @Test

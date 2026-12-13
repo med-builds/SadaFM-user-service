@@ -1,6 +1,6 @@
 package com.sadafm.userservice.profile.service.impl;
 
-import com.sadafm.userservice.profile.config.TextSanitizer;
+import com.sadafm.userservice.shared.text.TextSanitizer;
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.Interest;

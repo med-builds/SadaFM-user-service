@@ -63,7 +63,7 @@ class ProfileCacheTest extends ApiTestBase {
     @Test
     void anUpdateReplacesTheCachedCopyAtOnce_andClearedFieldsDisappearFromIt() {
         post("/api/v1/users/me", "alice", Map.of("username", "alice", "displayName", "Alice", "bio", "hello",
-                "avatarUrl", "https://cdn.example.com/a.png", "countryCode", "MA", "nativeLanguage", "en"));
+                "avatarUrl", "https://cdn.example.com/a.png", "countryCode", "MA", "nativeLanguage", "en", "gender", "FEMALE"));
         assertEquals("hello", redis.sync().hget(key("alice"), "bio"));
 
         patch("/api/v1/users/me", "alice", Map.of("displayName", "Alice B", "bio", ""));

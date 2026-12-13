@@ -87,14 +87,7 @@ public class SocialGraphStore {
     }
 
     public boolean unfollow(UUID followerId, UUID targetId) {
-        int removed = follows.unfollow(followerId, targetId);
-        try {
-            graph.recordUnfollow(followerId, targetId);
-        } catch (RuntimeException e) {
-            log.warn("Unfollow {} -> {} saved, but Redis could not record it: dropping both users' cached graphs", followerId, targetId, e);
-            dropCachedGraphs(followerId, targetId);
-        }
-        return removed > 0;
+        return follows.unfollow(followerId, targetId) > 0;
     }
 
     public void block(UUID blockerId, UUID targetId) {

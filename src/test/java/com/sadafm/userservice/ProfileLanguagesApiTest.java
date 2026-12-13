@@ -20,7 +20,7 @@ class ProfileLanguagesApiTest extends ApiTestBase {
 
     private Map<String, Object> create(String name, String nativeLanguage, List<Map<String, Object>> learning) {
         return post("/api/v1/users/me", name, Map.of("username", username(name), "displayName", name, "nativeLanguage", nativeLanguage,
-                "learningLanguages", learning));
+                "gender", "MALE", "learningLanguages", learning));
     }
 
     private Map<String, Object> update(String name, Map<String, Object> change) {

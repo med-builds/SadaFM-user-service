@@ -1,6 +1,6 @@
 package com.sadafm.userservice.learning.dto;
 
-import com.sadafm.userservice.profile.config.VisibleText;
+import com.sadafm.userservice.shared.text.VisibleText;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
 import jakarta.validation.constraints.NotBlank;
