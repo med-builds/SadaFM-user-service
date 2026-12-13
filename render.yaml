@@ -37,6 +37,12 @@ services:
       - fromGroup: sadafm-otel-shared
       - key: OTEL_SERVICE_NAME
         value: user-service
+      # Service-level identity wins over the shared group, so a dashboard
+      # group edit cannot split this service into unknown duplicates.
+      - key: OTEL_DEPLOYMENT_ENVIRONMENT
+        value: production
+      - key: OTEL_RESOURCE_ATTRIBUTES
+        value: service.name=user-service,service.namespace=sadafm,deployment.environment=production,deployment.environment.name=production,grafana.host.id=user-service
       # PostgreSQL is not set here: the "cloud" profile (application-cloud.yml) uses the same Neon database as the live communication
       # service, in a schema of its own (user_service).
       # PostgreSQL (Neon) and Redis (Upstash): values live in the Render dashboard,
