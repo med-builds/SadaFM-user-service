@@ -109,6 +109,17 @@ class UserProfileController {
         return users.search(userId, q, size);
     }
 
+    @Get("/explore")
+    UserPageResponse explore(@CurrentUser UUID userId,
+                             @Nullable @QueryValue @Size(max = 50) String q,
+                             @Nullable @QueryValue @Pattern(regexp = UserConstants.LANGUAGE_PATTERN) String spokenLang,
+                             @Nullable @QueryValue @Pattern(regexp = UserConstants.LANGUAGE_PATTERN) String learningLang,
+                             @QueryValue(defaultValue = "20") @Min(1) @Max(UserConstants.MAX_PAGE_SIZE) int size,
+                             @Nullable @QueryValue Instant afterCreatedAt,
+                             @Nullable @QueryValue UUID afterId) {
+        return users.explore(userId, q, spokenLang, learningLang, size, afterCreatedAt, afterId);
+    }
+
     /**
      * Language-exchange partners. With no parameters: native in what you are learning and learning what you speak. Keyset pagination:
      * pass the last user's {@code createdAt} and {@code id} as {@code afterCreatedAt} and {@code afterId}.

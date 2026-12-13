@@ -10,7 +10,9 @@ import jakarta.inject.Singleton;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Domain -> API mappings, generated at compile time by Micronaut's own {@link Mapper} (properties are matched by name, and a response
@@ -40,11 +42,43 @@ public interface ApiMapper {
     /** By hand: the match explanation is computed per viewer, it is not a column of the row. Search results carry none. */
     default DiscoveredUserResponse toDiscovery(DiscoveredUser user) {
         return new DiscoveredUserResponse(user.id(), user.username(), user.displayName(), user.avatarUrl(),
-                user.countryCode(), user.nativeLanguage(), user.followedByMe(), null);
+                user.countryCode(), user.nativeLanguage(), user.followedByMe(), user.followsMe(), null, null, null);
     }
 
     default List<DiscoveredUserResponse> toDiscoveries(List<DiscoveredUser> users) {
         return users.stream().map(this::toDiscovery).toList();
+    }
+
+    default List<DiscoveredUserResponse> toDiscoveries(List<DiscoveredUser> users, List<UserLanguage> languages) {
+        Map<UUID, List<UserLanguage>> byUser = languages.stream()
+                .collect(Collectors.groupingBy(UserLanguage::userId));
+        return toDiscoveries(users, byUser);
+    }
+
+    default List<DiscoveredUserResponse> toDiscoveries(List<DiscoveredUser> users,
+                                                       Map<UUID, List<UserLanguage>> languages) {
+        if (users.isEmpty()) {
+            return List.of();
+        }
+        return users.stream()
+                .map(user -> toDiscovery(user, languages.getOrDefault(user.id(), List.of())))
+                .toList();
+    }
+
+    default DiscoveredUserResponse toDiscovery(DiscoveredUser user, List<UserLanguage> languages) {
+        List<String> nativeLanguages = languages.stream()
+                .filter(UserLanguage::isNative)
+                .map(UserLanguage::languageCode)
+                .sorted()
+                .toList();
+        List<LanguageEntryResponse> learningLanguages = languages.stream()
+                .filter(language -> !language.isNative())
+                .sorted(Comparator.comparing(UserLanguage::languageCode))
+                .map(language -> new LanguageEntryResponse(language.languageCode(), language.proficiencyLevel()))
+                .toList();
+        return new DiscoveredUserResponse(user.id(), user.username(), user.displayName(), user.avatarUrl(),
+                user.countryCode(), user.nativeLanguage(), user.followedByMe(), user.followsMe(), null,
+                nativeLanguages, learningLanguages);
     }
 
     @Mapper

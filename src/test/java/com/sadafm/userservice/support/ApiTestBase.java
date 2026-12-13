@@ -96,7 +96,8 @@ public abstract class ApiTestBase implements TestPropertyProvider {
 
     protected Map<String, Object> register(String name, String nativeLanguage) {
         return http.retrieve(withDpop(HttpRequest.POST("/api/v1/users/me", Map.of(
-                "username", username(name), "displayName", name, "countryCode", "MA", "nativeLanguage", nativeLanguage)), name), MAP);
+                "username", username(name), "displayName", name, "countryCode", "MA", "nativeLanguage", nativeLanguage,
+                "gender", "MALE")), name), MAP);
     }
 
     protected Map<String, Object> get(String path, String asUser) {

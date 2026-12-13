@@ -2,6 +2,7 @@ package com.sadafm.userservice.profile.service;
 
 import com.sadafm.userservice.profile.domain.Interest;
 import com.sadafm.userservice.profile.domain.LearningObjective;
+import com.sadafm.userservice.profile.domain.UserLanguage;
 import com.sadafm.userservice.profile.dto.AvailabilityEntry;
 import com.sadafm.userservice.profile.dto.MatchExplanationResponse;
 import io.micronaut.core.annotation.Nullable;
@@ -34,6 +35,11 @@ public interface ProfileDetailsService {
         }
     }
 
+    /** Match explanations and the language rows already loaded to calculate them. */
+    record MatchDetails(Map<UUID, MatchExplanationResponse> explanations,
+                        Map<UUID, List<UserLanguage>> languages) {
+    }
+
     Details detailsOf(UUID userId);
 
     /** Details for a whole page of people in a handful of queries, keyed by user id. */
@@ -52,6 +58,9 @@ public interface ProfileDetailsService {
 
     /** Why each candidate suits the viewer, keyed by candidate id. */
     Map<UUID, MatchExplanationResponse> explainMatches(UUID viewerId, Collection<UUID> candidateIds);
+
+    /** Why each candidate suits the viewer, with the language rows reused for discovery cards. */
+    MatchDetails matchDetails(UUID viewerId, Collection<UUID> candidateIds);
 
     /** Why one person suits the viewer; empty when it is the viewer themselves. */
     java.util.Optional<MatchExplanationResponse> explainMatch(UUID viewerId, UUID candidateId);

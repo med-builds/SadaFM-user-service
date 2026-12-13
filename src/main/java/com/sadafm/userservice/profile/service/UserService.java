@@ -4,6 +4,7 @@ import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
+import com.sadafm.userservice.profile.dto.UserPageResponse;
 import com.sadafm.userservice.profile.dto.UpdateProfileRequest;
 import com.sadafm.userservice.profile.dto.UserProfileResponse;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
@@ -17,11 +18,12 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
-/** Profiles: create, read (cached), batch lookup for rooms, partial update, and typeahead search. */
+/** Profiles: create, read (cached), batch lookup for rooms, partial update, search and discovery. */
 @Validated
 public interface UserService {
 
@@ -68,4 +70,9 @@ public interface UserService {
     /** Active users whose username or display name starts with {@code query}, never ones who blocked the caller or whom the caller blocked. */
     List<DiscoveredUserResponse> search(@NonNull UUID viewerId, @NotBlank String query,
                                      @Min(1) @Max(UserConstants.MAX_SEARCH_RESULTS) int size);
+
+    /** General active-user discovery with optional public language and prefix filters; it does not require reciprocal compatibility. */
+    UserPageResponse explore(@NonNull UUID viewerId, @Nullable String query, @Nullable String spokenLanguage,
+                             @Nullable String learningLanguage, @Min(1) @Max(UserConstants.MAX_PAGE_SIZE) int size,
+                             @Nullable Instant afterCreatedAt, @Nullable UUID afterId);
 }

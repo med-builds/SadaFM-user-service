@@ -5,8 +5,8 @@ SQL to reproduce the numbers in the main README ("Performance"). It needs a thro
 ```bash
 docker run -d --name perf-pg -e POSTGRES_PASSWORD=perf -e POSTGRES_DB=perf -p 55432:5432 postgres:18
 P="docker exec -i perf-pg psql -q -v ON_ERROR_STOP=1 -U postgres -d perf"
-echo "create schema user_service;" | $P
-( echo "set search_path to user_service;"; cat ../src/main/resources/db/migration/V*.sql ) | $P   # run from this folder
+printf '%s\n' 'create schema user_service;' 'create schema notifications_schema;' | $P
+{ printf '%s\n' 'set search_path to user_service;'; printf '%s\n' ../src/main/resources/db/migration/V*.sql | sort -V | xargs cat; } | $P   # run from this folder
 $P < 01-seed-users.sql && $P < 02-seed-graph.sql                                                   # about 40 s
 $P < 03-explain.sql                                                                                # timings and plans
 $P < 04-plan-cache.sql                                                                             # generic vs custom plans

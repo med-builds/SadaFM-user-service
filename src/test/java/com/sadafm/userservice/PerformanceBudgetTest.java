@@ -166,4 +166,32 @@ class PerformanceBudgetTest extends ApiTestBase {
             counter.stop();
         }
     }
+
+    @Test
+    void exploreLoadsAWholePageAndItsLanguagesInTwoSqlStatements() {
+        names(12).forEach(this::register);
+
+        var queries = (Logger) LoggerFactory.getLogger("io.micronaut.data.query");
+        Level previousLevel = queries.getLevel();
+        var statements = new AtomicInteger();
+        var counter = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                statements.incrementAndGet();
+            }
+        };
+        counter.setContext(queries.getLoggerContext());
+        counter.start();
+        queries.addAppender(counter);
+        queries.setLevel(Level.DEBUG);
+        try {
+            Map<String, Object> page = get("/api/v1/users/explore?size=10", "user0");
+            assertEquals(10, ((List<?>) page.get("content")).size());
+            assertEquals(2, statements.get(), "one bounded discovery query and one language-matrix query, regardless of page size");
+        } finally {
+            queries.setLevel(previousLevel);
+            queries.detachAppender(counter);
+            counter.stop();
+        }
+    }
 }

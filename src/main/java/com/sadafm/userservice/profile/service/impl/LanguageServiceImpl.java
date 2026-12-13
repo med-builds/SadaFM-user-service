@@ -25,8 +25,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -124,15 +124,16 @@ class LanguageServiceImpl implements LanguageService {
         List<DiscoveredUser> page = hasNext ? rows.subList(0, size) : rows;
         // Cursor from the oldest fetched row, before ranking: sorting the page must not move the keyset boundary.
         DiscoveredUser last = page.isEmpty() ? null : page.getLast();
-        Map<UUID, MatchExplanationResponse> explanations =
-                details.explainMatches(viewerId, page.stream().map(DiscoveredUser::id).toList());
+        ProfileDetailsService.MatchDetails matchDetails =
+                details.matchDetails(viewerId, page.stream().map(DiscoveredUser::id).toList());
+        Map<UUID, MatchExplanationResponse> explanations = matchDetails.explanations();
         List<DiscoveredUser> ranked = new ArrayList<>(page);
         ranked.sort(Comparator
                 .comparingInt((DiscoveredUser row) -> scoreOf(explanations.get(row.id()))).reversed()
                 .thenComparing(DiscoveredUser::createdAt, Comparator.reverseOrder())
                 .thenComparing(DiscoveredUser::id, Comparator.reverseOrder()));
-        List<DiscoveredUserResponse> content = ranked.stream()
-                .map(row -> mapper.toDiscovery(row).withMatchExplanation(explanations.get(row.id())))
+        List<DiscoveredUserResponse> content = mapper.toDiscoveries(ranked, matchDetails.languages()).stream()
+                .map(user -> user.withMatchExplanation(explanations.get(user.id())))
                 .toList();
         return new UserPageResponse(content, hasNext,
                 hasNext ? last.createdAt() : null, hasNext ? last.id() : null);

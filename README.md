@@ -34,6 +34,9 @@ live communication service): `users`, `user_languages`, `follows`, `blocks`.
   speak, minus anyone blocked either way, newest first, keyset-paginated. Each person is listed once however many languages they share. Naming
   `nativeLang` or `learningLang` narrows that side to the one language. The lists are a handful of languages (`IN (?, ?)`), which costs the same as the
   single-language query (about 10 ms on a generic plan, 1-2 ms on a custom one, 500k users); an `= ANY(array)` form planned four times worse.
+- **Explore.** `GET /users/explore` is general discovery, independent of reciprocal matchmaking. Optional `q`, `spokenLang` and `learningLang` filters
+  are combined on the server; active users, self-exclusion and blocks apply before a stable `(created_at, id)` keyset page. Each result includes public
+  language data plus `followedByMe`/`followsMe` relationship state, without calculating a compatibility score.
 
 ## Performance
 
@@ -55,6 +58,9 @@ rows, 220k blocks and 1.6M follows (`perf/` has the seed and the scripts), and t
 | Matchmaking, first page (13.7k matching users) | 148 ms | 4 ms | `idx_users_active_newest`: walk active users newest-first and probe their two language rows, stopping at the page. Before, the planner found **every** match, joined and sorted them all, and kept 21, so a page cost the number of matches |
 | Matchmaking, deep page | 19 ms | 1.8 ms | same index; the keyset cursor `(created_at, id) < (?, ?)` is now a range on it |
 | Matchmaking, rare pair (4.5k matches) | 25-34 ms | 22 ms | no regression: the planner still prefers the selective side |
+| Explore, unfiltered first page | — | 0.19 ms | active/newest partial index stops at the requested page |
+| Explore, prefix + two language filters | — | 17.3 ms | indexed language filtering plus a bounded candidate sort; no full-user scan |
+| Explore, filtered keyset page | — | 0.79 ms | active/newest index applies the cursor before language and block checks |
 | Search by handle, common prefix | 100 ms | 0.08 ms | a C-collated index and a **range** (`>= 'sa' AND < 'sa<max>'`) instead of `LIKE`, ordered by the same expression |
 | Search by handle, prefix nobody has, generic prepared plan | 299 ms (full scan) | 0.03 ms | a bind-parameter `LIKE` cannot be a range in a generic plan; a range predicate can |
 | Search by display name | 14 ms | 0.09 ms | index on `(lower(display_name) COLLATE "C", id)` |
@@ -83,8 +89,9 @@ The image also runs with `-XX:+UseCompactObjectHeaders`, which shrinks every obj
 
 ## API (under `/api/v1/users`)
 
-Every call needs `Authorization: Bearer <Auth0 access token>`; `me` is the user that token names (its user-id claim, a UUID, the same id the live
-communication service uses). See [Authentication](#authentication-auth0).
+When DPoP is required, calls use `Authorization: DPoP <Auth0 access token>` and a fresh `DPoP` proof header for each request; a DPoP-bound token
+sent as `Bearer` is rejected. Unbound Bearer tokens are accepted only in the explicit transition mode (`dpop.require=false`). `me` is the user the
+token names (its user-id claim, a UUID, the same id the live communication service uses). See [Authentication](#authentication-auth0).
 Errors are RFC 9457 `application/problem+json` with a stable `type` such as `urn:SadaFM:user:problem:username-taken`.
 
 | Method & path | Purpose |
@@ -94,6 +101,7 @@ Errors are RFC 9457 `application/problem+json` with a stable `type` such as `urn
 | `GET /{id}` | Any user's profile, with their languages (`/batch` summaries stay light: no languages, no extra query) |
 | `POST /batch` `{ids}` | Summaries (name, avatar, country, language) for up to 500 ids, in the order asked; unknown ids are left out |
 | `GET /search?q=&size=` | Username or display-name prefix, handle matches first; never yourself, suspended users, or anyone blocked either way |
+| `GET /explore?q=&spokenLang=&learningLang=&size=&afterCreatedAt=&afterId=` | General paginated discovery; filters do not require reciprocal language compatibility. Each result includes its public language matrix and `followedByMe` / `followsMe` |
 | `GET /matchmaking?nativeLang=&learningLang=&size=&afterCreatedAt=&afterId=` | Language-exchange partners; the languages default to yours |
 | `GET /me/languages`, `GET /{id}/languages` | The matrix: native languages and learning languages with levels |
 | `POST /me/languages` `{languageCode, languageType, proficiencyLevel}` / `DELETE /me/languages/{code}` | List a language (or change a level) / remove one (not your primary native language) |
@@ -160,6 +168,10 @@ Users log in with Auth0 (the Angular app uses Authorization Code with PKCE, e.g.
 API's audience). This service never sees a password and issues nothing: Micronaut Security checks each token's **RS256 signature against the tenant's
 published keys** (JWKS, fetched and cached for you), its **issuer**, its **audience** and its **expiry**, all from `application.yml`. A token signed any
 other way, including an HS256 one, is refused.
+
+When `dpop.require=true`, every request must send `Authorization: DPoP <access-token>` plus a newly signed `DPoP` proof. The proof binds the HTTP
+method, exact request URL, access-token hash and one-time `jti`; its public origin must be in `dpop.public-origins`. A proof cannot be reused for a
+second request. `dpop.require=false` is a migration mode for unbound Bearer sessions; it still rejects a DPoP-bound access token sent as Bearer.
 
 Auth0's `sub` (`auth0|64f...`) is not a UUID, but a user is a UUID here and in the live communication service. So the user's UUID travels in a
 **custom claim** (`https://sadafm.app/user_id`, configurable with `AUTH0_USER_ID_CLAIM`), which Micronaut Security uses as the caller's name

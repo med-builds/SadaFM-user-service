@@ -59,6 +59,38 @@ public class ProfileStore {
         return users.searchByPrefix(viewerId, rangeStart, rangeEnd, limit);
     }
 
+    public List<DiscoveredUser> explore(UUID viewerId, String rangeStart, String rangeEnd,
+                                        String spokenLanguage, String learningLanguage, int limit) {
+        if (spokenLanguage != null && learningLanguage != null) {
+            return users.exploreByLanguages(viewerId, rangeStart, rangeEnd, spokenLanguage, learningLanguage, limit);
+        }
+        if (spokenLanguage != null) {
+            return users.exploreBySpokenLanguage(viewerId, rangeStart, rangeEnd, spokenLanguage, limit);
+        }
+        if (learningLanguage != null) {
+            return users.exploreByLearningLanguage(viewerId, rangeStart, rangeEnd, learningLanguage, limit);
+        }
+        return users.explore(viewerId, rangeStart, rangeEnd, limit);
+    }
+
+    public List<DiscoveredUser> exploreAfter(UUID viewerId, String rangeStart, String rangeEnd,
+                                            String spokenLanguage, String learningLanguage,
+                                            Instant afterCreatedAt, UUID afterId, int limit) {
+        if (spokenLanguage != null && learningLanguage != null) {
+            return users.exploreByLanguagesAfter(viewerId, rangeStart, rangeEnd, spokenLanguage, learningLanguage,
+                    afterCreatedAt, afterId, limit);
+        }
+        if (spokenLanguage != null) {
+            return users.exploreBySpokenLanguageAfter(viewerId, rangeStart, rangeEnd, spokenLanguage,
+                    afterCreatedAt, afterId, limit);
+        }
+        if (learningLanguage != null) {
+            return users.exploreByLearningLanguageAfter(viewerId, rangeStart, rangeEnd, learningLanguage,
+                    afterCreatedAt, afterId, limit);
+        }
+        return users.exploreAfter(viewerId, rangeStart, rangeEnd, afterCreatedAt, afterId, limit);
+    }
+
     public List<DiscoveredUser> findMatches(UUID viewerId, Collection<String> partnerNatives, Collection<String> partnerLearns, int limit) {
         return users.findMatches(viewerId, partnerNatives, partnerLearns, limit);
     }

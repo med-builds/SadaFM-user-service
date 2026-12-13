@@ -1,6 +1,7 @@
 package com.sadafm.userservice.profile.service.impl;
 
 import com.sadafm.userservice.profile.config.TextSanitizer;
+import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.Interest;
 import com.sadafm.userservice.profile.domain.LearningObjective;
@@ -12,6 +13,7 @@ import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
 import com.sadafm.userservice.profile.dto.LearningLanguageRequest;
 import com.sadafm.userservice.profile.dto.UpdateProfileRequest;
+import com.sadafm.userservice.profile.dto.UserPageResponse;
 import com.sadafm.userservice.profile.dto.UserProfileResponse;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.event.UserDeletedEvent;
@@ -33,6 +35,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.sql.Connection;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -289,6 +292,50 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     public List<DiscoveredUserResponse> search(UUID viewerId, String query, int size) {
         String start = query.strip().toLowerCase(Locale.ROOT);
         return mapper.toDiscoveries(store.searchByPrefix(viewerId, start, start + PAST_ANY_TEXT, size));
+    }
+
+    @Override
+    public UserPageResponse explore(UUID viewerId, @Nullable String query, @Nullable String spokenLanguage,
+                                   @Nullable String learningLanguage, int size,
+                                   @Nullable Instant afterCreatedAt, @Nullable UUID afterId) {
+        if ((afterCreatedAt == null) != (afterId == null)) {
+            throw ProblemType.INVALID_INPUT.because("afterCreatedAt and afterId must be supplied together");
+        }
+        String rangeStart = normalizedQuery(query);
+        String rangeEnd = rangeStart == null ? null : rangeStart + PAST_ANY_TEXT;
+        String spoken = optionalFilter(spokenLanguage);
+        String learning = optionalFilter(learningLanguage);
+        int limit = size + 1;
+        List<DiscoveredUser> rows = afterCreatedAt == null
+                ? store.explore(viewerId, rangeStart, rangeEnd, spoken, learning, limit)
+                : store.exploreAfter(viewerId, rangeStart, rangeEnd, spoken, learning,
+                        afterCreatedAt, afterId, limit);
+        boolean hasNext = rows.size() > size;
+        List<DiscoveredUser> page = hasNext ? rows.subList(0, size) : rows;
+        DiscoveredUser last = page.isEmpty() ? null : page.getLast();
+        return new UserPageResponse(discoveriesWithLanguages(page), hasNext,
+                hasNext ? last.createdAt() : null, hasNext ? last.id() : null);
+    }
+
+    private List<DiscoveredUserResponse> discoveriesWithLanguages(List<DiscoveredUser> users) {
+        if (users.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> ids = users.stream().map(DiscoveredUser::id).toList();
+        return mapper.toDiscoveries(users, store.findLanguagesByUserIdIn(ids));
+    }
+
+    @Nullable
+    private static String normalizedQuery(@Nullable String query) {
+        if (query == null || query.isBlank()) {
+            return null;
+        }
+        return query.strip().toLowerCase(Locale.ROOT);
+    }
+
+    @Nullable
+    private static String optionalFilter(@Nullable String value) {
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     /**

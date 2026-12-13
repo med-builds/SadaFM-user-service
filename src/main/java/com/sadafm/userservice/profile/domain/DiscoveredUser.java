@@ -9,5 +9,5 @@ import java.util.UUID;
 @Introspected
 public record DiscoveredUser(UUID id, String username, String displayName, @Nullable String avatarUrl,
                              @Nullable String countryCode,
-                             String nativeLanguage, Instant createdAt, boolean followedByMe) {
+                             String nativeLanguage, Instant createdAt, boolean followedByMe, boolean followsMe) {
 }

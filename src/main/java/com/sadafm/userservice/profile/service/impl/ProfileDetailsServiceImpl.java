@@ -16,6 +16,7 @@ import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -92,20 +93,28 @@ class ProfileDetailsServiceImpl implements ProfileDetailsService {
 
     @Override
     public Map<UUID, MatchExplanationResponse> explainMatches(UUID viewerId, Collection<UUID> candidateIds) {
+        return matchDetails(viewerId, candidateIds).explanations();
+    }
+
+    @Override
+    public MatchDetails matchDetails(UUID viewerId, Collection<UUID> candidateIds) {
         List<UUID> others = candidateIds.stream().filter(id -> !id.equals(viewerId)).distinct().toList();
         if (others.isEmpty()) {
-            return Map.of();
+            return new MatchDetails(Map.of(), Map.of());
         }
-        MatchScorer.ProfileFacts viewer = factsOf(List.of(viewerId)).get(viewerId);
-        Map<UUID, MatchScorer.ProfileFacts> candidates = factsOf(others);
+        List<UUID> ids = new ArrayList<>(others.size() + 1);
+        ids.add(viewerId);
+        ids.addAll(others);
+        ProfileFactsBatch facts = factsOf(ids);
+        MatchScorer.ProfileFacts viewer = facts.profiles().get(viewerId);
         Map<UUID, MatchExplanationResponse> result = new LinkedHashMap<>();
         for (UUID candidateId : others) {
-            MatchScorer.ProfileFacts candidate = candidates.get(candidateId);
+            MatchScorer.ProfileFacts candidate = facts.profiles().get(candidateId);
             if (viewer != null && candidate != null) {
                 result.put(candidateId, scorer.explain(viewer, candidate));
             }
         }
-        return result;
+        return new MatchDetails(result, facts.languages());
     }
 
     @Override
@@ -113,7 +122,7 @@ class ProfileDetailsServiceImpl implements ProfileDetailsService {
         return Optional.ofNullable(explainMatches(viewerId, List.of(candidateId)).get(candidateId));
     }
 
-    private Map<UUID, MatchScorer.ProfileFacts> factsOf(Collection<UUID> userIds) {
+    private ProfileFactsBatch factsOf(Collection<UUID> userIds) {
         Map<UUID, Details> details = detailsOf(userIds);
         Map<UUID, List<UserLanguage>> languages = store.findLanguagesByUserIdIn(userIds).stream()
                 .collect(Collectors.groupingBy(UserLanguage::userId));
@@ -130,7 +139,11 @@ class ProfileDetailsServiceImpl implements ProfileDetailsService {
                     own.availability(),
                     own.timezone()));
         }
-        return result;
+        return new ProfileFactsBatch(result, languages);
+    }
+
+    private record ProfileFactsBatch(Map<UUID, MatchScorer.ProfileFacts> profiles,
+                                     Map<UUID, List<UserLanguage>> languages) {
     }
 
     /** Learning languages with their level; a level may be null when the user never stated one. */

@@ -55,7 +55,9 @@ interface UserRepository extends CrudRepository<User, UUID> {
     String DISCOVERY_COLUMNS = """
             SELECT u.id, u.username, u.display_name, u.avatar_url, u.country_code, u.native_language, u.created_at,
                    EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
-                           WHERE f.follower_id = :viewerId AND f.following_id = u.id) AS followed_by_me
+                           WHERE f.follower_id = :viewerId AND f.following_id = u.id) AS followed_by_me,
+                   EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                           WHERE f.follower_id = u.id AND f.following_id = :viewerId) AS follows_me
             """;
 
     /** Both prefix ranges use the C-collated indexes. Display names fill the slots left after matching handles. */
@@ -83,6 +85,91 @@ interface UserRepository extends CrudRepository<User, UUID> {
             ORDER BY u.match_rank, u.match_name, u.id
             """, nativeQuery = true)
     List<DiscoveredUser> searchByPrefix(UUID viewerId, String rangeStart, String rangeEnd, int limit);
+
+    String EXPLORE_BASE = DISCOVERY_COLUMNS + """
+            FROM user_service.users u
+            WHERE u.status = 'ACTIVE' AND u.id <> :viewerId
+              AND (:rangeStart IS NULL OR (
+                    (u.username COLLATE "C" >= :rangeStart AND u.username COLLATE "C" < :rangeEnd)
+                 OR (lower(u.display_name) COLLATE "C" >= :rangeStart AND lower(u.display_name) COLLATE "C" < :rangeEnd)))
+            """;
+
+    String EXPLORE_SPOKEN = EXPLORE_BASE + """
+            AND EXISTS (SELECT 1 FROM user_service.user_languages n
+                        WHERE n.user_id = u.id AND n.language_type = 'NATIVE' AND n.language_code = :spokenLanguage)
+            """ + NOT_BLOCKED;
+
+    String EXPLORE_LEARNING = EXPLORE_BASE + """
+            AND EXISTS (SELECT 1 FROM user_service.user_languages l
+                        WHERE l.user_id = u.id AND l.language_type = 'LEARNING' AND l.language_code = :learningLanguage)
+            """ + NOT_BLOCKED;
+
+    String EXPLORE_BOTH = EXPLORE_BASE + """
+            AND EXISTS (SELECT 1 FROM user_service.user_languages n
+                        WHERE n.user_id = u.id AND n.language_type = 'NATIVE' AND n.language_code = :spokenLanguage)
+            AND EXISTS (SELECT 1 FROM user_service.user_languages l
+                        WHERE l.user_id = u.id AND l.language_type = 'LEARNING' AND l.language_code = :learningLanguage)
+            """ + NOT_BLOCKED;
+
+    @Query(value = EXPLORE_BASE + NOT_BLOCKED + """
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> explore(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd, int limit);
+
+    @Query(value = EXPLORE_SPOKEN + """
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreBySpokenLanguage(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                                String spokenLanguage, int limit);
+
+    @Query(value = EXPLORE_LEARNING + """
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreByLearningLanguage(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                                  String learningLanguage, int limit);
+
+    @Query(value = EXPLORE_BOTH + """
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreByLanguages(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                            String spokenLanguage, String learningLanguage, int limit);
+
+    @Query(value = EXPLORE_BASE + NOT_BLOCKED + """
+              AND (u.created_at, u.id) < (:afterCreatedAt, :afterId)
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreAfter(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                      Instant afterCreatedAt, UUID afterId, int limit);
+
+    @Query(value = EXPLORE_SPOKEN + """
+              AND (u.created_at, u.id) < (:afterCreatedAt, :afterId)
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreBySpokenLanguageAfter(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                                      String spokenLanguage, Instant afterCreatedAt, UUID afterId, int limit);
+
+    @Query(value = EXPLORE_LEARNING + """
+              AND (u.created_at, u.id) < (:afterCreatedAt, :afterId)
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreByLearningLanguageAfter(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                                        String learningLanguage, Instant afterCreatedAt, UUID afterId, int limit);
+
+    @Query(value = EXPLORE_BOTH + """
+              AND (u.created_at, u.id) < (:afterCreatedAt, :afterId)
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<DiscoveredUser> exploreByLanguagesAfter(UUID viewerId, @Nullable String rangeStart, @Nullable String rangeEnd,
+                                                 String spokenLanguage, String learningLanguage,
+                                                 Instant afterCreatedAt, UUID afterId, int limit);
 
     /**
      * Language-exchange partners: users who are native in ANY of {@code :partnerNatives} (what the viewer is learning) AND are learning
