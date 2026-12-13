@@ -50,22 +50,36 @@ service also records `sadafm.cache.accesses` by cache (`profile` or `graph`) and
 failures, graph rebuild counts/duration/row counts, and Redis failures by repository (`profile` or `graph`). These measurements use bounded labels;
 user IDs and other per-user values are never metric labels.
 
-Metrics and tracing export use OTLP and are disabled until configured. To connect an OpenTelemetry Collector or an OTLP-compatible backend, set
-these in the deployment environment:
+Metrics and tracing export use OTLP. The Render blueprint includes Grafana Cloud settings with exporters disabled until the stack endpoint and
+authentication header are configured. In Grafana Cloud, open your stack's **Configure** page in the OpenTelemetry tile and use its OTLP endpoint,
+protocol, and header values. Set these in the Render service environment:
+
+1. `OTEL_EXPORTER_OTLP_ENDPOINT`: the base endpoint from Grafana, including `/otlp` and without a signal path such as `/v1/traces`.
+2. `OTEL_EXPORTER_OTLP_HEADERS`: the `Authorization` header value provided by Grafana. Keep it in Render as a secret; do not commit it or paste it
+   into chat. Grafana's generated value is URL-encoded for the OpenTelemetry header format.
+3. Set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/protobuf`.
+4. Set `METRICS_OTLP_ENABLED` to `true` and `OTEL_TRACES_EXPORTER` to `otlp`.
+
+The same base endpoint is used for metrics and traces. The metrics registry adds `/v1/metrics`; the OpenTelemetry SDK adds `/v1/traces`. The
+service name defaults to `user-service`, and `OTEL_DEPLOYMENT_ENVIRONMENT` defaults to `development`; Render sets it to `production`.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `METRICS_OTLP_ENABLED` | Enables Micrometer OTLP export | `false` |
-| `METRICS_OTLP_URL` | Metrics ingest URL, usually ending in `/v1/metrics` | `http://localhost:4318/v1/metrics` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Shared base endpoint; Grafana endpoint includes `/otlp` | `http://localhost:4317` for traces |
+| `METRICS_OTLP_URL` | Optional metrics URL override; include the full `/v1/metrics` path | Derived from the shared endpoint, or `http://localhost:4318/v1/metrics` when unset |
 | `METRICS_OTLP_STEP` | Metrics export interval | `PT1M` |
 | `OTEL_TRACES_EXPORTER` | Set to `otlp` to export traces | `none` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Trace collector endpoint | `http://localhost:4317` |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf` | `grpc` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf`; Grafana Cloud uses `http/protobuf` | `grpc` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Auth headers shared by metrics and traces; configure as a deployment secret | unset |
 | `OTEL_TRACES_SAMPLER_ARG` | Default trace sampling ratio | `0.1` |
 | `OTEL_SERVICE_NAME` | Service name attached to telemetry | `user-service` |
+| `OTEL_DEPLOYMENT_ENVIRONMENT` | Environment resource attribute | `development` |
 
 Micronaut instruments HTTP requests and JDBC queries. Logs are emitted as JSON Lines and include trace and span IDs when a sampled trace is active.
-For authenticated OTLP endpoints, set `OTEL_EXPORTER_OTLP_HEADERS` (or the signal-specific headers variable) as a deployment secret. The
+This integration sends metrics and traces; application logs continue to be available in Render's log viewer until a log collection pipeline is
+configured. Grafana recommends a Collector such as Grafana Alloy for production pipelines; this direct SDK export is the smallest setup for this
+Render service and can later be routed through Alloy. The
 `/metrics` diagnostic endpoint remains disabled by default; enabling it exposes metrics to any caller with a valid bearer token, so use it only
 for a short diagnostic window. Use the Neon and Upstash dashboards for project CU-hours, Redis command count, and bandwidth; those quotas cannot
 be inferred reliably from API request counts.
