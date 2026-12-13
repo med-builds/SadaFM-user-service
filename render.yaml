@@ -31,12 +31,13 @@ services:
         sync: false
       - key: OTEL_EXPORTER_OTLP_HEADERS
         sync: false
+      # sync: false so flipping these on in the dashboard is not reset by a Blueprint sync.
       - key: METRICS_OTLP_ENABLED
-        value: "false"
+        sync: false
       - key: METRICS_OTLP_STEP
         value: PT1M
       - key: OTEL_TRACES_EXPORTER
-        value: none
+        sync: false
       - key: OTEL_EXPORTER_OTLP_PROTOCOL
         value: http/protobuf
       - key: OTEL_SERVICE_NAME

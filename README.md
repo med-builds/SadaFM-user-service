@@ -55,6 +55,7 @@ authentication header are configured. In Grafana Cloud, open your stack's **Conf
 protocol, and header values. Set these in the Render service environment:
 
 1. `OTEL_EXPORTER_OTLP_ENDPOINT`: the base endpoint from Grafana, including `/otlp` and without a signal path such as `/v1/traces`.
+   Do not add a trailing slash: `.../otlp/` produces `//v1/metrics` and metrics export fails.
 2. `OTEL_EXPORTER_OTLP_HEADERS`: the `Authorization` header value provided by Grafana. Keep it in Render as a secret; do not commit it or paste it
    into chat. Grafana's generated value is URL-encoded for the OpenTelemetry header format.
 3. Set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/protobuf`.
