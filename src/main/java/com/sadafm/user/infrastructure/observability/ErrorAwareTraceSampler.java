@@ -9,7 +9,6 @@ import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
 import io.opentelemetry.sdk.trace.samplers.SamplingDecision;
 import io.opentelemetry.sdk.trace.samplers.SamplingResult;
-import jakarta.inject.Singleton;
 
 import java.util.List;
 
@@ -46,7 +45,6 @@ import java.util.List;
  * <p>Keep this class identical in live-communication-service (package name
  * aside) so both services sample the same way.
  */
-@Singleton
 @Requires(property = "sadafm.observability.record-only-sampler.enabled", value = "true")
 public class ErrorAwareTraceSampler implements Sampler {
 
