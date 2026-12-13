@@ -22,6 +22,7 @@ micronaut:
         url: ${OTEL_EXPORTER_OTLP_ENDPOINT:`http://localhost:4318`}/v1/metrics
         step: ${METRICS_OTLP_STEP:PT1M}
         resourceAttributes:
+          service.namespace: sadafm
           service.name: ${OTEL_SERVICE_NAME:user-service}
           deployment.environment: ${OTEL_DEPLOYMENT_ENVIRONMENT:development}
           # Grafana host identification for Docker/Render (no k8s.node.name/host.id):
@@ -65,7 +66,7 @@ otel:
   service:
     name: ${OTEL_SERVICE_NAME:user-service}
   resource:
-    attributes: deployment.environment=${OTEL_DEPLOYMENT_ENVIRONMENT:development},grafana.host.id=${RENDER_SERVICE_ID:user-service}
+    attributes: service.namespace=sadafm,deployment.environment=${OTEL_DEPLOYMENT_ENVIRONMENT:development},grafana.host.id=${RENDER_SERVICE_ID:user-service}
   traces:
     exporter: ${OTEL_TRACES_EXPORTER:none}
     # Head sampling only: the decision is made when the root span starts,
