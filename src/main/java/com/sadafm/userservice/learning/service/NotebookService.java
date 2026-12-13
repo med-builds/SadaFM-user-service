@@ -13,7 +13,6 @@ import lombok.RequiredArgsConstructor;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 
 @Singleton
@@ -22,6 +21,7 @@ public class NotebookService {
     private static final int MAX_ENTRIES = 200;
 
     private final NotebookEntryRepository repository;
+
     @Transactional
     public List<NotebookEntryResponse> list(UUID userId) {
         requireUser(userId);
@@ -30,40 +30,31 @@ public class NotebookService {
 
     @Transactional
     public NotebookEntryResponse upsert(UUID userId, String id, NotebookEntryRequest request) {
-        repository.lockUser(userId).orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("Profile not found"));
+        lockUser(userId);
         String word = requiredSingleLine(request.word());
         String clue = optionalMultiLine(request.clue());
         String categoryLabel = optionalSingleLine(request.categoryLabel());
         String personalNote = optionalMultiLine(request.personalNote());
         String languageCode = optionalSingleLine(request.languageCode());
-        var existing = repository.findByUserIdAndId(userId, id).orElse(null);
-        String exceptId = existing == null ? "" : existing.id();
-        String duplicateId = repository.findDuplicateId(userId, word.toLowerCase(Locale.ROOT), exceptId).orElse(null);
-        if (existing != null && duplicateId != null) {
-            throw ProblemType.NOTEBOOK_WORD_DUPLICATE.because("That word or phrase is already in your notebook");
-        }
-        NotebookEntry canonical = existing;
-        if (canonical == null && duplicateId != null) {
-            canonical = repository.findByUserIdAndId(userId, duplicateId).orElseThrow();
-        }
-        if (canonical == null && repository.countByUserId(userId) >= MAX_ENTRIES) {
-            throw ProblemType.NOTEBOOK_LIMIT_REACHED.because("Your notebook can contain up to 200 entries");
+        NotebookEntry existing = findExistingEntry(userId, id, word);
+        if (existing == null && repository.countByUserId(userId) >= MAX_ENTRIES) {
+            throw ProblemType.NOTEBOOK_LIMIT_REACHED.because("Your notebook can contain up to " + MAX_ENTRIES + " entries");
         }
 
-        Instant savedAt = canonical == null
+        Instant savedAt = existing == null
                 ? timestamp(request.savedAt(), Instant.now())
-                : canonical.savedAt();
-        Instant reviewedAt = canonical != null && !canonical.id().equals(id) && request.reviewedAt() == null
-                ? canonical.reviewedAt()
+                : existing.savedAt();
+        Instant reviewedAt = existing != null && !existing.id().equals(id) && request.reviewedAt() == null
+                ? existing.reviewedAt()
                 : timestampOrNull(request.reviewedAt());
-        NotebookEntry entry = new NotebookEntry(canonical == null ? id : canonical.id(), userId, word, clue,
+        NotebookEntry entry = new NotebookEntry(existing == null ? id : existing.id(), userId, word, clue,
                 categoryLabel, personalNote, languageCode, savedAt, reviewedAt);
-        return response(canonical == null ? repository.save(entry) : repository.update(entry));
+        return response(existing == null ? repository.save(entry) : repository.update(entry));
     }
 
     @Transactional
     public NotebookEntryResponse review(UUID userId, String id) {
-        repository.lockUser(userId).orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("Profile not found"));
+        lockUser(userId);
         NotebookEntry entry = repository.findByUserIdAndId(userId, id)
                 .orElseThrow(() -> ProblemType.NOTEBOOK_ENTRY_NOT_FOUND.because("Notebook entry not found"));
         return response(repository.update(entry.reviewedAt(Instant.now())));
@@ -71,8 +62,26 @@ public class NotebookService {
 
     @Transactional
     public void delete(UUID userId, String id) {
-        repository.lockUser(userId).orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("Profile not found"));
+        lockUser(userId);
         repository.deleteByUserIdAndId(userId, id);
+    }
+
+    @Nullable
+    private NotebookEntry findExistingEntry(UUID userId, String id, String word) {
+        NotebookEntry requested = repository.findByUserIdAndId(userId, id).orElse(null);
+        String exceptId = requested == null ? "" : requested.id();
+        String duplicateId = repository.findDuplicateId(userId, word, exceptId).orElse(null);
+        if (requested != null && duplicateId != null) {
+            throw ProblemType.NOTEBOOK_WORD_DUPLICATE.because("That word or phrase is already in your notebook");
+        }
+        if (requested != null || duplicateId == null) {
+            return requested;
+        }
+        return repository.findByUserIdAndId(userId, duplicateId).orElseThrow();
+    }
+
+    private void lockUser(UUID userId) {
+        repository.lockUser(userId).orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("Profile not found"));
     }
 
     private void requireUser(UUID userId) {
@@ -103,17 +112,12 @@ public class NotebookService {
     }
 
     private static Instant timestamp(@Nullable Long epochMillis, Instant fallback) {
-        if (epochMillis == null || epochMillis <= 0) return fallback;
-        try {
-            return Instant.ofEpochMilli(epochMillis);
-        } catch (RuntimeException exception) {
-            return fallback;
-        }
+        return epochMillis == null || epochMillis <= 0 ? fallback : Instant.ofEpochMilli(epochMillis);
     }
 
     @Nullable
     private static Instant timestampOrNull(@Nullable Long epochMillis) {
-        return epochMillis == null || epochMillis <= 0 ? null : timestamp(epochMillis, null);
+        return epochMillis == null || epochMillis <= 0 ? null : Instant.ofEpochMilli(epochMillis);
     }
 
     private static NotebookEntryResponse response(NotebookEntry entry) {

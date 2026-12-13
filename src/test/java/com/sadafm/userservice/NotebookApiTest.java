@@ -1,10 +1,15 @@
 package com.sadafm.userservice;
 
+import com.sadafm.userservice.learning.domain.NotebookEntry;
+import com.sadafm.userservice.learning.repository.NotebookEntryRepository;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -14,6 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class NotebookApiTest extends ApiTestBase {
     private static final String PATH = "/api/v1/users/me/notebook";
+
+    @Inject
+    NotebookEntryRepository repository;
 
     @Test
     void entriesArePrivateAndPersistAcrossRequests() {
@@ -61,6 +69,46 @@ class NotebookApiTest extends ApiTestBase {
 
         put("alice", "word-2", Map.of("word", "Good morning", "clue", "Greeting"));
         assertProblem(HttpStatus.CONFLICT, "notebook-word-duplicate", () -> put("alice", "word-2", Map.of("word", "hello there", "clue", "Edit")));
+    }
+
+    @Test
+    void duplicateDetectionUsesPostgresCaseFoldingForUnicodeWords() {
+        register("alice");
+        put("alice", "ascii-i", Map.of("word", "i", "clue", "First"));
+
+        Map<String, Object> imported = put("alice", "dotted-i", Map.of("word", "İ", "clue", "Updated"));
+
+        assertEquals("ascii-i", imported.get("id"));
+        assertEquals("Updated", imported.get("clue"));
+        assertEquals(1, getList(PATH, "alice").size());
+    }
+
+    @Test
+    void notebookLimitBlocksNewEntriesButAllowsUpdates() {
+        register("alice");
+        Instant savedAt = Instant.now();
+        List<NotebookEntry> entries = new ArrayList<>(200);
+        for (int index = 0; index < 200; index++) {
+            entries.add(new NotebookEntry("entry-" + index, id("alice"), "word " + index, "", null, null, null, savedAt, null));
+        }
+        repository.saveAll(entries);
+
+        assertProblem(HttpStatus.UNPROCESSABLE_ENTITY, "notebook-limit-reached",
+                () -> put("alice", "new-word", Map.of("word", "A new word")));
+        Map<String, Object> updated = put("alice", "entry-0", Map.of("word", "Updated word"));
+
+        assertEquals("Updated word", updated.get("word"));
+        assertEquals(200, getList(PATH, "alice").size());
+    }
+
+    @Test
+    void emptyLanguageCodeClearsTheOptionalNotebookLanguage() {
+        register("alice");
+        put("alice", "word-1", Map.of("word", "Hello", "languageCode", "en"));
+
+        Map<String, Object> updated = put("alice", "word-1", Map.of("word", "Hello", "languageCode", ""));
+
+        assertNull(updated.get("languageCode"));
     }
 
     @Test

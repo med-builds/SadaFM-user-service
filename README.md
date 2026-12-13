@@ -109,6 +109,7 @@ Errors are RFC 9457 `application/problem+json` with a stable `type` such as `urn
 | `GET /matchmaking?nativeLang=&learningLang=&size=&afterCreatedAt=&afterId=` | Language-exchange partners; the languages default to yours |
 | `GET /me/languages`, `GET /{id}/languages` | The matrix: native languages and learning languages with levels |
 | `POST /me/languages` `{languageCode, languageType, proficiencyLevel}` / `DELETE /me/languages/{code}` | List a language (or change a level) / remove one (not your primary native language) |
+| `GET /me/notebook`, `PUT /me/notebook/{entryId}`, `POST /me/notebook/{entryId}/review`, `DELETE /me/notebook/{entryId}` | Private, account-scoped vocabulary notebook; entries are ordered by save time and capped at 200 |
 | `POST /{id}/follow` / `DELETE /{id}/follow` | Idempotent, `204` |
 | `GET /{id}/followers`, `GET /{id}/following` `?page=&size=` | Newest follow first, with `total` |
 | `GET /{id}/social` | `followerCount`, `followingCount`, and `followedByMe` / `followsMe` |
@@ -122,6 +123,9 @@ language can never be in the list. The two single-language endpoints below remai
 
 A language is native *or* learning for a user, never both. Following is capped (`user.max-following`, default 5000) and so is the matrix
 (`user.max-languages`, default 20).
+
+Notebook words are unique per account after PostgreSQL's case-insensitive, trimmed comparison. Re-importing a duplicate updates the existing entry and
+keeps its ID and original save time; changing an entry to collide with another word returns `409`. Reviewing an entry records the server time.
 
 ### Deleting an account: the rules
 

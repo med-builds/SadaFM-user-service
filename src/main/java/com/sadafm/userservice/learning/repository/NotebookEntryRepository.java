@@ -32,10 +32,10 @@ public interface NotebookEntryRepository extends CrudRepository<NotebookEntry, S
 
     @Query(value = """
             SELECT id FROM user_service.word_notebook_entries
-            WHERE user_id = :userId AND lower(btrim(word)) = :normalizedWord AND id <> :exceptId
+            WHERE user_id = :userId AND lower(btrim(word)) = lower(btrim(:word)) AND id <> :exceptId
             LIMIT 1
             """, nativeQuery = true)
-    Optional<String> findDuplicateId(UUID userId, String normalizedWord, String exceptId);
+    Optional<String> findDuplicateId(UUID userId, String word, String exceptId);
 
     int deleteByUserIdAndId(UUID userId, String id);
 }

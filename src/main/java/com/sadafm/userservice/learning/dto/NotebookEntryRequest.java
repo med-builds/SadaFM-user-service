@@ -13,7 +13,7 @@ public record NotebookEntryRequest(
         @Nullable @VisibleText(allowEmpty = true, multiline = true) @Size(max = 300) String clue,
         @Nullable @VisibleText(allowEmpty = true) @Size(max = 60) String categoryLabel,
         @Nullable @VisibleText(allowEmpty = true, multiline = true) @Size(max = 500) String personalNote,
-        @Nullable @Pattern(regexp = "(?i)[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}") @Size(max = 40) String languageCode,
+        @Nullable @Pattern(regexp = "(?i)([a-z]{2,3}(-[a-z0-9]{2,8}){0,3})?") @Size(max = 40) String languageCode,
         @Nullable Long savedAt,
         @Nullable Long reviewedAt) {
 }
