@@ -30,6 +30,7 @@ import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.exceptions.DataAccessException;
 import io.micronaut.transaction.TransactionOperations;
 import io.micronaut.transaction.annotation.Transactional;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -78,6 +79,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     private final UsernamePolicy usernamePolicy;
     private final Auth0IdentityDeleter auth0Deleter;
     private final TransactionOperations<Connection> transactions;
+    private final MeterRegistry metrics;
 
     @Override
     @Transactional
@@ -400,6 +402,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         try {
             return store.getCachedProfiles(userIds);
         } catch (RuntimeException e) {
+            metrics.counter("sadafm.cache.fallbacks", "cache", "profile", "operation", "read").increment();
             log.warn("Profile cache unavailable, reading from the database", e);
             return Map.of();
         }
@@ -409,6 +412,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         try {
             store.cacheProfiles(loaded);
         } catch (RuntimeException e) {
+            metrics.counter("sadafm.cache.write_failures", "cache", "profile").increment();
             log.warn("Could not cache {} profile(s)", loaded.size(), e);
         }
     }

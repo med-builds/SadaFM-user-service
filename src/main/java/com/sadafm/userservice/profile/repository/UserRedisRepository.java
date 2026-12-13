@@ -9,6 +9,8 @@ import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 
 import java.time.Instant;
@@ -57,12 +59,16 @@ class UserRedisRepository extends RedisRepository {
             """;
 
     private final long ttlSeconds;
+    private final Counter cacheHits;
+    private final Counter cacheMisses;
     /** SHA-1 Redis gave the script when it was loaded; null until first needed, and again after Redis forgets it. */
     private volatile String putDigest;
 
-    public UserRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties) {
-        super(connection);
+    public UserRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties, MeterRegistry metrics) {
+        super(connection, metrics, "profile");
         this.ttlSeconds = properties.profileCacheTtl().toSeconds();
+        this.cacheHits = cacheCounter(metrics, "hit");
+        this.cacheMisses = cacheCounter(metrics, "miss");
     }
 
     public Optional<User> find(UUID userId) {
@@ -77,13 +83,22 @@ class UserRedisRepository extends RedisRepository {
         await(reads.values().toArray(RedisFuture<?>[]::new));
 
         Map<UUID, User> found = new HashMap<>();
-        reads.forEach((id, read) -> fromHash(id, read.toCompletableFuture().join()).ifPresent(user -> found.put(id, user)));
+        reads.forEach((id, read) -> {
+            Optional<User> cached = fromHash(id, read.toCompletableFuture().join());
+            if (cached.isPresent()) {
+                cacheHits.increment();
+                found.put(id, cached.get());
+            } else {
+                cacheMisses.increment();
+            }
+        });
         return found;
     }
 
     /** @return true if the profile was stored, false if Redis already held a copy that is as new or newer */
     public boolean put(User user) {
-        Long stored = connection.sync().eval(PUT_IF_NEWER, ScriptOutputType.INTEGER, new String[]{key(user.id())}, scriptArguments(user));
+        Long stored = redisCall(() -> connection.sync().eval(PUT_IF_NEWER, ScriptOutputType.INTEGER,
+                new String[]{key(user.id())}, scriptArguments(user)));
         return stored != null && stored == 1;
     }
 
@@ -116,7 +131,7 @@ class UserRedisRepository extends RedisRepository {
     private String putDigest() {
         String digest = putDigest;
         if (digest == null) {
-            digest = connection.sync().scriptLoad(PUT_IF_NEWER);
+            digest = redisCall(() -> connection.sync().scriptLoad(PUT_IF_NEWER));
             putDigest = digest;
         }
         return digest;
@@ -146,22 +161,29 @@ class UserRedisRepository extends RedisRepository {
     /** Tells every subscriber that this user's profile changed. */
     public void announceUpdated(User user) {
         String avatarField = user.avatarUrl() != null ? String.format(",\"avatar\":\"%s\"", user.avatarUrl()) : "";
-        connection.sync().publish(CHANNEL,
-                "{\"type\":\"USER_PROFILE_UPDATED\",\"userId\":\"%s\",\"version\":%d%s}".formatted(user.id(), version(user), avatarField));
+        redisRun(() -> connection.sync().publish(CHANNEL,
+                "{\"type\":\"USER_PROFILE_UPDATED\",\"userId\":\"%s\",\"version\":%d%s}".formatted(user.id(), version(user), avatarField)));
     }
 
     /** Drops the cached profile of a user whose account was deleted. */
     public void evict(UUID userId) {
-        connection.sync().del(key(userId));
+        redisCall(() -> connection.sync().del(key(userId)));
     }
 
     /** Tells every subscriber that this user is gone, so they drop what they cached about them. */
     public void announceDeleted(UUID userId) {
-        connection.sync().publish(CHANNEL, "{\"type\":\"USER_DELETED\",\"userId\":\"%s\"}".formatted(userId));
+        redisRun(() -> connection.sync().publish(CHANNEL, "{\"type\":\"USER_DELETED\",\"userId\":\"%s\"}".formatted(userId)));
     }
 
     static String key(UUID userId) {
         return userKey("profile", userId);
+    }
+
+    private static Counter cacheCounter(MeterRegistry metrics, String result) {
+        return Counter.builder("sadafm.cache.accesses")
+                .tag("cache", "profile")
+                .tag("result", result)
+                .register(metrics);
     }
 
     /** The profile's updatedAt in epoch microseconds, which is the precision PostgreSQL keeps: two changes never share a version. */

@@ -12,6 +12,7 @@ import io.lettuce.core.RedisFuture;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 
 import java.time.Instant;
@@ -61,13 +62,13 @@ class SocialGraphRedisRepository extends RedisRepository {
 
     private final long ttlSeconds;
 
-    public SocialGraphRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties) {
-        super(connection);
+    public SocialGraphRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties, MeterRegistry metrics) {
+        super(connection, metrics, "graph");
         this.ttlSeconds = properties.graphCacheTtl().toSeconds();
     }
 
     public boolean isLoaded(UUID ownerId, GraphDirection direction) {
-        return connection.sync().exists(key(ownerId, direction)) > 0;
+        return redisCall(() -> connection.sync().exists(key(ownerId, direction)) > 0);
     }
 
     /** Starts building a set from PostgreSQL; nothing is visible to readers until {@link Rebuild#commit()}. */
@@ -187,7 +188,7 @@ class SocialGraphRedisRepository extends RedisRepository {
                 .flatMap(id -> Arrays.stream(GraphDirection.values()).map(direction -> key(id, direction)))
                 .toArray(String[]::new);
         if (keys.length > 0) {
-            connection.sync().del(keys);
+            redisCall(() -> connection.sync().del(keys));
         }
     }
 

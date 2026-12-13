@@ -19,6 +19,9 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -72,6 +75,48 @@ class PerformanceBudgetTest extends ApiTestBase {
         assertEquals(1, cold.count("SET"), "the DPoP replay claim");
         assertTrue(cold.roundTrips() <= 4, "claim, read, load the script once, store everything together: " + cold);
         assertEquals(2, batch(room).roundTrips(), "and the next room view is warm again");
+    }
+
+    @Test
+    void warmRoomLookupsStayAvailableUnderConcurrentRequests() throws Exception {
+        List<String> room = names(50);
+        room.forEach(this::register);
+        batch(room);
+
+        int concurrency = 20;
+        CountDownLatch ready = new CountDownLatch(concurrency);
+        CountDownLatch start = new CountDownLatch(1);
+        List<UUID> ids = room.stream().map(ApiTestBase::id).toList();
+        Map<String, Object> body = Map.of("ids", ids);
+        List<Long> elapsedNanos = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        try (var executor = Executors.newFixedThreadPool(concurrency)) {
+            List<? extends java.util.concurrent.Future<?>> requests = IntStream.range(0, concurrency)
+                    .mapToObj(_ -> executor.submit(() -> {
+                        var request = withDpop(HttpRequest.POST("/api/v1/users/batch", body), "user0");
+                        ready.countDown();
+                        if (!start.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Concurrent request start timed out");
+                        }
+                        long started = System.nanoTime();
+                        List<Map<String, Object>> result = http.retrieve(request, MAP_LIST);
+                        elapsedNanos.add(System.nanoTime() - started);
+                        assertEquals(50, result.size());
+                        return null;
+                    }))
+                    .toList();
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "all requests are ready before they start");
+            start.countDown();
+            for (java.util.concurrent.Future<?> request : requests) {
+                request.get(30, TimeUnit.SECONDS);
+            }
+        }
+
+        List<Long> sorted = elapsedNanos.stream().sorted().toList();
+        long p95Millis = TimeUnit.NANOSECONDS.toMillis(sorted.get((int) Math.ceil(sorted.size() * 0.95) - 1));
+        LoggerFactory.getLogger(PerformanceBudgetTest.class)
+                .info("Warm room lookup smoke test: {} concurrent requests, p95 {} ms", concurrency, p95Millis);
     }
 
     @Test

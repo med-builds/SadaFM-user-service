@@ -45,11 +45,30 @@ live communication service): `users`, `user_languages`, `follows`, `blocks`.
 
 ### Runtime metrics
 
-Micrometer records HTTP server/client request counts and p50/p95 timings, JVM/CPU measurements, and Hikari connection-pool activity. Values are
-process-local and reset when a free Render instance sleeps or restarts. `/metrics` is disabled by default. For a short diagnostic window, set
-`METRICS_ENDPOINT_ENABLED=true` in Render; the sensitive endpoint requires a valid bearer token, but access is not admin-only, so turn it off
-afterwards. Use the Neon and Upstash dashboards for project CU-hours, Redis command count, and bandwidth; those quotas cannot be inferred reliably
-from API request counts.
+Micrometer records HTTP server/client request counts and p50/p95 timings, JVM/CPU measurements, JDBC activity and Hikari pool gauges. The
+service also records `sadafm.cache.accesses` by cache (`profile` or `graph`) and result (`hit` or `miss`), profile cache read fallbacks and write
+failures, graph rebuild counts/duration/row counts, and Redis failures by repository (`profile` or `graph`). These measurements use bounded labels;
+user IDs and other per-user values are never metric labels.
+
+Metrics and tracing export use OTLP and are disabled until configured. To connect an OpenTelemetry Collector or an OTLP-compatible backend, set
+these in the deployment environment:
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `METRICS_OTLP_ENABLED` | Enables Micrometer OTLP export | `false` |
+| `METRICS_OTLP_URL` | Metrics ingest URL, usually ending in `/v1/metrics` | `http://localhost:4318/v1/metrics` |
+| `METRICS_OTLP_STEP` | Metrics export interval | `PT1M` |
+| `OTEL_TRACES_EXPORTER` | Set to `otlp` to export traces | `none` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Trace collector endpoint | `http://localhost:4317` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf` | `grpc` |
+| `OTEL_TRACES_SAMPLER_ARG` | Default trace sampling ratio | `0.1` |
+| `OTEL_SERVICE_NAME` | Service name attached to telemetry | `user-service` |
+
+Micronaut instruments HTTP requests and JDBC queries. Logs are emitted as JSON Lines and include trace and span IDs when a sampled trace is active.
+For authenticated OTLP endpoints, set `OTEL_EXPORTER_OTLP_HEADERS` (or the signal-specific headers variable) as a deployment secret. The
+`/metrics` diagnostic endpoint remains disabled by default; enabling it exposes metrics to any caller with a valid bearer token, so use it only
+for a short diagnostic window. Use the Neon and Upstash dashboards for project CU-hours, Redis command count, and bandwidth; those quotas cannot
+be inferred reliably from API request counts.
 
 Measured, not guessed: the queries were run under `EXPLAIN (ANALYZE, BUFFERS)` on a throwaway PostgreSQL 18 holding 500k users, 1.2M language
 rows, 220k blocks and 1.6M follows (`perf/` has the seed and the scripts), and the Redis traffic was counted per request.
@@ -90,6 +109,10 @@ shared connection and awaited once (never by turning auto-flush off, which is un
 cold path, because a cached set already proves the user exists; a rebuild streams its chunks to Redis without waiting for each.
 
 The image also runs with `-XX:+UseCompactObjectHeaders`, which shrinks every object on a small instance.
+
+`PerformanceBudgetTest` also runs 20 simultaneous warm requests to resolve a 50-person room and reports their local p95. This is a concurrency
+smoke test against Testcontainers, not a production-capacity benchmark; service limits still need measuring against the deployed database,
+Redis and telemetry backend.
 
 ## API (under `/api/v1/users`)
 

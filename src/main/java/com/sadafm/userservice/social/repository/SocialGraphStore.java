@@ -2,6 +2,8 @@ package com.sadafm.userservice.social.repository;
 
 import com.sadafm.userservice.social.domain.FollowEdge;
 import com.sadafm.userservice.social.domain.GraphDirection;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -12,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Singleton
 @Slf4j
@@ -20,6 +23,7 @@ public class SocialGraphStore {
     private final FollowRepository follows;
     private final BlockRepository blocks;
     private final SocialGraphRedisRepository graph;
+    private final MeterRegistry metrics;
 
     /** Rows read from PostgreSQL per round trip while rebuilding a set. */
     private static final int REBUILD_CHUNK = 1000;
@@ -108,19 +112,29 @@ public class SocialGraphStore {
     }
 
     public Membership followingMembership(UUID followerId, UUID targetId) {
-        return graph.membership(followerId, GraphDirection.FOLLOWING, targetId);
+        Membership membership = graph.membership(followerId, GraphDirection.FOLLOWING, targetId);
+        recordCacheAccess(membership.loaded());
+        return membership;
     }
 
     public Stats stats(UUID ownerId, UUID viewerId) {
-        return graph.stats(ownerId, viewerId);
+        Stats stats = graph.stats(ownerId, viewerId);
+        recordCacheAccess(stats.loaded());
+        return stats;
     }
 
     public Page page(UUID ownerId, GraphDirection direction, long offset, int size) {
-        return graph.page(ownerId, direction, offset, size);
+        Page page = graph.page(ownerId, direction, offset, size);
+        recordCacheAccess(page.loaded());
+        return page;
     }
 
     public Relationships relationships(UUID viewerId, Collection<UUID> ids) {
-        return graph.relationships(viewerId, ids);
+        Relationships relationships = graph.relationships(viewerId, ids);
+        if (!ids.isEmpty()) {
+            recordCacheAccess(relationships.loaded());
+        }
+        return relationships;
     }
 
     /** Rebuilds the set from PostgreSQL if Redis does not hold it (first read, expiry, eviction, a Redis restart). */
@@ -129,21 +143,42 @@ public class SocialGraphStore {
             return;
         }
         SocialGraphRedisRepository.Rebuild rebuild = graph.startRebuild(ownerId, direction);
+        long startedAt = System.nanoTime();
+        long rows = 0;
+        String result = "success";
         Instant afterCreatedAt = END_OF_TIME;
         UUID afterId = MAX_UUID;
-        while (true) {
-            List<FollowEdge> chunk = direction == GraphDirection.FOLLOWING
-                    ? follows.findFollowingAfter(ownerId, afterCreatedAt, afterId, REBUILD_CHUNK)
-                    : follows.findFollowersAfter(ownerId, afterCreatedAt, afterId, REBUILD_CHUNK);
-            rebuild.add(chunk);
-            if (chunk.size() < REBUILD_CHUNK) {
-                break;
+        try {
+            while (true) {
+                List<FollowEdge> chunk = direction == GraphDirection.FOLLOWING
+                        ? follows.findFollowingAfter(ownerId, afterCreatedAt, afterId, REBUILD_CHUNK)
+                        : follows.findFollowersAfter(ownerId, afterCreatedAt, afterId, REBUILD_CHUNK);
+                rebuild.add(chunk);
+                rows += chunk.size();
+                if (chunk.size() < REBUILD_CHUNK) {
+                    break;
+                }
+                FollowEdge last = chunk.getLast();
+                afterCreatedAt = last.createdAt();
+                afterId = last.userId();
             }
-            FollowEdge last = chunk.getLast();
-            afterCreatedAt = last.createdAt();
-            afterId = last.userId();
+            rebuild.commit();
+        } catch (RuntimeException failure) {
+            result = "failure";
+            throw failure;
+        } finally {
+            metrics.counter("sadafm.cache.rebuilds", "cache", "graph", "result", result).increment();
+            metrics.timer("sadafm.cache.rebuild.duration", "cache", "graph", "result", result)
+                    .record(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS);
+            DistributionSummary.builder("sadafm.cache.rebuild.rows")
+                    .tag("cache", "graph")
+                    .register(metrics)
+                    .record(rows);
         }
-        rebuild.commit();
+    }
+
+    private void recordCacheAccess(boolean loaded) {
+        metrics.counter("sadafm.cache.accesses", "cache", "graph", "result", loaded ? "hit" : "miss").increment();
     }
 
     private void dropCachedGraphs(UUID a, UUID b) {

@@ -5,6 +5,7 @@ import com.sadafm.userservice.support.ApiTestBase;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.pubsub.RedisPubSubAdapter;
 import io.lettuce.core.pubsub.StatefulRedisPubSubConnection;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,9 @@ class ProfileCacheTest extends ApiTestBase {
 
     @Inject
     RedisClient redisClient;
+
+    @Inject
+    MeterRegistry metrics;
 
     private static String key(String name) {
         return "user:profile:{" + id(name) + "}";
@@ -58,6 +62,21 @@ class ProfileCacheTest extends ApiTestBase {
         for (String name : List.of("alice", "bob", "carol")) {
             assertEquals(name, redis.sync().hget(key(name), "displayName"));
         }
+    }
+
+    @Test
+    void profileReadsRecordCacheHitsAndMisses() {
+        register("alice");
+        redis.sync().flushall();
+        double missesBefore = cacheAccesses("miss");
+        double hitsBefore = cacheAccesses("hit");
+
+        assertTrue(cache.findAll(List.of(id("alice"))).isEmpty());
+        assertEquals(missesBefore + 1, cacheAccesses("miss"));
+
+        cache.put(userRepository.findById(id("alice")).orElseThrow());
+        assertTrue(cache.findAll(List.of(id("alice"))).containsKey(id("alice")));
+        assertEquals(hitsBefore + 1, cacheAccesses("hit"));
     }
 
     @Test
@@ -112,5 +131,9 @@ class ProfileCacheTest extends ApiTestBase {
 
         assertTrue(messages.stream().allMatch(m -> m.startsWith("user-events {\"type\":\"USER_PROFILE_UPDATED\",\"userId\":\"" + id("alice") + "\",\"version\":")),
                 messages.toString());
+    }
+
+    private double cacheAccesses(String result) {
+        return metrics.counter("sadafm.cache.accesses", "cache", "profile", "result", result).count();
     }
 }
