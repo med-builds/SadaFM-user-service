@@ -3,10 +3,7 @@ package com.sadafm.userservice.shared.observability;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.opentelemetry.api.common.Attributes;
-import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
-import io.opentelemetry.api.trace.TraceState;
-import io.opentelemetry.api.trace.TraceStateBuilder;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
@@ -69,14 +66,7 @@ public class ErrorAwareTraceSampler implements Sampler {
         if (result.getDecision() != SamplingDecision.DROP) {
             return result;
         }
-        // TraceState has no public constructor (in particular none taking a
-        // Map): build it via TraceState.builder().put(...).build(), copying
-        // the parent entries so propagation state is preserved.
-        TraceStateBuilder traceState = TraceState.builder();
-        Span.fromContext(parentContext).getSpanContext().getTraceState()
-                .forEach(traceState::put);
-        return SamplingResult.create(
-                SamplingDecision.RECORD_ONLY, result.getAttributes(), traceState.build());
+        return SamplingResult.create(SamplingDecision.RECORD_ONLY, result.getAttributes());
     }
 
     @Override
