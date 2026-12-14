@@ -30,6 +30,7 @@ public enum ProblemType {
     NOTEBOOK_ENTRY_NOT_FOUND(HttpStatus.NOT_FOUND, "Notebook entry not found"),
     NOTEBOOK_LIMIT_REACHED(HttpStatus.UNPROCESSABLE_ENTITY, "Notebook is full"),
     PRIMARY_LANGUAGE_REQUIRED(HttpStatus.UNPROCESSABLE_ENTITY, "Your primary native language cannot be removed"),
+    TOO_MANY_LEARNING_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many learning languages"),
     TOO_MANY_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many languages"),
     NO_LEARNING_LANGUAGE(HttpStatus.UNPROCESSABLE_ENTITY, "No learning language to match on"),
     INVALID_INPUT(HttpStatus.BAD_REQUEST, "Invalid input");

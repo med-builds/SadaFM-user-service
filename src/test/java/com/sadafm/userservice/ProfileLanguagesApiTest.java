@@ -87,13 +87,46 @@ class ProfileLanguagesApiTest extends ApiTestBase {
         // The native language cannot also be learned.
         assertProblem(HttpStatus.CONFLICT, "language-conflict", () -> update("alice",
                 Map.of("displayName", "Changed", "learningLanguages", List.of(learning("en", null)))));
-        // en + ar + fr + de + es = 5, one more than this test allows.
+        // The independent total cap still applies: three spoken plus two learning would be five.
+        post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "es", "languageType", "NATIVE"));
+        post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "pt", "languageType", "NATIVE"));
         assertProblem(HttpStatus.UNPROCESSABLE_ENTITY, "too-many-languages", () -> update("alice",
-                Map.of("displayName", "Changed", "learningLanguages", List.of(learning("fr", null), learning("de", null), learning("es", null), learning("ar", null)))));
+                Map.of("displayName", "Changed", "learningLanguages", List.of(learning("fr", null), learning("de", null)))));
 
         Map<String, Object> unchanged = get("/api/v1/users/me", "alice");
         assertEquals("alice", unchanged.get("displayName"), "the name in the failed requests was not saved");
         assertEquals(List.of(Map.of("languageCode", "ar", "proficiencyLevel", "BEGINNER")), entries(unchanged));
+    }
+
+    @Test
+    void capsLearningLanguagesAtTwoOnCreateAndUpdate() {
+        var three = List.of(learning("fr", null), learning("ar", null), learning("de", null));
+        assertProblem(HttpStatus.BAD_REQUEST, null, () -> create("alice", "en", three));
+        assertProblem(HttpStatus.NOT_FOUND, "user-not-found", () -> get("/api/v1/users/me", "alice"));
+
+        create("alice", "en", three.subList(0, 2));
+        assertProblem(HttpStatus.BAD_REQUEST, null, () -> update("alice",
+                Map.of("displayName", "Should not save", "learningLanguages", three)));
+        Map<String, Object> profile = get("/api/v1/users/me", "alice");
+        assertEquals("alice", profile.get("displayName"));
+        assertEquals(2, entries(profile).size());
+    }
+
+    @Test
+    void capsSingleAddsAndRoleChangesButStillAllowsSpokenLanguagesAndLevelEdits() {
+        create("alice", "en", List.of(learning("fr", null), learning("ar", null)));
+        assertProblem(HttpStatus.UNPROCESSABLE_ENTITY, "too-many-learning-languages",
+                () -> post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "de", "languageType", "LEARNING")));
+
+        post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "es", "languageType", "NATIVE"));
+        assertProblem(HttpStatus.UNPROCESSABLE_ENTITY, "too-many-learning-languages",
+                () -> post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "es", "languageType", "LEARNING")));
+
+        var updated = post("/api/v1/users/me/languages", "alice",
+                Map.of("languageCode", "fr", "languageType", "LEARNING", "proficiencyLevel", "ADVANCED"));
+        assertEquals(List.of("en", "es"), updated.get("nativeLanguages"));
+        assertEquals(List.of(Map.of("languageCode", "ar", "proficiencyLevel", "BEGINNER"),
+                Map.of("languageCode", "fr", "proficiencyLevel", "ADVANCED")), entries(updated));
     }
 
     @Test

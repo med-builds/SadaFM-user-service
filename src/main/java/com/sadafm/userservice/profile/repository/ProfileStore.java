@@ -6,6 +6,7 @@ import com.sadafm.userservice.profile.domain.Gender;
 import com.sadafm.userservice.profile.domain.UserAvatar;
 import com.sadafm.userservice.profile.domain.UserAvailability;
 import com.sadafm.userservice.profile.domain.UserInterest;
+import com.sadafm.userservice.profile.domain.LanguageType;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import com.sadafm.userservice.profile.domain.UserLearningObjective;
 import com.sadafm.userservice.profile.domain.UserTimezone;
@@ -129,6 +130,10 @@ public class ProfileStore {
 
     public Optional<UserLanguage> findByUserIdAndLanguageCode(UUID userId, String languageCode) {
         return languages.findByUserIdAndLanguageCode(userId, languageCode);
+    }
+
+    public long countLearningLanguages(UUID userId) {
+        return languages.countByUserIdAndLanguageType(userId, LanguageType.LEARNING);
     }
 
     public long countByUserId(UUID userId) {

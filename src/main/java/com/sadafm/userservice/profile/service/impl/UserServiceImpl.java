@@ -23,6 +23,7 @@ import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.ProblemType;
+import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.config.UserProperties;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import com.sadafm.userservice.social.service.SocialRelationships;
@@ -353,6 +354,9 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     private void setLearning(UUID userId, String primaryNative, List<LearningLanguageRequest> wanted) {
         Map<String, LearningLanguageRequest> byCode = new LinkedHashMap<>();
         wanted.forEach(language -> byCode.putIfAbsent(language.languageCode(), language));
+        if (byCode.size() > UserConstants.MAX_LEARNING_LANGUAGES) {
+            throw ProblemType.TOO_MANY_LEARNING_LANGUAGES.because(UserConstants.LEARNING_LIMIT_MESSAGE);
+        }
         if (byCode.containsKey(primaryNative)) {
             throw ProblemType.LANGUAGE_CONFLICT.because("'" + primaryNative + "' is your native language: you cannot also learn it");
         }

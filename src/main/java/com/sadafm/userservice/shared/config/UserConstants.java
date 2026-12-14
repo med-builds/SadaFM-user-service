@@ -33,7 +33,8 @@ public final class UserConstants {
     public static final int MAX_SEARCH_RESULTS = 50;
 
     /** Languages one profile write may list; the real cap on what a person can hold is {@code user.max-languages}. */
-    public static final int MAX_LANGUAGES_PER_REQUEST = 20;
+    public static final int MAX_LEARNING_LANGUAGES = 2;
+    public static final String LEARNING_LIMIT_MESSAGE = "You can learn up to two languages.";
     public static final int MAX_BLOCKS_LISTED = 500;
 
     private UserConstants() {
