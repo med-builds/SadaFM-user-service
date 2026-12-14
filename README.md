@@ -271,3 +271,9 @@ endpoints. The custom code that remains has no built-in equivalent:
 - **A Redis failure after a database commit is only logged**: the cached profile can stay stale until it expires (24 h). Follow sets are dropped instead.
 - **Search is by prefix** (username or display name), not fuzzy; it compares bytes, so letters with accents or other cases only match when typed the same way (display names are compared lowercased).
 - Several instances have not been exercised; nothing here is instance-local.
+
+### Daily Rooms discovery
+
+The owner can include `dailyDiscovery` by setting `utcOffsetMinutes` (minutes east of UTC, −840 to 840) on the existing `GET`, `POST` or `PATCH /api/v1/users/me` request. The private, non-cacheable response includes the local date, rotated learning language, daily kind and language-specific prompt, expression and activity cards. Cards describe an editable room-form prefill, not a room-creation command. The public profile never exposes this bundle.
+
+Edit the curated EN/FR/ES/AR content in `src/main/resources/discovery/rooms.json` and keep stable IDs. Expression meanings currently support EN/FR/AR with English fallback. The bundled catalogue is read once at process start; selection uses profile data already loaded for the response and makes no additional database, Redis or Live Service calls. Publishing catalogue changes is a normal service release; scheduling and editorial UI are out of scope.

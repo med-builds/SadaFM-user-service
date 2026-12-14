@@ -31,7 +31,8 @@ public record UserProfileResponse(
         @JsonInclude(JsonInclude.Include.ALWAYS) List<LearningObjective> learningObjectives,
         @JsonInclude(JsonInclude.Include.ALWAYS) List<AvailabilityEntry> availability,
         @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String timezone,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable MatchExplanationResponse matchExplanation) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable MatchExplanationResponse matchExplanation,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable DailyDiscoveryResponse dailyDiscovery) {
 
     public UserProfileResponse(
             UUID id,
@@ -45,24 +46,30 @@ public record UserProfileResponse(
             List<LanguageEntryResponse> learningLanguages,
             Instant createdAt) {
         this(id, username, displayName, bio, avatarUrl, countryCode, nativeLanguage,
-                nativeLanguages, learningLanguages, createdAt, null, null, List.of(), List.of(), List.of(), null, null);
+                nativeLanguages, learningLanguages, createdAt, null, null, List.of(), List.of(), List.of(), null, null, null);
+    }
+
+    public UserProfileResponse withDailyDiscovery(DailyDiscoveryResponse value) {
+        return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
+                nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
+                interests, learningObjectives, availability, timezone, matchExplanation, value);
     }
 
     public UserProfileResponse withSocialStats(SocialStatsResponse stats) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, stats, gender,
-                interests, learningObjectives, availability, timezone, matchExplanation);
+                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery);
     }
 
     public UserProfileResponse withGender(@Nullable Gender value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, value,
-                interests, learningObjectives, availability, timezone, matchExplanation);
+                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery);
     }
 
     public UserProfileResponse withMatchExplanation(@Nullable MatchExplanationResponse value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
-                interests, learningObjectives, availability, timezone, value);
+                interests, learningObjectives, availability, timezone, value, dailyDiscovery);
     }
 }
