@@ -30,7 +30,8 @@ public record UpdateProfileRequest(
         @Nullable @Size(max = 500) @Pattern(regexp = UserConstants.AVATAR_PATTERN, message = "must be an https URL or an app path such as /avatars/a.svg") String avatarUrl,
         @Nullable @Pattern(regexp = UserConstants.OPTIONAL_COUNTRY_PATTERN, message = "must be an ISO 3166-1 alpha-2 code such as MA") String countryCode,
         @Nullable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String nativeLanguage,
-        @Nullable @Size(max = UserConstants.MAX_LANGUAGES_PER_REQUEST) List<@NotNull @Valid LearningLanguageRequest> learningLanguages,
+        @Nullable @Size(max = UserConstants.MAX_LEARNING_LANGUAGES, message = UserConstants.LEARNING_LIMIT_MESSAGE)
+        List<@NotNull @Valid LearningLanguageRequest> learningLanguages,
         @Nullable @Pattern(regexp = UserConstants.USERNAME_PATTERN, message = "must be 3-30 lowercase letters, digits, '_' or '.'") String username,
         @Nullable Gender gender,
         @Nullable @Size(max = ProfileDetailsService.MAX_INTERESTS) List<@NotNull Interest> interests,

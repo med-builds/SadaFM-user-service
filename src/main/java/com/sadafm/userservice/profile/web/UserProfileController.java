@@ -10,12 +10,14 @@ import com.sadafm.userservice.profile.dto.UserPageResponse;
 import com.sadafm.userservice.profile.dto.UserProfileResponse;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.dto.UsernameAvailabilityResponse;
+import com.sadafm.userservice.profile.service.DailyDiscovery;
 import com.sadafm.userservice.profile.service.LanguageService;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import com.sadafm.userservice.social.service.SocialGraphService;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.annotation.Body;
@@ -57,23 +59,40 @@ class UserProfileController {
     private final UserService users;
     private final LanguageService languages;
     private final SocialGraphService graph;
+    private final DailyDiscovery dailyDiscovery;
 
     @Post("/me")
-    HttpResponse<UserProfileResponse> createProfile(@CurrentUser UUID userId, @Body @Valid CreateProfileRequest request) {
+    HttpResponse<UserProfileResponse> createProfile(@CurrentUser UUID userId, @Body @Valid CreateProfileRequest request,
+                                                    @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
         UserProfileResponse profile = users.createProfile(userId, request);
-        return HttpResponse.created(profile.withGender(request.gender()), URI.create("/api/v1/users/" + profile.id()));
+        return HttpResponse.created(withDiscovery(profile.withGender(request.gender()), utcOffsetMinutes),
+                        URI.create("/api/v1/users/" + profile.id()))
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
 
     @Get("/me")
-    UserProfileResponse getMyProfile(@CurrentUser UUID userId) {
-        return users.getProfile(userId).withSocialStats(graph.stats(userId, userId))
+    HttpResponse<UserProfileResponse> getMyProfile(@CurrentUser UUID userId,
+                                     @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
+        UserProfileResponse profile = users.getProfile(userId).withSocialStats(graph.stats(userId, userId))
                 .withGender(users.findGender(userId));
+        return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
 
     @Patch("/me")
-    UserProfileResponse updateMyProfile(@CurrentUser UUID userId, @Body @Valid UpdateProfileRequest request) {
-        UserProfileResponse profile = users.updateProfile(userId, request);
-        return profile.withGender(request.gender() == null ? users.findGender(userId) : request.gender());
+    HttpResponse<UserProfileResponse> updateMyProfile(
+            @CurrentUser UUID userId, @Body @Valid UpdateProfileRequest request,
+            @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
+        UserProfileResponse profile = users.updateProfile(userId, request)
+                .withGender(request.gender() == null ? users.findGender(userId) : request.gender());
+        return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
+    }
+
+    private UserProfileResponse withDiscovery(UserProfileResponse profile, @Nullable Integer utcOffsetMinutes) {
+        // Opt-in only; public profiles and existing clients keep their current payload.
+        return utcOffsetMinutes == null ? profile
+                : profile.withDailyDiscovery(dailyDiscovery.forProfile(profile, Instant.now(), utcOffsetMinutes));
     }
 
     /** Deletes the caller's account and everything that hangs off it, plus the Auth0 identity if configured. Idempotent. */
