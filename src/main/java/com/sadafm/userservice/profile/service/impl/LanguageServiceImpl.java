@@ -15,6 +15,7 @@ import com.sadafm.userservice.profile.service.LanguageService;
 import com.sadafm.userservice.profile.service.ProfileDetailsService;
 import com.sadafm.userservice.profile.service.UserService;
 import com.sadafm.userservice.shared.config.ProblemType;
+import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.config.UserProperties;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.transaction.annotation.Transactional;
@@ -59,6 +60,7 @@ class LanguageServiceImpl implements LanguageService {
                     throw ProblemType.PRIMARY_LANGUAGE_REQUIRED.because(
                             "'" + request.languageCode() + "' is your primary native language: change it on your profile first");
                 }
+                requireLearningSlot(userId, request.languageType());
                 UserLanguage switched = request.languageType() == LanguageType.NATIVE
                         ? row.asNative()
                         : row.asLearning(request.proficiencyLevel());
@@ -67,6 +69,7 @@ class LanguageServiceImpl implements LanguageService {
                 store.update(row.withProficiency(request.proficiencyLevel()));
             }
         } else {
+            requireLearningSlot(userId, request.languageType());
             if (store.countByUserId(userId) >= properties.maxLanguages()) {
                 throw ProblemType.TOO_MANY_LANGUAGES.because("You can list at most " + properties.maxLanguages() + " languages");
             }
@@ -75,6 +78,14 @@ class LanguageServiceImpl implements LanguageService {
                     : UserLanguage.learning(userId, request.languageCode(), request.proficiencyLevel()));
         }
         return matrix(userId);
+    }
+
+    private void requireLearningSlot(UUID userId, LanguageType requestedType) {
+        // Called under the profile row lock, only when a learning slot would be added.
+        if (requestedType == LanguageType.LEARNING
+                && store.countLearningLanguages(userId) >= UserConstants.MAX_LEARNING_LANGUAGES) {
+            throw ProblemType.TOO_MANY_LEARNING_LANGUAGES.because(UserConstants.LEARNING_LIMIT_MESSAGE);
+        }
     }
 
     @Override

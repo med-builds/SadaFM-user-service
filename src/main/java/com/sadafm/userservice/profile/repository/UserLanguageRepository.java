@@ -1,5 +1,6 @@
 package com.sadafm.userservice.profile.repository;
 
+import com.sadafm.userservice.profile.domain.LanguageType;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
@@ -20,6 +21,8 @@ interface UserLanguageRepository extends CrudRepository<UserLanguage, UUID> {
     Optional<UserLanguage> findByUserIdAndLanguageCode(UUID userId, String languageCode);
 
     long countByUserId(UUID userId);
+
+    long countByUserIdAndLanguageType(UUID userId, LanguageType languageType);
 
     int deleteByUserIdAndLanguageCode(UUID userId, String languageCode);
 }
