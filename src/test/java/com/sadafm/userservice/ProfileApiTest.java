@@ -64,6 +64,22 @@ class ProfileApiTest extends ApiTestBase {
     }
 
     @Test
+    void returnsDailyDiscoveryOnlyOnTheOptedInOwnProfile() {
+        register("nour", "ar");
+        var response = http.exchange(withDpop(HttpRequest.GET("/api/v1/users/me?utcOffsetMinutes=60"), "nour"), MAP);
+        assertEquals("private, no-store", response.header("Cache-Control"));
+        var discovery = (Map<?, ?>) response.body().get("dailyDiscovery");
+        assertNotNull(discovery);
+        assertEquals("ar", discovery.get("primaryLanguage"));
+        assertFalse(get("/api/v1/users/me", "nour").containsKey("dailyDiscovery"));
+        assertFalse(get(userPath("nour", "") + "?utcOffsetMinutes=60", "someone").containsKey("dailyDiscovery"));
+        var invalid = org.junit.jupiter.api.Assertions.assertThrows(
+                io.micronaut.http.client.exceptions.HttpClientResponseException.class,
+                () -> get("/api/v1/users/me?utcOffsetMinutes=841", "nour"));
+        assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatus());
+    }
+
+    @Test
     void changingTheNativeLanguageKeepsTheLanguageMatrixInStep() {
         register("sara", "ar");
         post("/api/v1/users/me/languages", "sara", Map.of("languageCode", "fr", "languageType", "LEARNING", "proficiencyLevel", "ADVANCED"));
