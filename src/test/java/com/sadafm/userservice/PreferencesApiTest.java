@@ -106,7 +106,7 @@ class PreferencesApiTest extends ApiTestBase {
         register("alice");
         register("bobby");
         var defaults = http.exchange(withDpop(HttpRequest.GET(PATH), "alice"), MAP);
-        assertEquals("SYSTEM", defaults.body().get("theme"));
+        assertEquals("LIGHT", defaults.body().get("theme"));
         assertEquals(List.of(), defaults.body().get("roomLanguages"));
         String tag = defaults.header(HttpHeaders.ETAG);
         var unchanged = http.exchange(withDpop(HttpRequest.GET(PATH).header(HttpHeaders.IF_NONE_MATCH, tag), "alice"));
@@ -117,6 +117,8 @@ class PreferencesApiTest extends ApiTestBase {
         var patched = http.retrieve(withDpop(HttpRequest.PATCH(PATH,
                 Map.of("notifications", Map.of("newFollower", false))), "alice"), MAP);
         assertEquals("DARK", patched.get("theme"));
+        http.retrieve(withDpop(HttpRequest.PATCH(PATH, Map.of("theme", "SYSTEM")), "alice"), MAP);
+        assertEquals("SYSTEM", get(PATH, "alice").get("theme"));
         assertEquals(Boolean.FALSE, ((Map<?, ?>) patched.get("notifications")).get("newFollower"));
         assertEquals(Boolean.TRUE, ((Map<?, ?>) patched.get("notifications")).get("hostWentLive"));
         assertEquals(List.of(id("bobby")), preferences.filterAllowedRecipients(List.of(id("alice"), id("bobby")),
