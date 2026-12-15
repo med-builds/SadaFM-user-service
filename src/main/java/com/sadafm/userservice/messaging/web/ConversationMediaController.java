@@ -5,9 +5,7 @@ import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
 import com.sadafm.userservice.shared.security.CurrentUser;
-import io.lettuce.core.RedisException;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.http.*;
@@ -26,7 +24,6 @@ import jakarta.validation.constraints.Pattern;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
@@ -41,17 +38,19 @@ class ConversationMediaController {
     private static final int MAX_DURATION_MS = VoiceAudioValidator.MAX_DURATION_MS;
 
     private final ConversationService conversations;
-    private final MessagingAdmissionLimiter limiter;
+    private final MessageSendAdmission admission;
     private final KlipyLookup klipy;
     private final VoiceAudioValidator audioValidator;
+    private final VoiceWaveform waveformCodec;
 
-    ConversationMediaController(ConversationService conversations, MessagingAdmissionLimiter limiter,
-                                KlipyLookup klipy,
+    ConversationMediaController(ConversationService conversations, MessageSendAdmission admission,
+                                KlipyLookup klipy, VoiceWaveform waveformCodec,
                                 @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
                                 @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
                                 @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
         this.conversations = conversations;
-        this.limiter = limiter;
+        this.admission = admission;
+        this.waveformCodec = waveformCodec;
         this.klipy = klipy;
         this.audioValidator = new VoiceAudioValidator(voiceEnabled, ffprobe, ffmpeg);
     }
@@ -66,71 +65,75 @@ class ConversationMediaController {
 
     @Get("/media-capabilities")
     HttpResponse<Capabilities> capabilities() {
-        return privateResponse(HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true)));
+        return HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true));
     }
 
     @Post("/{conversationId}/messages/gif")
-    HttpResponse<?> gif(@CurrentUser UUID actor, @PathVariable UUID conversationId, @Body @Valid GifRequest request) {
-        var retried = conversations.retryGif(actor, conversationId, request.clientMessageId(), request.providerId());
-        if (retried.isPresent()) return privateResponse(HttpResponse.created(retried.get()));
-        if (!klipy.available()) return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
-        HttpResponse<?> denied = admission(actor, conversationId);
-        if (denied != null) return denied;
+    HttpResponse<ConversationMessageResponse> gif(
+            @CurrentUser UUID actor, @PathVariable UUID conversationId, @Body @Valid GifRequest request) {
+        var candidate = new MessagePayload("GIF", null, request.providerId(), null, null, null, null, null);
+        var prepared = conversations.prepareSend(actor, conversationId, request.clientMessageId(), candidate);
+        return admission.send(actor, prepared, klipy::available,
+                () -> resolveAndSendGif(actor, conversationId, request));
+    }
+
+    private HttpResponse<ConversationMessageResponse> resolveAndSendGif(
+            UUID actor, UUID conversationId, GifRequest request) {
         try {
             var resolved = klipy.resolve(request.providerId());
-            if (resolved.isEmpty()) return privateResponse(HttpResponse.status(HttpStatus.UNPROCESSABLE_ENTITY));
-            return privateResponse(HttpResponse.created(
-                    conversations.sendMedia(actor, conversationId, request.clientMessageId(), resolved.get(), null)));
+            if (resolved.isEmpty()) return HttpResponse.status(HttpStatus.UNPROCESSABLE_ENTITY);
+            return HttpResponse.created(conversations.sendMedia(actor, conversationId, request.clientMessageId(),
+                    resolved.get(), null));
         } catch (IOException unavailable) {
-            return privateResponse(HttpResponse.status(HttpStatus.BAD_GATEWAY));
+            return HttpResponse.status(HttpStatus.BAD_GATEWAY);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
+            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE);
         }
     }
 
     @Post(value = "/{conversationId}/messages/voice", consumes = MediaType.MULTIPART_FORM_DATA)
-    HttpResponse<?> voice(@CurrentUser UUID actor, @PathVariable UUID conversationId,
-                          @Part UUID clientMessageId, @Part int durationMs, @Part CompletedFileUpload file,
-                          @Nullable @Part String waveform) {
+    HttpResponse<ConversationMessageResponse> voice(
+            @CurrentUser UUID actor, @PathVariable UUID conversationId,
+            @Part UUID clientMessageId, @Part int durationMs, @Part CompletedFileUpload file,
+            @Nullable @Part String waveform) {
         try (file) {
-            if (!audioValidator.available()) return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
             if (durationMs <= 0 || durationMs > MAX_DURATION_MS || file.getSize() < 12 || file.getSize() > MAX_BYTES) {
-                return privateResponse(HttpResponse.badRequest());
+                return HttpResponse.badRequest();
             }
-            var samples = VoiceWaveform.parse(waveform);
-            HttpResponse<?> denied = admission(actor, conversationId);
-            if (denied != null) return denied;
+            var samples = waveformCodec.parse(waveform);
             byte[] audio = file.getBytes();
-            if (audio.length < 12 || audio.length > MAX_BYTES) return privateResponse(HttpResponse.badRequest());
+            if (audio.length < 12 || audio.length > MAX_BYTES) return HttpResponse.badRequest();
             String mime = file.getContentType().map(MediaType::getName).orElse("").toLowerCase(Locale.ROOT);
-            if (!matchesHeader(mime, audio)) return privateResponse(HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
-            var validation = audioValidator.inspect(mime, audio, durationMs);
-            if (validation != VoiceAudioValidator.Result.VALID) {
-                return switch (validation) {
-                    case INVALID -> privateResponse(HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
-                    case BUSY -> privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
-                            .header(HttpHeaders.RETRY_AFTER, "2"));
-                    case UNAVAILABLE -> privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
-                    case VALID -> throw new IllegalStateException("Unexpected valid result");
-                };
-            }
+            if (!matchesHeader(mime, audio)) return HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(audio));
-            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime,
-                    samples);
-            return privateResponse(HttpResponse.created(conversations.sendMedia(actor, conversationId, clientMessageId, body, audio)));
+            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime, samples);
+            var prepared = conversations.prepareSend(actor, conversationId, clientMessageId, body);
+            return admission.send(actor, prepared, audioValidator::available,
+                    () -> validateAndSendVoice(actor, conversationId, clientMessageId, body, audio));
         } catch (IOException | IllegalArgumentException failure) {
-            return privateResponse(HttpResponse.badRequest());
+            return HttpResponse.badRequest();
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
     }
 
+    private HttpResponse<ConversationMessageResponse> validateAndSendVoice(
+            UUID actor, UUID conversationId, UUID clientMessageId, MessagePayload body, byte[] audio) {
+        return switch (audioValidator.inspect(body.mediaType(), audio, body.durationMs())) {
+            case VALID -> HttpResponse.created(conversations.sendMedia(actor, conversationId, clientMessageId, body, audio));
+            case INVALID -> HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+            case BUSY -> HttpResponse.<ConversationMessageResponse>status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.RETRY_AFTER, "2");
+            case UNAVAILABLE -> HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE);
+        };
+    }
+
     @Get("/{conversationId}/messages/{messageId}/voice")
     HttpResponse<byte[]> voice(@CurrentUser UUID actor, @PathVariable UUID conversationId, @PathVariable UUID messageId) {
         var media = conversations.readVoice(actor, conversationId, messageId);
-        return privateResponse(HttpResponse.ok(media.bytes()).contentType(MediaType.of(media.mediaType()))
-                .header("X-Content-Type-Options", "nosniff"));
+        return HttpResponse.ok(media.bytes()).contentType(MediaType.of(media.mediaType()))
+                .header("X-Content-Type-Options", "nosniff");
     }
 
     static boolean matchesHeader(String mime, byte[] bytes) {
@@ -142,20 +145,5 @@ class ConversationMediaController {
             default -> false;
         };
     }
-
-    private HttpResponse<?> admission(UUID actor, UUID conversationId) {
-        UUID recipient = conversations.recipientForMedia(actor, conversationId);
-        if (!limiter.configured()) return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
-        try {
-            Duration delay = limiter.reserve(actor, recipient);
-            return delay.isZero() ? null : privateResponse(HttpResponse.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, delay.toSeconds()))));
-        } catch (RedisException failure) {
-            return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
-        }
-    }
-
-    private static <T> MutableHttpResponse<T> privateResponse(MutableHttpResponse<T> response) {
-        return response.header(HttpHeaders.CACHE_CONTROL, "private, no-store");
-    }
 }
+

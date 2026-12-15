@@ -166,20 +166,7 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             """, nativeQuery = true)
     int updateConversationStatus(UUID conversationId, ConversationStatus status, Instant updatedAt);
 
-    @Query(value = """
-            SELECT message.id, message.conversation_id AS conversation_id, message.sequence,
-                   message.sender_id AS sender_id, message.client_message_id AS client_message_id,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'text' END AS text,
-                   message.created_at AS created_at,
-                   message.edited_at AS edited_at, message.deleted_at AS deleted_at,
-                   message.type AS kind,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'ref' END AS media_reference,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'url' END AS media_url,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
-                   CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type,
-                   CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json
+    @Query(value = "SELECT " + MessageSql.PROJECTION + """
             FROM user_service.message
             WHERE sender_id = :senderId AND client_message_id = :clientMessageId
             """, nativeQuery = true)
@@ -227,20 +214,7 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             """, nativeQuery = true)
     List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit, boolean unreadOnly, String query);
 
-    @Query(value = """
-            SELECT message.id, message.conversation_id AS conversation_id, message.sequence,
-                   message.sender_id AS sender_id, message.client_message_id AS client_message_id,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'text' END AS text,
-                   message.created_at AS created_at,
-                   message.edited_at AS edited_at, message.deleted_at AS deleted_at,
-                   message.type AS kind,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'ref' END AS media_reference,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'url' END AS media_url,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
-                   CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type,
-                   CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json
+    @Query(value = "SELECT " + MessageSql.PROJECTION + """
             FROM user_service.message message
             JOIN user_service.conversation_member member
               ON member.conversation_id = message.conversation_id AND member.user_id = :userId
@@ -268,49 +242,6 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             )
             """, nativeQuery = true)
     boolean isMessageVisible(UUID conversationId, UUID userId, UUID messageId);
-
-    @Query(value = """
-            WITH boundary AS (
-                SELECT member.conversation_id, member.user_id,
-                       GREATEST(member.last_read_sequence, member.cleared_before_sequence,
-                           LEAST(:throughSequence, COALESCE(visible.max_sequence, member.last_read_sequence))) AS target_sequence
-                FROM user_service.conversation_member member
-                LEFT JOIN LATERAL (
-                    SELECT MAX(message.sequence) AS max_sequence
-                    FROM user_service.message message
-                    WHERE message.conversation_id = member.conversation_id
-                      AND message.sequence <= :throughSequence
-                      AND message.deleted_at IS NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM user_service.message_visibility visibility
-                          WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
-                      )
-                ) visible ON TRUE
-                WHERE member.conversation_id = :conversationId AND member.user_id = :userId
-                  AND EXISTS (
-                      SELECT 1 FROM user_service.conversation conversation
-                      WHERE conversation.id = member.conversation_id AND conversation.status = 'ACTIVE'
-                  )
-            )
-            UPDATE user_service.conversation_member member
-            SET last_read_sequence = boundary.target_sequence,
-                unread_count = (
-                    SELECT COUNT(*)
-                    FROM user_service.message message
-                    WHERE message.conversation_id = member.conversation_id
-                      AND message.sender_id <> member.user_id
-                      AND message.sequence > boundary.target_sequence
-                      AND message.sequence > member.cleared_before_sequence
-                      AND message.deleted_at IS NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM user_service.message_visibility visibility
-                          WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
-                      )
-                )
-            FROM boundary
-            WHERE member.conversation_id = boundary.conversation_id AND member.user_id = boundary.user_id
-            """, nativeQuery = true)
-    int advanceReadCursor(UUID conversationId, UUID userId, long throughSequence);
 
     @Query(value = """
             SELECT last_read_sequence

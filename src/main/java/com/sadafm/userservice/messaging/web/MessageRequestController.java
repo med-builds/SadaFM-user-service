@@ -12,9 +12,7 @@ import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
-import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.PathVariable;
@@ -39,7 +37,7 @@ class MessageRequestController {
 
     @Get
     HttpResponse<List<PendingMessageRequestResponse>> pending(@CurrentUser UUID recipientId) {
-        return privateResponse(HttpResponse.ok(conversations.pendingRequests(recipientId)));
+        return HttpResponse.ok(conversations.pendingRequests(recipientId));
     }
 
     @Get("/page")
@@ -47,8 +45,8 @@ class MessageRequestController {
                                                    @QueryValue(defaultValue = "30") @Min(1) @Max(30) int size,
                                                    @Nullable @QueryValue Instant afterExpiresAt,
                                                    @Nullable @QueryValue UUID afterConversationId) {
-        return privateResponse(HttpResponse.ok(
-                conversations.pendingRequestsPage(recipientId, size, afterExpiresAt, afterConversationId)));
+        return HttpResponse.ok(
+                conversations.pendingRequestsPage(recipientId, size, afterExpiresAt, afterConversationId));
     }
 
     @Post("/{conversationId}/accept")
@@ -56,18 +54,13 @@ class MessageRequestController {
         if (!conversations.acceptRequest(recipientId, conversationId)) {
             throw ProblemType.MESSAGE_REQUEST_EXPIRED.because("This message request has expired");
         }
-        return privateResponse(HttpResponse.noContent());
+        return HttpResponse.noContent();
     }
 
     @Post("/{conversationId}/decline")
     HttpResponse<?> decline(@CurrentUser UUID recipientId, @PathVariable UUID conversationId) {
         conversations.declineRequest(recipientId, conversationId);
-        return privateResponse(HttpResponse.noContent());
+        return HttpResponse.noContent();
     }
 
-    private static <T> MutableHttpResponse<T> privateResponse(MutableHttpResponse<T> response) {
-        return response
-                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
-                .header(HttpHeaders.VARY, HttpHeaders.AUTHORIZATION);
-    }
 }

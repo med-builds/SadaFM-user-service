@@ -64,6 +64,7 @@ class ConversationServiceImpl implements ConversationService {
     private final SocialPairGuard pairGuard;
     private final Clock clock;
     private final MessagingSync sync;
+    private final VoiceWaveform waveformCodec;
 
     @Override
     public MessagingPrivacyResponse privacy(UUID userId) {
@@ -83,32 +84,57 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     @Transactional
     public ConversationMessageResponse start(UUID senderId, StartConversationRequest request) {
-        requireActiveUsers(senderId);
         UUID recipientId = request.recipientId();
         requireDifferentParticipants(senderId, recipientId);
-        pairGuard.lockWithinTransaction(senderId, recipientId);
+        // Missing profiles cannot acquire a guard row because it references both users.
         requireActiveUsers(senderId, recipientId);
-        requireCanReceive(senderId, recipientId);
-        requireNotBlocked(senderId, recipientId);
+        pairGuard.lockWithinTransaction(senderId, recipientId);
+        requireSendAuthorization(senderId, recipientId, true);
         return findRetriedStart(senderId, recipientId, request.clientMessageId(), request.text())
                 .orElseGet(() -> startOrCreateConversation(senderId, recipientId, request));
     }
 
     @Override
-    public UUID recipientForSend(UUID senderId, UUID conversationId) {
-        return findMember(conversationId, senderId).otherParticipant(senderId);
+    @Transactional
+    public PreparedSend prepareStart(UUID senderId, StartConversationRequest request) {
+        UUID recipientId = request.recipientId();
+        requireDifferentParticipants(senderId, recipientId);
+        requireSendAuthorization(senderId, recipientId, false);
+        if (store.findMessage(senderId, request.clientMessageId()).isPresent()) {
+            pairGuard.lockWithinTransaction(senderId, recipientId);
+            requireSendAuthorization(senderId, recipientId, true);
+            var committed = findRetriedStart(senderId, recipientId, request.clientMessageId(), request.text());
+            if (committed.isPresent()) return new PreparedSend(recipientId, committed);
+        }
+        UserPair participants = UserPair.of(senderId, recipientId);
+        var existing = store.findByPair(participants.low(), participants.high());
+        if (existing.isEmpty()) {
+            if (LINK.matcher(request.text()).find() && !relationships.followsBoth(senderId, recipientId)) {
+                throw ProblemType.INVALID_INPUT.because("Message requests cannot contain links");
+            }
+        } else {
+            var conversation = existing.get();
+            if (expiredRequestForRestart(senderId, conversation).isEmpty()) requireCanContinue(conversation);
+        }
+        return new PreparedSend(recipientId, Optional.empty());
     }
 
     @Override
-    public boolean isExactRetry(UUID senderId, UUID recipientId, @Nullable UUID conversationId,
-                                UUID clientMessageId, String text) {
-        return store.findMessage(senderId, clientMessageId)
-                .filter(message -> (conversationId == null || conversationId.equals(message.conversationId()))
-                        && store.isMessageVisible(message.conversationId(), senderId, message.id()) && text.equals(message.text()))
-                .flatMap(message -> store.findForMember(message.conversationId(), senderId))
-                .filter(conversation -> conversation.status() != ConversationStatus.RESTRICTED)
-                .filter(conversation -> conversation.otherParticipant(senderId).equals(recipientId))
-                .isPresent();
+    @Transactional
+    public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
+        ConversationRow conversation = findMember(conversationId, senderId);
+        UUID recipientId = conversation.otherParticipant(senderId);
+        requireSendAuthorization(senderId, recipientId, false);
+        requireMediaConversation(conversation, body);
+        if (store.findMessage(senderId, clientMessageId).isPresent()) {
+            conversation = lockMember(conversationId, senderId, recipientId);
+            requireSendAuthorization(senderId, recipientId, true);
+            requireMediaConversation(conversation, body);
+            var committed = findRetriedSend(senderId, conversation, clientMessageId, body);
+            if (committed.isPresent()) return new PreparedSend(recipientId, committed);
+        }
+        requireOpenForSend(conversation);
+        return new PreparedSend(recipientId, Optional.empty());
     }
 
     @Override
@@ -129,40 +155,11 @@ class ConversationServiceImpl implements ConversationService {
 
     @Override
     @Transactional
-    public Optional<ConversationMessageResponse> retryGif(UUID senderId, UUID conversationId, UUID clientMessageId,
-                                                          String providerId) {
-        if (store.findMessage(senderId, clientMessageId).isEmpty()) return Optional.empty();
-        UUID peer = findMember(conversationId, senderId).otherParticipant(senderId);
-        pairGuard.lockWithinTransaction(senderId, peer);
-        recipientForMedia(senderId, conversationId);
-        ConversationRow conversation = findMember(conversationId, senderId);
-        var candidate = new MessagePayload("GIF", null, providerId, null, null, null, null, null);
-        return store.findMessage(senderId, clientMessageId)
-                .map(message -> retryResponse(conversation, senderId, message, candidate));
-    }
-
-    @Override
-    public UUID recipientForMedia(UUID senderId, UUID conversationId) {
-        requireActiveUsers(senderId);
-        ConversationRow conversation = findMember(conversationId, senderId);
-        UUID peer = conversation.otherParticipant(senderId);
-        requireActiveUsers(senderId, peer);
-        requireCanReceive(senderId, peer);
-        requireNotBlocked(senderId, peer);
-        if (conversation.status() != ConversationStatus.ACTIVE) {
-            throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
-        }
-        return peer;
-    }
-
-    @Override
-    @Transactional
     public VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId) {
         requireActiveUsers(actorId);
         ConversationRow conversation = findMember(conversationId, actorId);
         UUID peer = conversation.otherParticipant(actorId);
-        pairGuard.lockWithinTransaction(actorId, peer);
-        conversation = findMember(conversationId, actorId);
+        conversation = lockMember(conversationId, actorId, peer);
         requireActiveUsers(actorId, peer);
         requireNotBlocked(actorId, peer);
         if (conversation.status() != ConversationStatus.ACTIVE
@@ -176,32 +173,40 @@ class ConversationServiceImpl implements ConversationService {
     private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                       MessagePayload body, @Nullable byte[] bytes) {
         requireActiveUsers(senderId);
-        ConversationRow conversation = store.findForMember(conversationId, senderId)
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-        UUID recipientId = conversation.otherParticipant(senderId);
-        pairGuard.lockWithinTransaction(senderId, recipientId);
-        conversation = store.findForMember(conversationId, senderId)
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
+        UUID recipientId = findMember(conversationId, senderId).otherParticipant(senderId);
+        ConversationRow conversation = lockMember(conversationId, senderId, recipientId);
+        requireSendAuthorization(senderId, recipientId, true);
+        requireMediaConversation(conversation, body);
+        return findRetriedSend(senderId, conversation, clientMessageId, body).orElseGet(() -> {
+            requireOpenForSend(conversation);
+            return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
+        });
+    }
 
-        requireActiveUsers(senderId, recipientId);
-        requireCanReceive(senderId, recipientId);
-        requireNotBlocked(senderId, recipientId);
-        Optional<ChatMessageRow> retried = store.findMessage(senderId, clientMessageId);
-        if (retried.isPresent()) {
-            if (!"TEXT".equals(body.kind()) && conversation.status() != ConversationStatus.ACTIVE) {
-                throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
-            }
-            return retryResponse(conversation, senderId, retried.get(), body);
+    private ConversationRow lockMember(UUID conversationId, UUID actorId, UUID peer) {
+        pairGuard.lockWithinTransaction(actorId, peer);
+        return findMember(conversationId, actorId);
+    }
+
+    private Optional<ConversationMessageResponse> findRetriedSend(UUID senderId, ConversationRow conversation,
+                                                                  UUID clientMessageId, MessagePayload body) {
+        return store.findMessage(senderId, clientMessageId)
+                .map(message -> retryResponse(conversation, senderId, message, body));
+    }
+
+    private static void requireMediaConversation(ConversationRow conversation, MessagePayload body) {
+        if (!"TEXT".equals(body.kind()) && conversation.status() != ConversationStatus.ACTIVE) {
+            throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
+    }
 
-        ConversationStatus status = conversation.status();
-        if (status == ConversationStatus.PENDING) {
+    private static void requireOpenForSend(ConversationRow conversation) {
+        if (conversation.status() == ConversationStatus.PENDING) {
             throw ProblemType.MESSAGE_REQUEST_PENDING.because("Accept the message request before sending more messages");
         }
-        if (status != ConversationStatus.ACTIVE) {
+        if (conversation.status() != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
         }
-        return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
     }
 
     @Override
@@ -286,7 +291,7 @@ class ConversationServiceImpl implements ConversationService {
         List<ChatMessageRow> page = rows.subList(0, Math.min(size, rows.size()));
         Long nextBeforeSequence = hasNext ? page.getLast().sequence() : null;
         return new ChatMessageHistoryResponse(page.reversed().stream()
-                .map(ConversationServiceImpl::messageResponse)
+                .map(this::messageResponse)
                 .toList(), nextBeforeSequence);
     }
 
@@ -320,57 +325,55 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     @Transactional
     public boolean acceptRequest(UUID recipientId, UUID conversationId) {
-        requireActiveUsers(recipientId);
-        MessageRequestRow request = store.findRequest(conversationId, recipientId)
-                .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
-        pairGuard.lockWithinTransaction(recipientId, request.requesterId());
-        request = store.findRequest(conversationId, recipientId)
-                .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
+        var request = lockIncomingRequest(recipientId, conversationId);
+        requireSendAuthorization(request.requesterId(), recipientId, true);
+        if (request.status() == MessageRequestStatus.ACCEPTED) return true;
+        requirePendingRequest(request);
 
-        requireActiveUsers(recipientId, request.requesterId());
-        requireCanReceive(request.requesterId(), recipientId);
-        requireNotBlocked(recipientId, request.requesterId());
-        if (request.status() == MessageRequestStatus.ACCEPTED) {
-            return true;
-        }
-        if (request.status() != MessageRequestStatus.PENDING) {
-            throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This message request is closed");
-        }
         Instant now = clock.instant();
-        if (!request.expiresAt().isAfter(now)) {
-            requireOneRow(store.updateRequest(conversationId, recipientId, MessageRequestStatus.EXPIRED, now));
-            requireOneRow(store.updateStatus(conversationId, ConversationStatus.CLOSED, now));
-            sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId, request.requesterId());
-            return false;
-        }
-        requireOneRow(store.updateRequest(conversationId, recipientId, MessageRequestStatus.ACCEPTED, now));
-        requireOneRow(store.updateStatus(conversationId, ConversationStatus.ACTIVE, now));
-        requireOneRow(store.refreshUnreadCount(conversationId, recipientId));
-        sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId, request.requesterId());
-        return true;
+        boolean withinWindow = request.expiresAt().isAfter(now);
+        completeRequest(request, withinWindow ? MessageRequestStatus.ACCEPTED : MessageRequestStatus.EXPIRED, now);
+        return withinWindow;
     }
 
     @Override
     @Transactional
     public void declineRequest(UUID recipientId, UUID conversationId) {
+        var request = lockIncomingRequest(recipientId, conversationId);
+        if (request.status() == MessageRequestStatus.DECLINED) return;
+        requirePendingRequest(request);
+
+        Instant now = clock.instant();
+        completeRequest(request, request.expiresAt().isAfter(now)
+                ? MessageRequestStatus.DECLINED : MessageRequestStatus.EXPIRED, now);
+    }
+
+    private MessageRequestRow lockIncomingRequest(UUID recipientId, UUID conversationId) {
         requireActiveUsers(recipientId);
-        MessageRequestRow request = store.findRequest(conversationId, recipientId)
-                .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
+        var request = findIncomingRequest(recipientId, conversationId);
         pairGuard.lockWithinTransaction(recipientId, request.requesterId());
-        request = store.findRequest(conversationId, recipientId)
+        return findIncomingRequest(recipientId, conversationId);
+    }
+
+    private MessageRequestRow findIncomingRequest(UUID recipientId, UUID conversationId) {
+        return store.findRequest(conversationId, recipientId)
                 .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
-        if (request.status() == MessageRequestStatus.DECLINED) {
-            return;
-        }
+    }
+
+    private static void requirePendingRequest(MessageRequestRow request) {
         if (request.status() != MessageRequestStatus.PENDING) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This message request is closed");
         }
-        Instant now = clock.instant();
-        MessageRequestStatus status = request.expiresAt().isAfter(now)
-                ? MessageRequestStatus.DECLINED
-                : MessageRequestStatus.EXPIRED;
-        requireOneRow(store.updateRequest(conversationId, recipientId, status, now));
-        requireOneRow(store.updateStatus(conversationId, ConversationStatus.CLOSED, now));
+    }
+
+    private void completeRequest(MessageRequestRow request, MessageRequestStatus decision, Instant at) {
+        UUID conversationId = request.conversationId();
+        UUID recipientId = request.recipientId();
+        boolean accepted = decision == MessageRequestStatus.ACCEPTED;
+        requireOneRow(store.updateRequest(conversationId, recipientId, decision, at));
+        requireOneRow(store.updateStatus(conversationId,
+                accepted ? ConversationStatus.ACTIVE : ConversationStatus.CLOSED, at));
+        if (accepted) requireOneRow(store.refreshUnreadCount(conversationId, recipientId));
         sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId, request.requesterId());
     }
 
@@ -397,11 +400,10 @@ class ConversationServiceImpl implements ConversationService {
         if (current.status() != ConversationStatus.ACTIVE) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
         }
-        long previous = store.readSequence(conversationId, userId).orElse(0L);
-        long next = store.advanceRead(conversationId, userId, request.throughSequence())
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-        if (next > previous) sync.changed(MessagingSync.Kind.READ_CHANGED, userId);
-        return next;
+        var advance = store.advanceRead(conversationId, userId, request.throughSequence())
+                .orElseThrow(ConversationServiceImpl::conversationNotFound);
+        if (advance.moved()) sync.changed(MessagingSync.Kind.READ_CHANGED, userId);
+        return advance.sequence();
     }
 
     private ConversationMessageResponse sendNewMessage(UUID senderId, ConversationRow conversation,
@@ -456,7 +458,7 @@ class ConversationServiceImpl implements ConversationService {
                 !store.isMessageVisible(conversation.id(), senderId, message.id())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
-        if (!body.matches(message)) {
+        if (!body.matches(message, waveformCodec.parse(message.waveformJson()))) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
         }
         return response(conversation.status(), message);
@@ -477,36 +479,48 @@ class ConversationServiceImpl implements ConversationService {
 
     private ConversationMessageResponse continueExistingConversation(UUID senderId, ConversationRow conversation,
                                                                       StartConversationRequest request) {
-        UUID peer = conversation.otherParticipant(senderId);
-        if (conversation.status() == ConversationStatus.PENDING || conversation.status() == ConversationStatus.CLOSED) {
-            Optional<MessageRequestRow> previous = store.findRequest(conversation.id(), peer)
-                    .or(() -> store.findRequest(conversation.id(), senderId));
+        var expired = expiredRequestForRestart(senderId, conversation);
+        if (expired.isPresent()) {
+            var prior = expired.get();
             Instant now = clock.instant();
-            if (previous.isPresent()) {
-                MessageRequestRow prior = previous.get();
-                boolean expiredPending = prior.status() == MessageRequestStatus.PENDING && !prior.expiresAt().isAfter(now);
-                if (expiredPending || prior.status() == MessageRequestStatus.EXPIRED) {
+            if (prior.status() == MessageRequestStatus.PENDING) {
+                requireOneRow(store.updateRequest(conversation.id(), prior.recipientId(), MessageRequestStatus.EXPIRED, now));
+            }
+            requireOneRow(store.updateStatus(conversation.id(), ConversationStatus.ACTIVE, now));
+            requireOneRow(store.refreshUnreadCount(conversation.id(), prior.recipientId()));
+            conversation = findMember(conversation.id(), senderId);
+        } else {
+            requireCanContinue(conversation);
+        }
+        return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+    }
+
+    private Optional<MessageRequestRow> expiredRequestForRestart(UUID senderId, ConversationRow conversation) {
+        if (conversation.status() != ConversationStatus.PENDING && conversation.status() != ConversationStatus.CLOSED) {
+            return Optional.empty();
+        }
+        UUID peer = conversation.otherParticipant(senderId);
+        var previous = store.findRequest(conversation.id(), peer)
+                .or(() -> store.findRequest(conversation.id(), senderId));
+        return previous.filter(prior -> prior.status() == MessageRequestStatus.EXPIRED
+                || (prior.status() == MessageRequestStatus.PENDING && !prior.expiresAt().isAfter(clock.instant())))
+                .map(prior -> {
                     // Only a newly mutual relationship permits reopening; no repeated unsolicited requests.
                     if (!relationships.followsBoth(senderId, peer)) {
                         throw ProblemType.MESSAGE_REQUEST_EXPIRED.because("This message request has expired");
                     }
-                    if (expiredPending) {
-                        requireOneRow(store.updateRequest(conversation.id(), prior.recipientId(), MessageRequestStatus.EXPIRED, now));
-                    }
-                    requireOneRow(store.updateStatus(conversation.id(), ConversationStatus.ACTIVE, now));
-                    requireOneRow(store.refreshUnreadCount(conversation.id(), prior.recipientId()));
-                    return sendNewMessage(senderId, findMember(conversation.id(), senderId),
-                            request.clientMessageId(), request.text());
-                }
-            }
-        }
-        return switch (conversation.status()) {
-            case ACTIVE -> sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+                    return prior;
+                });
+    }
+
+    private static void requireCanContinue(ConversationRow conversation) {
+        switch (conversation.status()) {
+            case ACTIVE -> {}
             case PENDING -> throw ProblemType.MESSAGE_REQUEST_PENDING
                     .because("Accept or decline the pending message request first");
             case CLOSED, RESTRICTED -> throw ProblemType.MESSAGE_REQUEST_CLOSED
                     .because("This conversation is closed");
-        };
+        }
     }
 
     private ConversationMessageResponse createConversation(UUID senderId, UUID recipientId,
@@ -571,10 +585,20 @@ class ConversationServiceImpl implements ConversationService {
         }
     }
 
+    private void requireSendAuthorization(UUID senderId, UUID recipientId, boolean locked) {
+        requireActiveUsers(senderId, recipientId);
+        requireCanReceive(senderId, recipientId, locked);
+        requireNotBlocked(senderId, recipientId);
+    }
+
     private void requireCanReceive(UUID senderId, UUID recipientId) {
-        // The row lock serializes incoming sends with privacy changes. No preference means Off.
-        var policy = store.lockRecipientPolicy(recipientId)
-                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
+        requireCanReceive(senderId, recipientId, true);
+    }
+
+    private void requireCanReceive(UUID senderId, UUID recipientId, boolean locked) {
+        // Only the final command locks the recipient policy, serializing it with changes to that policy.
+        var current = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
+        var policy = current.map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
         if (!canReceive(senderId, recipientId, policy)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
@@ -597,18 +621,18 @@ class ConversationServiceImpl implements ConversationService {
         }
     }
 
-    private static ConversationMessageResponse response(ConversationStatus status, ChatMessageRow message) {
+    private ConversationMessageResponse response(ConversationStatus status, ChatMessageRow message) {
         return new ConversationMessageResponse(message.conversationId(), status, messageResponse(message));
     }
 
-    private static ChatMessageResponse messageResponse(ChatMessageRow message) {
+    private ChatMessageResponse messageResponse(ChatMessageRow message) {
         return new ChatMessageResponse(message.id(), message.conversationId(), message.sequence(), message.senderId(),
                 message.clientMessageId(), message.text(), message.createdAt(), message.editedAt(), message.deletedAt(),
                 message.kind(),
                 message.mediaUrl() == null ? null : new ChatMessageResponse.Gif(message.mediaReference(), message.mediaUrl(),
                         message.previewUrl(), message.altText()),
                 message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
-                        VoiceWaveform.parse(message.waveformJson())));
+                        waveformCodec.parse(message.waveformJson())));
     }
 
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {
@@ -618,3 +642,4 @@ class ConversationServiceImpl implements ConversationService {
     }
 
 }
+

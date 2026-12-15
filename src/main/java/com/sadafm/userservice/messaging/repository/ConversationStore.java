@@ -146,9 +146,9 @@ public class ConversationStore {
         return conversations.findLastReadSequence(conversationId, userId);
     }
 
-    public Optional<Long> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
-        return conversations.advanceReadCursor(conversationId, userId, throughSequence) == 1
-                ? conversations.findLastReadSequence(conversationId, userId)
-                : Optional.empty();
+    public record ReadAdvance(long sequence, boolean moved) {}
+
+    public Optional<ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
+        return writes.advanceRead(conversationId, userId, throughSequence);
     }
 }

@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
+import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import jakarta.inject.Singleton;
 
 import java.sql.ResultSet;
@@ -18,9 +19,11 @@ import java.util.UUID;
 @Singleton
 class MessageWriteRepository {
     private final JdbcOperations jdbc;
+    private final VoiceWaveform waveformCodec;
 
-    MessageWriteRepository(JdbcOperations jdbc) {
+    MessageWriteRepository(JdbcOperations jdbc, VoiceWaveform waveformCodec) {
         this.jdbc = jdbc;
+        this.waveformCodec = waveformCodec;
     }
 
     Optional<Long> allocateSequence(UUID conversationId, Instant at) {
@@ -42,19 +45,14 @@ class MessageWriteRepository {
                                           UUID clientMessageId, MessagePayload body, Instant at) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.message
+                    INSERT INTO user_service.message AS message
                         (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
                         'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
                         'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb)), ?)
                     ON CONFLICT (sender_id, client_message_id) DO NOTHING
-                    RETURNING id, conversation_id, sequence, sender_id, client_message_id,
-                              content ->> 'text' AS text, created_at, edited_at, deleted_at, type AS kind,
-                              content ->> 'ref' AS media_reference, content ->> 'url' AS media_url,
-                              content ->> 'previewUrl' AS preview_url, content ->> 'altText' AS alt_text,
-                              (content ->> 'durationMs')::integer AS duration_ms, content ->> 'mediaType' AS media_type,
-                              (content -> 'waveform')::text AS waveform_json
-                    """)) {
+                    RETURNING
+                    """ + MessageSql.PROJECTION)) {
                 statement.setObject(1, id);
                 statement.setObject(2, conversationId);
                 statement.setLong(3, sequence);
@@ -68,7 +66,7 @@ class MessageWriteRepository {
                 statement.setString(11, body.altText());
                 statement.setObject(12, body.durationMs());
                 statement.setString(13, body.mediaType());
-                statement.setString(14, body.waveform().isEmpty() ? null : body.waveform().toString());
+                statement.setString(14, waveformCodec.serialize(body.waveform()));
                 statement.setObject(15, at.atOffset(ZoneOffset.UTC));
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
@@ -137,6 +135,63 @@ class MessageWriteRepository {
                 statement.setObject(6, createdAt.atOffset(ZoneOffset.UTC));
                 try (var rows = statement.executeQuery()) {
                     return rows.next() && rows.getBoolean(1);
+                }
+            }
+        });
+    }
+
+    Optional<ConversationStore.ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    WITH boundary AS (
+                        SELECT member.conversation_id, member.user_id, member.last_read_sequence AS previous_sequence,
+                               GREATEST(member.last_read_sequence, member.cleared_before_sequence,
+                                   LEAST(?, COALESCE(visible.max_sequence, member.last_read_sequence))) AS target_sequence
+                        FROM user_service.conversation_member member
+                        LEFT JOIN LATERAL (
+                            SELECT MAX(message.sequence) AS max_sequence
+                            FROM user_service.message message
+                            WHERE message.conversation_id = member.conversation_id
+                              AND message.sequence <= ?
+                              AND message.deleted_at IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM user_service.message_visibility visibility
+                                  WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
+                              )
+                        ) visible ON TRUE
+                        WHERE member.conversation_id = ? AND member.user_id = ?
+                          AND EXISTS (
+                              SELECT 1 FROM user_service.conversation conversation
+                              WHERE conversation.id = member.conversation_id AND conversation.status = 'ACTIVE'
+                          )
+                    )
+                    UPDATE user_service.conversation_member member
+                    SET last_read_sequence = boundary.target_sequence,
+                        unread_count = (
+                            SELECT COUNT(*)
+                            FROM user_service.message message
+                            WHERE message.conversation_id = member.conversation_id
+                              AND message.sender_id <> member.user_id
+                              AND message.sequence > boundary.target_sequence
+                              AND message.sequence > member.cleared_before_sequence
+                              AND message.deleted_at IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM user_service.message_visibility visibility
+                                  WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
+                              )
+                        )
+                    FROM boundary
+                    WHERE member.conversation_id = boundary.conversation_id AND member.user_id = boundary.user_id
+                    RETURNING member.last_read_sequence, member.last_read_sequence > boundary.previous_sequence
+                    """)) {
+                statement.setLong(1, throughSequence);
+                statement.setLong(2, throughSequence);
+                statement.setObject(3, conversationId);
+                statement.setObject(4, userId);
+                try (var rows = statement.executeQuery()) {
+                    return rows.next()
+                            ? Optional.of(new ConversationStore.ReadAdvance(rows.getLong(1), rows.getBoolean(2)))
+                            : Optional.empty();
                 }
             }
         });

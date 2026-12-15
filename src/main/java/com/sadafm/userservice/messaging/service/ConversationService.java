@@ -25,15 +25,14 @@ public interface ConversationService {
     MessagingPrivacyResponse privacy(UUID userId);
     void updatePrivacy(UUID userId, UpdateMessagingPrivacyRequest request);
     ConversationMessageResponse start(UUID senderId, StartConversationRequest request);
-    UUID recipientForSend(UUID senderId, UUID conversationId);
-    boolean isExactRetry(UUID senderId, UUID recipientId, @Nullable UUID conversationId, UUID clientMessageId, String text);
+    record PreparedSend(UUID recipientId, Optional<ConversationMessageResponse> committed) {}
+
+    /** Checks authorization before admission; any committed retry is revalidated under the pair lock. */
+    PreparedSend prepareStart(UUID senderId, StartConversationRequest request);
+    PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body);
     ConversationMessageResponse sendMedia(UUID senderId, UUID conversationId, UUID clientMessageId,
-                                          MessagePayload body, @io.micronaut.core.annotation.Nullable byte[] bytes);
+                                          MessagePayload body, @Nullable byte[] bytes);
 
-    Optional<ConversationMessageResponse> retryGif(UUID senderId, UUID conversationId, UUID clientMessageId,
-                                                   String providerId);
-
-    UUID recipientForMedia(UUID senderId, UUID conversationId);
 
     VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId);
 
@@ -56,3 +55,4 @@ public interface ConversationService {
     void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request);
     long advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request);
 }
+

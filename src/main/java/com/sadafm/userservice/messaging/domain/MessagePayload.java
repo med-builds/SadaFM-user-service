@@ -23,11 +23,12 @@ public record MessagePayload(String kind, @Nullable String text, @Nullable Strin
         return new MessagePayload("TEXT", text, null, null, null, null, null, null);
     }
 
-    public boolean matches(ChatMessageRow row) {
+    public boolean matches(ChatMessageRow row, List<Double> storedWaveform) {
         return kind.equals(row.kind()) && java.util.Objects.equals(text, row.text())
             && java.util.Objects.equals(reference, row.mediaReference())
             && java.util.Objects.equals(durationMs, row.durationMs())
             && java.util.Objects.equals(mediaType, row.mediaType())
-            && waveform.equals(VoiceWaveform.parse(row.waveformJson()));
+            && waveform.equals(storedWaveform);
     }
 }
+

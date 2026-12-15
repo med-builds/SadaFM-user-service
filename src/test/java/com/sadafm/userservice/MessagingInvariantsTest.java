@@ -157,15 +157,74 @@ class MessagingInvariantsTest extends ApiTestBase {
             }
         });
         assertTrue(store.readVoice(message.id()).isEmpty());
+        UUID fallbackId = UUID.randomUUID();
         var oldClient = io.micronaut.http.client.multipart.MultipartBody.builder()
-                .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
+                .addPart("clientMessageId", fallbackId.toString()).addPart("durationMs", "2000")
                 .addPart("file", "voice.webm", mediaType, audio).build();
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", oldClient)
                 .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
         var oldMessage = conversations.history(sam, conversation, 10, null).messages().stream()
                 .filter(row -> "VOICE".equals(row.kind())).findFirst().orElseThrow();
         assertTrue(oldMessage.voice().waveform().isEmpty());
+        for (int attempt = 0; attempt < 30 && admission.reserve(alex, sam).isZero(); attempt++) {
+            // Fill the pair budget to distinguish a committed retry from a new send.
+        }
+        assertFalse(admission.reserve(alex, sam).isZero());
+        var exact = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", fallbackId.toString()).addPart("durationMs", "2000")
+                .addPart("file", "voice.webm", mediaType, audio).build();
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", exact)
+                .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
+        var different = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", fallbackId.toString()).addPart("durationMs", "2000")
+                .addPart("waveform", "[0,1]").addPart("file", "voice.webm", mediaType, audio).build();
+        assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(path + "/voice", different)
+                        .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex")).getStatus());
         assertThrows(RuntimeException.class, () -> conversations.readVoice(sam, conversation, message.id()));
+    }
+
+    @Test
+    void textAuthorizationPrecedesAdmissionAndCommittedRetriesDoNotUseAnExhaustedBudget() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        UUID alex = id("alex"), sam = id("sam"), first = UUID.randomUUID();
+        String root = "/api/v1/conversations";
+        var startBody = Map.of("recipientId", sam, "clientMessageId", first, "text", "Hello");
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(root, startBody), "alex").getStatus());
+        UUID conversation = conversations.withRecipient(alex, sam).conversationId();
+        String messages = root + "/" + conversation + "/messages";
+
+        assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", UUID.randomUUID(), "text", "More")),
+                        "alex")).getStatus());
+        // Exactly 29 of 30 pair reservations should still be available after the denied pending send.
+        for (int attempt = 0; attempt < 29; attempt++) assertTrue(admission.reserve(alex, sam).isZero());
+        assertFalse(admission.reserve(alex, sam).isZero());
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(root, startBody), "alex").getStatus());
+
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        UUID delivered = UUID.randomUUID();
+        conversations.send(alex, conversation, new SendMessageRequest(delivered, "Delivered"));
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(messages,
+                Map.of("clientMessageId", delivered, "text", "Delivered")), "alex").getStatus());
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", UUID.randomUUID(), "text", "New")),
+                        "alex")).getStatus());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", delivered, "text", "Changed")),
+                        "alex")).getStatus());
+
+        UUID staleId = UUID.randomUUID();
+        var staleSend = new SendMessageRequest(staleId, "Prepare before privacy changes");
+        assertTrue(conversations.prepareSend(alex, conversation, staleId,
+                com.sadafm.userservice.messaging.domain.MessagePayload.text(staleSend.text())).committed().isEmpty());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
+                Map.of("contactPolicy", "OFF")), "sam").getStatus());
+        assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation, staleSend));
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", delivered, "text", "Delivered")),
+                        "alex")).getStatus());
     }
 
     @Test
@@ -182,7 +241,9 @@ class MessagingInvariantsTest extends ApiTestBase {
         String url = "/api/v1/conversations/" + conversation + "/messages/gif";
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(url,
                 Map.of("clientMessageId", clientId, "providerId", "example")), "alex").getStatus());
-        assertEquals(original, conversations.retryGif(alex, conversation, clientId, "example").orElseThrow());
+        var candidate = new com.sadafm.userservice.messaging.domain.MessagePayload(
+                "GIF", null, "example", null, null, null, null, null);
+        assertEquals(original, conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow());
         assertEquals(1, conversations.history(sam, conversation, 10, null).messages().stream()
                 .filter(row -> "GIF".equals(row.kind())).count());
         assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
@@ -495,3 +556,4 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertTrue(conversations.pendingRequests(id("alex")).isEmpty());
     }
 }
+
