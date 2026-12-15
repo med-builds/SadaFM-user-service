@@ -7,6 +7,8 @@ import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
 import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.profile.domain.User;
+import com.sadafm.userservice.profile.domain.UserStatus;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import java.sql.Connection;
 import com.sadafm.userservice.shared.model.UserPair;
@@ -51,8 +53,8 @@ class MessagingInvariantsTest extends ApiTestBase {
         register(name);
         jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, adult_verified, contact_policy)
-                    VALUES (?, TRUE, 'ALLOW_REQUESTS')
+                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
+                    VALUES (?, 'ALLOW_REQUESTS')
                     """)) {
                 statement.setObject(1, id(name));
                 return statement.executeUpdate();
@@ -61,16 +63,68 @@ class MessagingInvariantsTest extends ApiTestBase {
     }
 
     @Test
-    void unverifiedProfilesCannotEnableMessagingOrBeContacted() {
-        registerEnabled("alex");
+    void activeAccountsCanSetPrivacyAndOffOnlyAffectsIncomingMessages() {
+        register("alex");
         register("sam");
-        assertFalse(conversations.privacy(id("sam")).eligible());
-        var setting = assertThrows(HttpClientResponseException.class, () -> send(
-                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam"));
-        assertEquals(HttpStatus.FORBIDDEN, setting.getStatus());
-        var send = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        assertTrue(conversations.privacy(id("sam")).eligible());
+        assertEquals("OFF", conversations.privacy(id("sam")).contactPolicy().name());
+
+        var denied = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
                 Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
-        assertEquals(HttpStatus.FORBIDDEN, send.getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
+
+        assertEquals(HttpStatus.NO_CONTENT, send(
+                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam").getStatus());
+        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy().name());
+
+        var request = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
+        assertEquals("PENDING", request.status().name());
+        assertEquals(1, conversations.pendingRequests(id("sam")).size());
+        assertTrue(conversations.acceptRequest(id("sam"), request.conversationId()));
+
+        var reply = assertThrows(HttpClientResponseException.class, () -> post(
+                "/api/v1/conversations/" + request.conversationId() + "/messages", "sam",
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Hello back")));
+        assertEquals(HttpStatus.FORBIDDEN, reply.getStatus());
+        assertEquals(1, conversations.history(id("sam"), request.conversationId(), 10, null).messages().size());
+    }
+
+    @Test
+    void mutualsPreferenceRequiresBothFollowDirections() {
+        register("alex");
+        register("sam");
+        assertEquals(HttpStatus.NO_CONTENT, send(
+                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "MUTUALS")), "sam").getStatus());
+        follow("alex", "sam");
+        var denied = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+                Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
+        assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
+
+        follow("sam", "alex");
+        var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
+        assertEquals("ACTIVE", started.status().name());
+        unfollow("sam", "alex");
+        var deniedReply = assertThrows(HttpClientResponseException.class, () -> post(
+                "/api/v1/conversations/" + started.conversationId() + "/messages", "alex",
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Checking in")));
+        assertEquals(HttpStatus.FORBIDDEN, deniedReply.getStatus());
+    }
+
+    @Test
+    void suspendedAccountsCannotUseMessagingEvenWhenTheirPreferenceAllowsRequests() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        User sam = userRepository.findById(id("sam")).orElseThrow();
+        userRepository.update(new User(sam.id(), sam.username(), sam.displayName(), sam.bio(), sam.avatarUrl(),
+                sam.countryCode(), sam.nativeLanguage(), UserStatus.SUSPENDED, sam.createdAt(), sam.updatedAt()));
+
+        var viewer = assertThrows(HttpClientResponseException.class,
+                () -> get("/api/v1/conversations/privacy", "sam"));
+        assertEquals(HttpStatus.FORBIDDEN, viewer.getStatus());
+
+        var sender = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+                Map.of("recipientId", sam.id(), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
+        assertEquals(HttpStatus.FORBIDDEN, sender.getStatus());
     }
 
     @Test

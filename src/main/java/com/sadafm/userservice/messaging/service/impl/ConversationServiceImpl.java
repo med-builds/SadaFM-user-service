@@ -64,18 +64,15 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     public MessagingPrivacyResponse privacy(UUID userId) {
         requireActiveUsers(userId);
-        return store.findPolicy(userId)
-                .map(policy -> new MessagingPrivacyResponse(policy.adultVerified(), policy.contactPolicy()))
-                .orElseGet(() -> new MessagingPrivacyResponse(false, MessagingContactPolicy.OFF));
+        return new MessagingPrivacyResponse(true, store.findPolicy(userId)
+                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF));
     }
 
     @Override
     @Transactional
     public void updatePrivacy(UUID userId, UpdateMessagingPrivacyRequest request) {
         requireActiveUsers(userId);
-        if (store.updatePolicy(userId, request.contactPolicy()) != 1) {
-            throw ProblemType.MESSAGE_NOT_ALLOWED.because("This account is not eligible for messaging");
-        }
+        requireOneRow(store.updatePolicy(userId, request.contactPolicy()));
         sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
     }
 
@@ -87,7 +84,7 @@ class ConversationServiceImpl implements ConversationService {
         requireDifferentParticipants(senderId, recipientId);
         pairGuard.lockWithinTransaction(senderId, recipientId);
         requireActiveUsers(senderId, recipientId);
-        requireCanExchange(senderId, recipientId);
+        requireCanReceive(senderId, recipientId);
         requireNotBlocked(senderId, recipientId);
         return findRetriedStart(senderId, recipientId, request.clientMessageId(), request.text())
                 .orElseGet(() -> startOrCreateConversation(senderId, recipientId, request));
@@ -122,7 +119,7 @@ class ConversationServiceImpl implements ConversationService {
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
 
         requireActiveUsers(senderId, recipientId);
-        requireCanExchange(senderId, recipientId);
+        requireCanReceive(senderId, recipientId);
         requireNotBlocked(senderId, recipientId);
         Optional<ChatMessageRow> retried = store.findMessage(senderId, request.clientMessageId());
         if (retried.isPresent()) {
@@ -144,7 +141,6 @@ class ConversationServiceImpl implements ConversationService {
                                            @Nullable Instant beforeActivityAt,
                                            @Nullable UUID beforeConversationId) {
         requireActiveUsers(userId);
-        requireEligible(userId);
         if ((beforeActivityAt == null) != (beforeConversationId == null)) {
             throw ProblemType.INVALID_INPUT.because("beforeActivityAt and beforeConversationId must be supplied together");
         }
@@ -171,8 +167,6 @@ class ConversationServiceImpl implements ConversationService {
         requireActiveUsers(userId);
         ConversationRow conversation = findMember(conversationId, userId);
         requireActiveUsers(conversation.otherParticipant(userId));
-        requireEligible(userId);
-        requireEligible(conversation.otherParticipant(userId));
         requireNotBlocked(userId, conversation.otherParticipant(userId));
         if (conversation.status() == ConversationStatus.RESTRICTED) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
@@ -190,7 +184,6 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     public List<PendingMessageRequestResponse> pendingRequests(UUID recipientId) {
         requireActiveUsers(recipientId);
-        requireEligible(recipientId);
         return store.pendingRequests(recipientId, clock.instant(), MessagingConstants.MAX_PENDING_REQUESTS).stream()
                 .map(ConversationServiceImpl::pendingRequestResponse)
                 .toList();
@@ -201,7 +194,6 @@ class ConversationServiceImpl implements ConversationService {
                                                           @Nullable Instant afterExpiresAt,
                                                           @Nullable UUID afterConversationId) {
         requireActiveUsers(recipientId);
-        requireEligible(recipientId);
         if (size < 1 || size > MessagingConstants.MAX_PENDING_REQUESTS ||
                 (afterExpiresAt == null) != (afterConversationId == null)) {
             throw ProblemType.INVALID_INPUT.because("Use a valid page size and supply both cursor fields together");
@@ -227,7 +219,7 @@ class ConversationServiceImpl implements ConversationService {
                 .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
 
         requireActiveUsers(recipientId, request.requesterId());
-        requireCanExchange(recipientId, request.requesterId());
+        requireCanReceive(request.requesterId(), recipientId);
         requireNotBlocked(recipientId, request.requesterId());
         if (request.status() == MessageRequestStatus.ACCEPTED) {
             return true;
@@ -292,8 +284,6 @@ class ConversationServiceImpl implements ConversationService {
         pairGuard.lockWithinTransaction(userId, peer);
         ConversationRow current = findMember(conversationId, userId);
         requireActiveUsers(userId, peer);
-        requireEligible(userId);
-        requireEligible(peer);
         requireNotBlocked(userId, peer);
         if (current.status() != ConversationStatus.ACTIVE) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
@@ -408,9 +398,6 @@ class ConversationServiceImpl implements ConversationService {
                                                            UserPair participants,
                                                            StartConversationRequest request) {
         boolean direct = relationships.followsBoth(senderId, recipientId);
-        if (!direct && requireEligible(recipientId).contactPolicy() != MessagingContactPolicy.ALLOW_REQUESTS) {
-            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
-        }
         if (!direct && LINK.matcher(request.text()).find()) {
             throw ProblemType.INVALID_INPUT.because("Message requests cannot contain links");
         }
@@ -469,16 +456,12 @@ class ConversationServiceImpl implements ConversationService {
         }
     }
 
-    private MessagingAccountPolicy requireEligible(UUID userId) {
-        return store.findPolicy(userId).filter(MessagingAccountPolicy::adultVerified)
-                .orElseThrow(() -> ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this account"));
-    }
-
-    private void requireCanExchange(UUID senderId, UUID recipientId) {
-        // Privacy writes take an exclusive row lock; hold consistent settings during the command.
-        var policies = store.lockPolicies(senderId, recipientId);
-        if (policies.size() != 2 || policies.stream().anyMatch(policy ->
-                !policy.adultVerified() || policy.contactPolicy() == MessagingContactPolicy.OFF)) {
+    private void requireCanReceive(UUID senderId, UUID recipientId) {
+        // The row lock serializes incoming sends with privacy changes. No preference means Off.
+        var policy = store.lockRecipientPolicy(recipientId)
+                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
+        if (policy == MessagingContactPolicy.OFF ||
+                (policy == MessagingContactPolicy.MUTUALS && !relationships.followsBoth(senderId, recipientId))) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
     }

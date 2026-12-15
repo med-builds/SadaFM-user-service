@@ -23,19 +23,20 @@ import java.util.UUID;
 @JdbcRepository(dialect = Dialect.POSTGRES)
 interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
-    @Query(value = "SELECT adult_verified, contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
+    @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
             nativeQuery = true)
     Optional<MessagingAccountPolicy> findPolicy(UUID userId);
 
     @Query(value = """
-            SELECT adult_verified, contact_policy FROM user_service.messaging_account_policy
-            WHERE user_id IN (:first, :second) ORDER BY user_id FOR SHARE
+            SELECT contact_policy FROM user_service.messaging_account_policy
+            WHERE user_id = :recipientId FOR SHARE
             """, nativeQuery = true)
-    List<MessagingAccountPolicy> lockPolicies(UUID first, UUID second);
+    Optional<MessagingAccountPolicy> lockRecipientPolicy(UUID recipientId);
 
     @Query(value = """
-            UPDATE user_service.messaging_account_policy SET contact_policy = :policy
-            WHERE user_id = :userId AND adult_verified
+            INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
+            VALUES (:userId, :policy)
+            ON CONFLICT (user_id) DO UPDATE SET contact_policy = EXCLUDED.contact_policy
             """, nativeQuery = true)
     int updatePolicy(UUID userId, MessagingContactPolicy policy);
 
@@ -62,8 +63,7 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             ) preview ON TRUE
             WHERE member.user_id = :userId AND c.status NOT IN ('PENDING', 'RESTRICTED')
               AND EXISTS (SELECT 1 FROM user_service.users peer
-                          JOIN user_service.messaging_account_policy policy ON policy.user_id = peer.id
-                          WHERE peer.id = other.user_id AND peer.status = 'ACTIVE' AND policy.adult_verified)
+                          WHERE peer.id = other.user_id AND peer.status = 'ACTIVE')
               AND NOT EXISTS (SELECT 1 FROM user_service.blocks block
                               WHERE (block.blocker_id = :userId AND block.blocked_id = other.user_id)
                                  OR (block.blocked_id = :userId AND block.blocker_id = other.user_id))
@@ -128,9 +128,7 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
               AND conversation.status = 'PENDING' AND request.expires_at > :now
               AND message.deleted_at IS NULL AND message.sequence > member.cleared_before_sequence
               AND EXISTS (SELECT 1 FROM user_service.users sender
-                          JOIN user_service.messaging_account_policy policy ON policy.user_id = sender.id
-                          WHERE sender.id = request.requester_id AND sender.status = 'ACTIVE'
-                            AND policy.adult_verified AND policy.contact_policy <> 'OFF')
+                          WHERE sender.id = request.requester_id AND sender.status = 'ACTIVE')
               AND NOT EXISTS (SELECT 1 FROM user_service.blocks block
                               WHERE (block.blocker_id = :recipientId AND block.blocked_id = request.requester_id)
                                  OR (block.blocked_id = :recipientId AND block.blocker_id = request.requester_id))

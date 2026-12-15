@@ -30,8 +30,8 @@ public class ConversationStore {
         return conversations.findPolicy(userId);
     }
 
-    public List<MessagingAccountPolicy> lockPolicies(UUID first, UUID second) {
-        return conversations.lockPolicies(first, second);
+    public Optional<MessagingAccountPolicy> lockRecipientPolicy(UUID recipientId) {
+        return conversations.lockRecipientPolicy(recipientId);
     }
 
     public int updatePolicy(UUID userId, MessagingContactPolicy policy) {

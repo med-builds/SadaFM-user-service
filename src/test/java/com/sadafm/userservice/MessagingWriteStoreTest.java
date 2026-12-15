@@ -32,8 +32,8 @@ class MessagingWriteStoreTest extends ApiTestBase {
         register("sam");
         jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, adult_verified, contact_policy)
-                    SELECT id, TRUE, 'ALLOW_REQUESTS' FROM user_service.users
+                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
+                    SELECT id, 'ALLOW_REQUESTS' FROM user_service.users
                     """)) {
                 return statement.executeUpdate();
             }
