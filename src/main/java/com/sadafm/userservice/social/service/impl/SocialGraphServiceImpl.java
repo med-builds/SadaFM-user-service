@@ -15,6 +15,7 @@ import com.sadafm.userservice.social.event.FollowRemovedEvent;
 import com.sadafm.userservice.social.event.NewFollowerEvent;
 import com.sadafm.userservice.social.repository.SocialGraphStore;
 import com.sadafm.userservice.social.service.SocialGraphService;
+import com.sadafm.userservice.social.service.SocialPairGuard;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
@@ -35,6 +36,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
 
     private final ProfileDirectory userService;
     private final SocialGraphStore graph;
+    private final SocialPairGuard pairGuard;
     private final ApplicationEventPublisher<FollowRemovedEvent> removedFollows;
     private final ApplicationEventPublisher<FollowGraphInvalidated> invalidated;
     private final ApplicationEventPublisher<NewFollowerEvent> newFollowers;
@@ -132,6 +134,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
             throw ProblemType.CANNOT_BLOCK_SELF.because("You cannot block yourself");
         }
         requireBoth(blockerId, targetId);
+        pairGuard.lockWithinTransaction(blockerId, targetId);
         graph.block(blockerId, targetId);
         removedFollows.publishEvent(new FollowRemovedEvent(blockerId, targetId));
         removedFollows.publishEvent(new FollowRemovedEvent(targetId, blockerId));

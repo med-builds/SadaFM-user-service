@@ -1,0 +1,20 @@
+package com.sadafm.userservice.messaging.domain;
+
+import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.Nullable;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Introspected
+public record ChatMessageRow(
+        UUID id,
+        UUID conversationId,
+        long sequence,
+        UUID senderId,
+        UUID clientMessageId,
+        @Nullable String text,
+        Instant createdAt,
+        @Nullable Instant editedAt,
+        @Nullable Instant deletedAt) {
+}

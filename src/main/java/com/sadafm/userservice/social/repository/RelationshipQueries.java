@@ -22,6 +22,14 @@ class RelationshipQueries implements SocialRelationships {
         return follows.existsFollow(followerId, targetId);
     }
 
+    public boolean followsBoth(UUID firstUserId, UUID secondUserId) {
+        return follows.followsBoth(firstUserId, secondUserId);
+    }
+
+    public boolean blockedBetween(UUID firstUserId, UUID secondUserId) {
+        return blocks.existsBetween(firstUserId, secondUserId);
+    }
+
     public List<UUID> findBlockedBetween(UUID userId, Collection<UUID> candidates) {
         return blocks.findBlockedBetween(userId, candidates);
     }

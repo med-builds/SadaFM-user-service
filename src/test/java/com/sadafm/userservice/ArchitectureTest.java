@@ -9,6 +9,7 @@ import com.sadafm.userservice.social.dto.SocialStatsResponse;
 import com.sadafm.userservice.social.event.FollowRemovedEvent;
 import com.sadafm.userservice.social.event.NewFollowerEvent;
 import com.sadafm.userservice.social.service.SocialGraphService;
+import com.sadafm.userservice.social.service.SocialPairGuard;
 import com.sadafm.userservice.social.service.SocialRelationships;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.core.importer.Location;
@@ -57,7 +58,8 @@ class ArchitectureTest {
             ProfileDirectory.class, UserSummaryResponse.class, UserDeletedEvent.class);
     @ArchTest
     static final ArchRule social_boundary = onlyContractsCross("social",
-            SocialRelationships.class, SocialGraphService.class, SocialStatsResponse.class, NewFollowerEvent.class, FollowRemovedEvent.class);
+            SocialRelationships.class, SocialGraphService.class, SocialPairGuard.class, SocialStatsResponse.class,
+            NewFollowerEvent.class, FollowRemovedEvent.class);
     @ArchTest
     static final ArchRule notification_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "notification..")
             .should().dependOnClassesThat().resideInAPackage(ROOT + "notification..");
@@ -72,7 +74,8 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")
             .should().resideInAnyPackage(ROOT + "profile.*..", ROOT + "social.*..",
-                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "shared.*..");
+                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "messaging.*..",
+                    ROOT + "shared.*..");
 
     @ArchTest
     static final ArchRule shared_has_no_feature_dependencies = noClasses().that().resideInAPackage(ROOT + "shared..")

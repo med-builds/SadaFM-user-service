@@ -43,6 +43,18 @@ interface FollowRepository extends GenericRepository<FollowRow, UUID> {
             """, nativeQuery = true)
     boolean existsFollow(UUID followerId, UUID followingId);
 
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1 FROM user_service.follows first_follow
+                JOIN user_service.follows reverse_follow
+                  ON reverse_follow.follower_id = first_follow.following_id
+                 AND reverse_follow.following_id = first_follow.follower_id
+                WHERE first_follow.follower_id = :firstUserId
+                  AND first_follow.following_id = :secondUserId
+            )
+            """, nativeQuery = true)
+    boolean followsBoth(UUID firstUserId, UUID secondUserId);
+
     /** Removes the follows between two users in both directions: what a block does. */
     @Query(value = """
             DELETE FROM user_service.follows
