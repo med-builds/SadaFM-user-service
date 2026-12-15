@@ -75,16 +75,4 @@ interface FollowRepository extends GenericRepository<FollowRow, UUID> {
             LIMIT :limit
             """, nativeQuery = true)
     List<FollowEdge> findFollowersAfter(UUID userId, Instant afterCreatedAt, UUID afterId, int limit);
-
-    /** One authoritative snapshot for the closed messaging pilot. */
-    @Query(value = """
-            SELECT :sender <> :recipient
-               AND EXISTS (SELECT 1 FROM user_service.users WHERE id = :sender AND status = 'ACTIVE')
-               AND EXISTS (SELECT 1 FROM user_service.users WHERE id = :recipient AND status = 'ACTIVE')
-               AND EXISTS (SELECT 1 FROM user_service.follows WHERE follower_id = :sender AND following_id = :recipient)
-               AND EXISTS (SELECT 1 FROM user_service.follows WHERE follower_id = :recipient AND following_id = :sender)
-               AND NOT EXISTS (SELECT 1 FROM user_service.blocks WHERE blocker_id = :sender AND blocked_id = :recipient)
-               AND NOT EXISTS (SELECT 1 FROM user_service.blocks WHERE blocker_id = :recipient AND blocked_id = :sender)
-            """, nativeQuery = true)
-    boolean isDirectChatEligible(UUID sender, UUID recipient);
 }

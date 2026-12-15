@@ -66,21 +66,17 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAPackage(ROOT + "learning..");
 
     @ArchTest
-    static final ArchRule messaging_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "messaging..")
-            .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging..");
-
-    @ArchTest
     static final ArchRule preferences_boundary = onlyContractsCross("preferences", NotificationPreferences.class,
             NotificationPreferences.Kind.class, PresencePreferences.class);
 
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")
             .should().resideInAnyPackage(ROOT + "profile.*..", ROOT + "social.*..",
-                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "messaging.*..", ROOT + "shared.*..");
+                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "shared.*..");
 
     @ArchTest
     static final ArchRule shared_has_no_feature_dependencies = noClasses().that().resideInAPackage(ROOT + "shared..")
-            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..", ROOT + "messaging..");
+            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..");
 
     @ArchTest
     static final ArchRule repository_implementations_are_hidden = classes().that().resideInAPackage("..repository")

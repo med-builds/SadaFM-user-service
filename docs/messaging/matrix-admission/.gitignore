@@ -1,7 +1,0 @@
-__pycache__/
-.venv/
-homeserver*.yaml
-*.signing.key
-*.db*
-*.log*
-media_store/
