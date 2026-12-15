@@ -16,5 +16,12 @@ public record ChatMessageResponse(
         @Nullable String text,
         Instant createdAt,
         @Nullable Instant editedAt,
-        @Nullable Instant deletedAt) {
+        @Nullable Instant deletedAt,
+        String kind,
+        @Nullable Gif gif,
+        @Nullable Voice voice) {
+    @Serdeable
+    public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText) {}
+    @Serdeable
+    public record Voice(int durationMs, String mediaType) {}
 }

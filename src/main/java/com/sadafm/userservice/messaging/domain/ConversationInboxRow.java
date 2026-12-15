@@ -13,5 +13,7 @@ public record ConversationInboxRow(
         UUID participantId,
         @Nullable String lastMessagePreview,
         Instant lastActivityAt,
-        long unreadCount) {
+        long unreadCount,
+        @Nullable String lastMessageKind,
+        @Nullable Integer lastMessageDurationMs) {
 }

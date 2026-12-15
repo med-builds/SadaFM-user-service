@@ -1,0 +1,73 @@
+package com.sadafm.userservice.messaging.web;
+
+import com.sadafm.userservice.messaging.domain.MessagePayload;
+import io.micronaut.context.annotation.Value;
+import io.micronaut.serde.ObjectMapper;
+import jakarta.inject.Singleton;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Singleton
+class KlipyLookup {
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final ObjectMapper json;
+    private final String key;
+
+    KlipyLookup(ObjectMapper json, @Value("${sadafm.messaging.klipy.key:}") String key) {
+        this.json = json;
+        this.key = key;
+    }
+
+    boolean available() {
+        return key.matches("[A-Za-z0-9_-]{4,128}");
+    }
+
+    Optional<MessagePayload> resolve(String slug) throws IOException, InterruptedException {
+        if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
+        var request = HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
+                .timeout(Duration.ofSeconds(4)).header("Accept", "application/json").GET().build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        try (var body = response.body()) {
+            if (response.statusCode() != 200) throw new IOException("Provider unavailable");
+            byte[] jsonBytes = body.readNBytes(131_073);
+            if (jsonBytes.length > 131_072) throw new IOException("Provider response exceeded limits");
+            Map<?, ?> result = json.readValue(jsonBytes, Map.class);
+            if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
+            Object rawData = result.get("data");
+            Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
+            if (!(items instanceof List<?> list)) return Optional.empty();
+            for (Object candidate : list) {
+                if (!(candidate instanceof Map<?, ?> item) || !slug.equals(item.get("slug"))
+                        || !(item.get("file") instanceof Map<?, ?> formats)) continue;
+                String url = safeUrl(formats, "md", "gif");
+                if (url == null) url = safeUrl(formats, "sm", "gif");
+                if (url == null) continue;
+                String preview = safeUrl(formats, "xs", "jpg");
+                String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
+                return Optional.of(new MessagePayload("GIF", null, slug, url, preview, title, null, null));
+            }
+            return Optional.empty();
+        }
+    }
+
+    private static String safeUrl(Map<?, ?> formats, String size, String extension) {
+        if (!(formats.get(size) instanceof Map<?, ?> variant)
+                || !(variant.get(extension) instanceof Map<?, ?> file)
+                || !(file.get("url") instanceof String url) || url.length() > 1024) return null;
+        try {
+            URI uri = URI.create(url);
+            return "https".equals(uri.getScheme()) && "static.klipy.com".equals(uri.getHost())
+                    && uri.getPort() == -1 && uri.getUserInfo() == null && uri.getPath().endsWith("." + extension)
+                    ? url : null;
+        } catch (IllegalArgumentException unsafe) {
+            return null;
+        }
+    }
+}

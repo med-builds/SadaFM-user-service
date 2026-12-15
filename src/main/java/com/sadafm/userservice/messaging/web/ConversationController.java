@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
+import com.sadafm.userservice.messaging.dto.ConversationDetailsResponse;
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
 import com.sadafm.userservice.messaging.dto.SendMessageRequest;
@@ -36,6 +37,7 @@ import io.micronaut.validation.Validated;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 
 import java.time.Duration;
@@ -59,8 +61,21 @@ class ConversationController {
             @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
             @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
             @Nullable @QueryValue Instant beforeActivityAt,
-            @Nullable @QueryValue UUID beforeConversationId) {
-        return privateResponse(HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt, beforeConversationId)));
+            @Nullable @QueryValue UUID beforeConversationId,
+            @QueryValue(defaultValue = "false") boolean unreadOnly,
+            @Nullable @QueryValue @Size(max = 80) String query) {
+        return privateResponse(HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt,
+                beforeConversationId, unreadOnly, query == null ? "" : query)));
+    }
+
+    @Get("/{conversationId}")
+    HttpResponse<ConversationDetailsResponse> details(@CurrentUser UUID userId, @PathVariable UUID conversationId) {
+        return privateResponse(HttpResponse.ok(conversations.details(userId, conversationId)));
+    }
+
+    @Get("/with/{recipientId}")
+    HttpResponse<ConversationDetailsResponse> withRecipient(@CurrentUser UUID userId, @PathVariable UUID recipientId) {
+        return privateResponse(HttpResponse.ok(conversations.withRecipient(userId, recipientId)));
     }
 
     @Get("/privacy")

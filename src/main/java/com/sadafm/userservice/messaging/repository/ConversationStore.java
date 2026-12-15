@@ -1,6 +1,8 @@
 package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.domain.VoiceMedia;
 import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
@@ -85,7 +87,21 @@ public class ConversationStore {
 
     public Optional<ChatMessageRow> insertMessageReturning(UUID id, UUID conversationId, long sequence, UUID senderId,
                                                             UUID clientMessageId, String text, Instant createdAt) {
-        return writes.insertMessage(id, conversationId, sequence, senderId, clientMessageId, text, createdAt);
+        return insertMessageReturning(id, conversationId, sequence, senderId, clientMessageId,
+                MessagePayload.text(text), createdAt);
+    }
+
+    public void saveVoice(UUID messageId, byte[] bytes, String mediaType) {
+        writes.saveVoice(messageId, bytes, mediaType);
+    }
+
+    public Optional<VoiceMedia> readVoice(UUID messageId) {
+        return writes.readVoice(messageId);
+    }
+
+    public Optional<ChatMessageRow> insertMessageReturning(UUID id, UUID conversationId, long sequence, UUID senderId,
+                                                            UUID clientMessageId, MessagePayload body, Instant createdAt) {
+        return writes.insertMessage(id, conversationId, sequence, senderId, clientMessageId, body, createdAt);
     }
 
     public Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId) {
@@ -102,10 +118,16 @@ public class ConversationStore {
     }
 
     public List<ConversationInboxRow> inbox(UUID userId, @Nullable Instant beforeActivityAt,
-                                            @Nullable UUID beforeConversationId, int limit) {
+                                             @Nullable UUID beforeConversationId, int limit) {
+        return inbox(userId, beforeActivityAt, beforeConversationId, limit, false, "");
+    }
+
+    public List<ConversationInboxRow> inbox(UUID userId, @Nullable Instant beforeActivityAt,
+                                            @Nullable UUID beforeConversationId, int limit,
+                                             boolean unreadOnly, String query) {
         return beforeActivityAt == null
-                ? conversations.findInbox(userId, limit)
-                : conversations.findInboxBefore(userId, beforeActivityAt, beforeConversationId, limit);
+                ? conversations.findInbox(userId, limit, unreadOnly, query)
+                : conversations.findInboxBefore(userId, beforeActivityAt, beforeConversationId, limit, unreadOnly, query);
     }
 
     public List<ChatMessageRow> history(UUID conversationId, UUID userId, long beforeSequence, int limit) {

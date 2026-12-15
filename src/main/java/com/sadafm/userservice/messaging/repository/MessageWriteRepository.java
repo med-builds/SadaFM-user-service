@@ -2,6 +2,8 @@ package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.domain.VoiceMedia;
 import jakarta.inject.Singleton;
 
 import java.sql.ResultSet;
@@ -37,30 +39,69 @@ class MessageWriteRepository {
     }
 
     Optional<ChatMessageRow> insertMessage(UUID id, UUID conversationId, long sequence, UUID senderId,
-                                          UUID clientMessageId, String text, Instant at) {
+                                          UUID clientMessageId, MessagePayload body, Instant at) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     INSERT INTO user_service.message
                         (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'TEXT', jsonb_build_object('text', ?::text), ?)
+                    VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
+                        'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
+                        'durationMs', ?::integer, 'mediaType', ?::text)), ?)
                     ON CONFLICT (sender_id, client_message_id) DO NOTHING
                     RETURNING id, conversation_id, sequence, sender_id, client_message_id,
-                              content ->> 'text' AS text, created_at, edited_at, deleted_at
+                              content ->> 'text' AS text, created_at, edited_at, deleted_at, type AS kind,
+                              content ->> 'ref' AS media_reference, content ->> 'url' AS media_url,
+                              content ->> 'previewUrl' AS preview_url, content ->> 'altText' AS alt_text,
+                              (content ->> 'durationMs')::integer AS duration_ms, content ->> 'mediaType' AS media_type
                     """)) {
                 statement.setObject(1, id);
                 statement.setObject(2, conversationId);
                 statement.setLong(3, sequence);
                 statement.setObject(4, senderId);
                 statement.setObject(5, clientMessageId);
-                statement.setString(6, text);
-                statement.setObject(7, at.atOffset(ZoneOffset.UTC));
+                statement.setString(6, body.kind());
+                statement.setString(7, body.text());
+                statement.setString(8, body.reference());
+                statement.setString(9, body.url());
+                statement.setString(10, body.previewUrl());
+                statement.setString(11, body.altText());
+                statement.setObject(12, body.durationMs());
+                statement.setString(13, body.mediaType());
+                statement.setObject(14, at.atOffset(ZoneOffset.UTC));
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
                             rows.getObject("conversation_id", UUID.class), rows.getLong("sequence"),
                             rows.getObject("sender_id", UUID.class), rows.getObject("client_message_id", UUID.class),
                             rows.getString("text"), timestamp(rows, "created_at"), timestamp(rows, "edited_at"),
-                            timestamp(rows, "deleted_at")));
+                            timestamp(rows, "deleted_at"), rows.getString("kind"), rows.getString("media_reference"),
+                            rows.getString("media_url"), rows.getString("preview_url"), rows.getString("alt_text"),
+                            rows.getObject("duration_ms", Integer.class), rows.getString("media_type")));
+                }
+            }
+        });
+    }
+
+    void saveVoice(UUID id, byte[] bytes, String mediaType) {
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement(
+                    "INSERT INTO user_service.message_voice (message_id, audio, media_type) VALUES (?, ?, ?)")) {
+                statement.setObject(1, id);
+                statement.setBytes(2, bytes);
+                statement.setString(3, mediaType);
+                statement.executeUpdate();
+                return null;
+            }
+        });
+    }
+
+    Optional<VoiceMedia> readVoice(UUID id) {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement(
+                    "SELECT audio, media_type FROM user_service.message_voice WHERE message_id = ?")) {
+                statement.setObject(1, id);
+                try (var rows = statement.executeQuery()) {
+                    return rows.next() ? Optional.of(new VoiceMedia(rows.getBytes(1), rows.getString(2))) : Optional.empty();
                 }
             }
         });

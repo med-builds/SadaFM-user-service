@@ -43,13 +43,16 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
     String INBOX_SELECT = """
             SELECT c.id AS conversation_id, c.status, other.user_id AS participant_id,
                    preview.text AS last_message_preview, member.last_activity_at AS last_activity_at,
-                   member.unread_count AS unread_count
+                   member.unread_count AS unread_count,
+                   preview.kind AS last_message_kind, preview.duration_ms AS last_message_duration_ms
             FROM user_service.conversation_member member
             JOIN user_service.conversation c ON c.id = member.conversation_id
             JOIN user_service.conversation_member other
               ON other.conversation_id = c.id AND other.user_id <> member.user_id
             LEFT JOIN LATERAL (
-                SELECT m.content ->> 'text' AS text
+                SELECT CASE m.type WHEN 'GIF' THEN 'GIF' WHEN 'VOICE' THEN 'Voice message' ELSE m.content ->> 'text' END AS text,
+                       CASE WHEN m.type IN ('TEXT', 'GIF', 'VOICE') THEN m.type END AS kind,
+                       CASE WHEN m.type = 'VOICE' THEN (m.content ->> 'durationMs')::integer END AS duration_ms
                 FROM user_service.message m
                 WHERE m.conversation_id = c.id
                   AND m.sequence > member.cleared_before_sequence
@@ -63,7 +66,9 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             ) preview ON TRUE
             WHERE member.user_id = :userId AND c.status NOT IN ('PENDING', 'RESTRICTED')
               AND EXISTS (SELECT 1 FROM user_service.users peer
-                          WHERE peer.id = other.user_id AND peer.status = 'ACTIVE')
+                          WHERE peer.id = other.user_id AND peer.status = 'ACTIVE'
+                            AND (:query = '' OR strpos(lower(peer.display_name), lower(:query)) > 0))
+              AND (NOT :unreadOnly OR member.unread_count > 0)
               AND NOT EXISTS (SELECT 1 FROM user_service.blocks block
                               WHERE (block.blocker_id = :userId AND block.blocked_id = other.user_id)
                                  OR (block.blocked_id = :userId AND block.blocker_id = other.user_id))
@@ -166,7 +171,14 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
                    message.sender_id AS sender_id, message.client_message_id AS client_message_id,
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'text' END AS text,
                    message.created_at AS created_at,
-                   message.edited_at AS edited_at, message.deleted_at AS deleted_at
+                   message.edited_at AS edited_at, message.deleted_at AS deleted_at,
+                   message.type AS kind,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'ref' END AS media_reference,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'url' END AS media_url,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
+                   CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type
             FROM user_service.message
             WHERE sender_id = :senderId AND client_message_id = :clientMessageId
             """, nativeQuery = true)
@@ -205,21 +217,28 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             ORDER BY member.last_activity_at DESC, c.id DESC
             LIMIT :limit
             """, nativeQuery = true)
-    List<ConversationInboxRow> findInbox(UUID userId, int limit);
+    List<ConversationInboxRow> findInbox(UUID userId, int limit, boolean unreadOnly, String query);
 
     @Query(value = INBOX_SELECT + """
               AND (member.last_activity_at, c.id) < (:beforeActivityAt, :beforeConversationId)
             ORDER BY member.last_activity_at DESC, c.id DESC
             LIMIT :limit
             """, nativeQuery = true)
-    List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit);
+    List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit, boolean unreadOnly, String query);
 
     @Query(value = """
             SELECT message.id, message.conversation_id AS conversation_id, message.sequence,
                    message.sender_id AS sender_id, message.client_message_id AS client_message_id,
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'text' END AS text,
                    message.created_at AS created_at,
-                   message.edited_at AS edited_at, message.deleted_at AS deleted_at
+                   message.edited_at AS edited_at, message.deleted_at AS deleted_at,
+                   message.type AS kind,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'ref' END AS media_reference,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'url' END AS media_url,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
+                   CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type
             FROM user_service.message message
             JOIN user_service.conversation_member member
               ON member.conversation_id = message.conversation_id AND member.user_id = :userId

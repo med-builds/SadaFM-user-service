@@ -16,5 +16,12 @@ public record ChatMessageRow(
         @Nullable String text,
         Instant createdAt,
         @Nullable Instant editedAt,
-        @Nullable Instant deletedAt) {
+        @Nullable Instant deletedAt,
+        String kind,
+        @Nullable String mediaReference,
+        @Nullable String mediaUrl,
+        @Nullable String previewUrl,
+        @Nullable String altText,
+        @Nullable Integer durationMs,
+        @Nullable String mediaType) {
 }

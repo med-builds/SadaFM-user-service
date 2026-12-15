@@ -41,6 +41,8 @@ class MessagingInvariantsTest extends ApiTestBase {
     public Map<String, String> getProperties() {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
+        properties.put("sadafm.messaging.voice.enabled", "true");
+        properties.put("micronaut.server.multipart.enabled", "true");
         properties.put("sadafm.messaging.admission.window", "1m");
         properties.put("sadafm.messaging.admission.sender-limit", "50");
         properties.put("sadafm.messaging.admission.pair-limit", "30");
@@ -60,6 +62,122 @@ class MessagingInvariantsTest extends ApiTestBase {
                 return statement.executeUpdate();
             }
         });
+    }
+
+    @Test
+    void mediaRequiresAcceptanceAndVoiceIsPrivateAndIdempotent() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("observer");
+        UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
+        var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
+        UUID conversation = pending.conversationId();
+        byte[] audio = {1, 2, 3};
+        var voice = new com.sadafm.userservice.messaging.domain.MessagePayload(
+                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm");
+        assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, voice, audio));
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        conversations.sendMedia(alex, conversation, clientId, voice, audio);
+        conversations.sendMedia(alex, conversation, clientId, voice, audio);
+        var voices = conversations.history(sam, conversation, 10, null).messages().stream()
+                .filter(row -> "VOICE".equals(row.kind())).toList();
+        assertEquals(1, voices.size());
+        var message = voices.getFirst();
+        assertEquals(2_000, message.voice().durationMs());
+        var preview = conversations.inbox(sam, 1, null, null).items().getFirst();
+        assertEquals("VOICE", preview.lastMessageKind());
+        assertEquals(2_000, preview.lastMessageDurationMs());
+        assertArrayEquals(audio, conversations.readVoice(sam, conversation, message.id()).bytes());
+        assertThrows(RuntimeException.class, () -> conversations.readVoice(id("observer"), conversation, message.id()));
+        var changed = new com.sadafm.userservice.messaging.domain.MessagePayload(
+                "VOICE", null, "different-payload-hash", null, null, null, 2_000, "audio/webm");
+        assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changed, audio));
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()), "sam").getStatus());
+        assertThrows(RuntimeException.class, () -> conversations.readVoice(sam, conversation, message.id()));
+    }
+
+    @Test
+    void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        UUID alex = id("alex"), sam = id("sam");
+        var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
+        UUID conversation = pending.conversationId();
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        byte[] audio = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, 0, 0, 0, 0, 0, 0, 0, 0};
+        var mediaType = io.micronaut.http.MediaType.of("audio/webm");
+        var body = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
+                .addPart("file", "voice.webm", mediaType, audio).build();
+        String path = "/api/v1/conversations/" + conversation + "/messages";
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", body)
+                .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
+        var message = conversations.history(sam, conversation, 10, null).messages().stream()
+                .filter(row -> "VOICE".equals(row.kind())).findFirst().orElseThrow();
+        var playback = send(HttpRequest.GET(path + "/" + message.id() + "/voice"), "sam");
+        assertEquals(HttpStatus.OK, playback.getStatus());
+        assertEquals("private, no-store", playback.getHeaders().get("Cache-Control"));
+        assertEquals(mediaType, playback.getContentType().orElseThrow());
+    }
+
+    @Test
+    void detailsResolveOutsideInboxAndRecheckVisibilityAndConsent() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("lina");
+        UUID alex = id("alex"), sam = id("sam"), lina = id("lina");
+        var old = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
+        UUID conversation = old.conversationId();
+        assertFalse(conversations.withRecipient(alex, sam).canSend());
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        var newer = conversations.start(alex, new StartConversationRequest(lina, UUID.randomUUID(), "Hello Lina"));
+        assertTrue(conversations.acceptRequest(lina, newer.conversationId()));
+        assertEquals(newer.conversationId(), conversations.inbox(alex, 1, null, null).items().getFirst().conversationId());
+        var details = conversations.withRecipient(alex, sam);
+        assertEquals(conversation, details.conversationId());
+        assertEquals(sam, details.participant().id());
+        assertTrue(details.canSend());
+        assertEquals(details, conversations.details(alex, conversation));
+        long beforeRead = conversations.details(sam, conversation).lastReadSequence();
+        long latestSequence = conversations.history(sam, conversation, 10, null).messages().getFirst().sequence();
+        conversations.advanceRead(sam, conversation, new AdvanceConversationReadRequest(latestSequence));
+        assertTrue(conversations.details(sam, conversation).lastReadSequence() >= beforeRead);
+        assertEquals(latestSequence, conversations.details(sam, conversation).lastReadSequence());
+        var viaHttp = send(HttpRequest.GET("/api/v1/conversations/with/" + sam), "alex");
+        assertEquals(HttpStatus.OK, viaHttp.getStatus());
+        assertEquals("private, no-store", viaHttp.getHeaders().get("Cache-Control"));
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.GET("/api/v1/conversations/" + conversation), "lina")).getStatus());
+
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
+                Map.of("contactPolicy", "OFF")), "sam").getStatus());
+        assertFalse(conversations.details(alex, conversation).canSend());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block",
+                Map.of()), "sam").getStatus());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.GET("/api/v1/conversations/with/" + sam), "alex")).getStatus());
+    }
+
+    @Test
+    void inboxFiltersBeforePaginationAndExcludesBlockedPeers() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("lina");
+        UUID alex = id("alex"), sam = id("sam"), lina = id("lina");
+        var older = conversations.start(sam, new StartConversationRequest(alex, UUID.randomUUID(), "Hello"));
+        assertTrue(conversations.acceptRequest(alex, older.conversationId()));
+        conversations.send(sam, older.conversationId(), new SendMessageRequest(UUID.randomUUID(), "Unread"));
+        var latest = conversations.start(alex, new StartConversationRequest(lina, UUID.randomUUID(), "Hello"));
+        assertTrue(conversations.acceptRequest(lina, latest.conversationId()));
+
+        assertEquals(older.conversationId(), conversations.inbox(alex, 1, null, null, true, "AM")
+                .items().getFirst().conversationId());
+        assertTrue(conversations.inbox(alex, 1, null, null, false, "%").items().isEmpty());
+        assertTrue(conversations.inbox(alex, 1, null, null, true, "lina").items().isEmpty());
+        assertEquals(HttpStatus.OK, send(HttpRequest.GET("/api/v1/conversations?unreadOnly=true&query=AM"), "alex").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + sam + "/block",
+                Map.of()), "alex").getStatus());
+        assertTrue(conversations.inbox(alex, 1, null, null, true, "sam").items().isEmpty());
     }
 
     @Test
@@ -203,7 +321,7 @@ class MessagingInvariantsTest extends ApiTestBase {
             assertEquals(21L, send.get().message().sequence());
         }
         assertEquals(20L, store.readSequence(conversation, recipient).orElseThrow());
-        assertEquals(1L, store.inbox(recipient, null, null, 10).getFirst().unreadCount());
+        assertEquals(1L, store.inbox(recipient, null, null, 10, false, "").getFirst().unreadCount());
     }
 
     @Test
