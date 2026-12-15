@@ -79,7 +79,15 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule shared_has_no_feature_dependencies = noClasses().that().resideInAPackage(ROOT + "shared..")
-            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..");
+            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..", ROOT + "messaging..");
+
+    @ArchTest
+    static final ArchRule messaging_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "messaging..")
+            .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging..");
+
+    @ArchTest
+    static final ArchRule messaging_http_does_not_bypass_service = noClasses().that().resideInAPackage(ROOT + "messaging.web..")
+            .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging.repository..");
 
     @ArchTest
     static final ArchRule repository_implementations_are_hidden = classes().that().resideInAPackage("..repository")

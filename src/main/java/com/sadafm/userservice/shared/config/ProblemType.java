@@ -33,6 +33,7 @@ public enum ProblemType {
     MESSAGE_REQUEST_PENDING(HttpStatus.CONFLICT, "Message request is pending"),
     MESSAGE_REQUEST_CLOSED(HttpStatus.CONFLICT, "Message request is closed"),
     MESSAGE_REQUEST_EXPIRED(HttpStatus.CONFLICT, "Message request expired"),
+    MESSAGE_ID_CONFLICT(HttpStatus.CONFLICT, "Client message ID was already used"),
     MESSAGE_NOT_ALLOWED(HttpStatus.FORBIDDEN, "Message cannot be sent"),
     NOTEBOOK_LIMIT_REACHED(HttpStatus.UNPROCESSABLE_ENTITY, "Notebook is full"),
     PRIMARY_LANGUAGE_REQUIRED(HttpStatus.UNPROCESSABLE_ENTITY, "Your primary native language cannot be removed"),

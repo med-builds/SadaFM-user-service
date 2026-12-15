@@ -1,6 +1,8 @@
 package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
 import com.sadafm.userservice.messaging.domain.ConversationRow;
 import com.sadafm.userservice.messaging.domain.ConversationStatus;
@@ -22,6 +24,19 @@ import java.util.UUID;
 public class ConversationStore {
 
     private final ConversationRepository conversations;
+    private final MessageWriteRepository writes;
+
+    public Optional<MessagingAccountPolicy> findPolicy(UUID userId) {
+        return conversations.findPolicy(userId);
+    }
+
+    public List<MessagingAccountPolicy> lockPolicies(UUID first, UUID second) {
+        return conversations.lockPolicies(first, second);
+    }
+
+    public int updatePolicy(UUID userId, MessagingContactPolicy policy) {
+        return conversations.updatePolicy(userId, policy);
+    }
 
     public Optional<ConversationRow> findByPair(UUID userLow, UUID userHigh) {
         return conversations.findByPair(userLow, userHigh);
@@ -51,6 +66,11 @@ public class ConversationStore {
         return conversations.findPendingRequests(recipientId, now, limit);
     }
 
+    public List<PendingMessageRequestRow> pendingRequestsAfter(UUID recipientId, Instant now,
+                                                                Instant afterExpiresAt, UUID afterConversationId, int limit) {
+        return conversations.findPendingRequestsAfter(recipientId, now, afterExpiresAt, afterConversationId, limit);
+    }
+
     public int updateRequest(UUID conversationId, UUID recipientId, MessageRequestStatus status, Instant respondedAt) {
         return conversations.updateRequestStatus(conversationId, recipientId, status, respondedAt);
     }
@@ -60,30 +80,21 @@ public class ConversationStore {
     }
 
     public Optional<Long> allocateSequence(UUID conversationId, Instant createdAt) {
-        return conversations.allocateSequence(conversationId, createdAt) == 1
-                ? conversations.findAllocatedSequence(conversationId)
-                : Optional.empty();
+        return writes.allocateSequence(conversationId, createdAt);
     }
 
-    public int insertMessage(UUID id, UUID conversationId, long sequence, UUID senderId,
-                             UUID clientMessageId, String text, Instant createdAt) {
-        return conversations.insertMessage(id, conversationId, sequence, senderId, clientMessageId, text, createdAt);
+    public Optional<ChatMessageRow> insertMessageReturning(UUID id, UUID conversationId, long sequence, UUID senderId,
+                                                            UUID clientMessageId, String text, Instant createdAt) {
+        return writes.insertMessage(id, conversationId, sequence, senderId, clientMessageId, text, createdAt);
     }
 
     public Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId) {
         return conversations.findBySenderAndClientMessageId(senderId, clientMessageId);
     }
 
-    public int updateSenderActivity(UUID conversationId, UUID senderId, Instant createdAt) {
-        return conversations.updateSenderActivity(conversationId, senderId, createdAt);
-    }
-
-    public int updateRecipientActivity(UUID conversationId, UUID recipientId, Instant createdAt) {
-        return conversations.updateRecipientActivity(conversationId, recipientId, createdAt);
-    }
-
-    public int updateRecipientRequestActivity(UUID conversationId, UUID recipientId, Instant createdAt) {
-        return conversations.updateRecipientRequestActivity(conversationId, recipientId, createdAt);
+    public int updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant createdAt,
+                                    boolean incrementUnread) {
+        return conversations.updateMemberActivity(conversationId, senderId, recipientId, createdAt, incrementUnread);
     }
 
     public int refreshUnreadCount(UUID conversationId, UUID recipientId) {
@@ -99,6 +110,18 @@ public class ConversationStore {
 
     public List<ChatMessageRow> history(UUID conversationId, UUID userId, long beforeSequence, int limit) {
         return conversations.findHistory(conversationId, userId, beforeSequence, limit);
+    }
+
+    public boolean isMessageVisible(UUID conversationId, UUID userId, UUID messageId) {
+        return conversations.isMessageVisible(conversationId, userId, messageId);
+    }
+
+    public boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt) {
+        return writes.report(reporterId, conversationId, messageId, reason, createdAt);
+    }
+
+    public Optional<Long> readSequence(UUID conversationId, UUID userId) {
+        return conversations.findLastReadSequence(conversationId, userId);
     }
 
     public Optional<Long> advanceRead(UUID conversationId, UUID userId, long throughSequence) {

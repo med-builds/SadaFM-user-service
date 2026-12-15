@@ -7,8 +7,14 @@ import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
 import com.sadafm.userservice.messaging.dto.SendMessageRequest;
+import com.sadafm.userservice.messaging.dto.MessagingPrivacyResponse;
+import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
+import com.sadafm.userservice.messaging.dto.ReportMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
+import io.micronaut.http.HttpStatus;
+import io.lettuce.core.RedisException;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
@@ -32,6 +38,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -44,6 +51,7 @@ import java.util.UUID;
 class ConversationController {
 
     private final ConversationService conversations;
+    private final MessagingAdmissionLimiter limiter;
 
     @Get
     HttpResponse<ConversationInboxResponse> inbox(
@@ -55,11 +63,24 @@ class ConversationController {
         return privateResponse(HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt, beforeConversationId)));
     }
 
+    @Get("/privacy")
+    HttpResponse<MessagingPrivacyResponse> privacy(@CurrentUser UUID userId) {
+        return privateResponse(HttpResponse.ok(conversations.privacy(userId)));
+    }
+
+    @Put("/privacy")
+    HttpResponse<?> updatePrivacy(@CurrentUser UUID userId, @Body @Valid UpdateMessagingPrivacyRequest request) {
+        conversations.updatePrivacy(userId, request);
+        return privateResponse(HttpResponse.noContent());
+    }
+
     @Post
     HttpResponse<ConversationMessageResponse> start(
             @CurrentUser UUID userId,
             @Body @Valid StartConversationRequest request) {
-        return privateResponse(HttpResponse.created(conversations.start(userId, request)));
+        HttpResponse<ConversationMessageResponse> denied = checkAdmission(
+                userId, request.recipientId(), null, request.clientMessageId(), request.text());
+        return denied != null ? denied : privateResponse(HttpResponse.created(conversations.start(userId, request)));
     }
 
     @Post("/{conversationId}/messages")
@@ -67,7 +88,10 @@ class ConversationController {
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
             @Body @Valid SendMessageRequest request) {
-        return privateResponse(HttpResponse.created(conversations.send(userId, conversationId, request)));
+        UUID recipient = conversations.recipientForSend(userId, conversationId);
+        HttpResponse<ConversationMessageResponse> denied = checkAdmission(
+                userId, recipient, conversationId, request.clientMessageId(), request.text());
+        return denied != null ? denied : privateResponse(HttpResponse.created(conversations.send(userId, conversationId, request)));
     }
 
     @Get("/{conversationId}/messages")
@@ -80,6 +104,13 @@ class ConversationController {
         return privateResponse(HttpResponse.ok(conversations.history(userId, conversationId, size, beforeSequence)));
     }
 
+    @Post("/{conversationId}/messages/{messageId}/report")
+    HttpResponse<?> report(@CurrentUser UUID userId, @PathVariable UUID conversationId,
+                           @PathVariable UUID messageId, @Body @Valid ReportMessageRequest request) {
+        conversations.reportMessage(userId, conversationId, messageId, request);
+        return privateResponse(HttpResponse.noContent());
+    }
+
     @Put("/{conversationId}/read")
     HttpResponse<ConversationReadResponse> advanceRead(
             @CurrentUser UUID userId,
@@ -87,6 +118,25 @@ class ConversationController {
             @Body @Valid AdvanceConversationReadRequest request) {
         return privateResponse(HttpResponse.ok(new ConversationReadResponse(
                 conversations.advanceRead(userId, conversationId, request))));
+    }
+
+    private @Nullable HttpResponse<ConversationMessageResponse> checkAdmission(
+            UUID senderId, UUID recipientId, @Nullable UUID conversationId, UUID clientMessageId, String text) {
+        if (!limiter.configured()) {
+            return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
+        }
+        Duration delay;
+        try {
+            delay = limiter.reserve(senderId, recipientId);
+        } catch (RedisException unavailable) {
+            return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
+        }
+        if (delay.isZero() || conversations.isExactRetry(senderId, recipientId, conversationId, clientMessageId, text)) {
+            // The command still rechecks membership, current permissions and visibility under the pair lock.
+            return null;
+        }
+        return privateResponse(HttpResponse.<ConversationMessageResponse>status(HttpStatus.TOO_MANY_REQUESTS))
+                .header("Retry-After", Long.toString(Math.max(1, delay.toSeconds() + (delay.toMillisPart() > 0 ? 1 : 0))));
     }
 
     private static <T> MutableHttpResponse<T> privateResponse(MutableHttpResponse<T> response) {

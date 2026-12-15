@@ -106,12 +106,14 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         }
         replaceDetails(userId, request.interests(), request.learningObjectives(),
                 request.availability(), request.timezone());
-        updated.publishEvent(new UserProfileUpdatedEvent(saved));
+        // Cache and return the persisted timestamps rather than JVM nanoseconds that JDBC rounds.
+        User persisted = store.findById(userId).orElseThrow();
+        updated.publishEvent(new UserProfileUpdatedEvent(persisted));
         // Auth0 signups are not visible to this service; first profile creation is
         // the signup-completion signal it can count truthfully.
         businessMetrics.profileCreated();
         log.info("Created profile");
-        return profileOf(saved);
+        return profileOf(persisted);
     }
 
     private String requireAvailableUsername(String username) {
@@ -236,7 +238,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         if (userIds.isEmpty()) {
             return Map.of();
         }
-        return store.findByIdIn(userIds).stream().collect(Collectors.toMap(User::id, User::isActive));
+        return store.findActiveStatuses(userIds);
     }
 
     @Override
@@ -278,9 +280,11 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         replaceDetails(userId, request.interests(), request.learningObjectives(),
                 request.availability(), request.timezone());
         if (saved != current) {
-            updated.publishEvent(new UserProfileUpdatedEvent(saved));
+            User persisted = store.findById(userId).orElseThrow();
+            updated.publishEvent(new UserProfileUpdatedEvent(persisted));
+            return profileOf(persisted);
         }
-        return profileOf(saved);
+        return profileOf(current);
     }
 
     @Override

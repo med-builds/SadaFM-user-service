@@ -6,6 +6,7 @@ import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.config.UserProperties;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
+import com.sadafm.userservice.shared.realtime.SocialRestrictionChanged;
 import com.sadafm.userservice.social.domain.GraphDirection;
 import com.sadafm.userservice.social.dto.ConnectionUserResponse;
 import com.sadafm.userservice.social.dto.FollowListResponse;
@@ -21,14 +22,16 @@ import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Follows and blocks. A follow is written to PostgreSQL first and then recorded in the Redis sets; if Redis fails after the database
- * commit, the affected sets are dropped so the next read rebuilds them from PostgreSQL instead of serving a set that is missing a follow.
+ * PostgreSQL owns follows and blocks. A follow invalidates the Redis views after commit, so
+ * a block committing between the database and cache work cannot resurrect an edge.
  */
 @Singleton
 @RequiredArgsConstructor
@@ -37,6 +40,8 @@ class SocialGraphServiceImpl implements SocialGraphService {
     private final ProfileDirectory userService;
     private final SocialGraphStore graph;
     private final SocialPairGuard pairGuard;
+    private final Optional<SocialFollowWriter> followWriter;
+    private final ApplicationEventPublisher<SocialRestrictionChanged> restrictions;
     private final ApplicationEventPublisher<FollowRemovedEvent> removedFollows;
     private final ApplicationEventPublisher<FollowGraphInvalidated> invalidated;
     private final ApplicationEventPublisher<NewFollowerEvent> newFollowers;
@@ -86,7 +91,11 @@ class SocialGraphServiceImpl implements SocialGraphService {
             throw ProblemType.FOLLOW_LIMIT_REACHED.because("You can follow at most " + properties.maxFollowing() + " accounts");
         }
 
-        if (graph.follow(followerId, targetId)) {
+        Instant createdAt = Instant.now();
+        boolean created = followWriter.map(writer -> writer.follow(followerId, targetId, createdAt))
+                .orElseGet(() -> graph.follow(followerId, targetId));
+        if (created) {
+            if (followWriter.isPresent()) graph.invalidateCommittedFollow(followerId, targetId);
             metrics.follow();
             newFollowers.publishEvent(new NewFollowerEvent(followerId, targetId));
         }
@@ -95,6 +104,12 @@ class SocialGraphServiceImpl implements SocialGraphService {
     @Override
     @Transactional
     public void unfollow(UUID followerId, UUID targetId) {
+        if (followWriter.isPresent()) {
+            if (followerId.equals(targetId) || userService.activeStatusesFromDatabase(List.of(followerId, targetId)).size() != 2) {
+                return;
+            }
+            pairGuard.lockWithinTransaction(followerId, targetId);
+        }
         if (graph.unfollow(followerId, targetId)) {
             metrics.unfollow();
             removedFollows.publishEvent(new FollowRemovedEvent(followerId, targetId));
@@ -136,14 +151,24 @@ class SocialGraphServiceImpl implements SocialGraphService {
         requireBoth(blockerId, targetId);
         pairGuard.lockWithinTransaction(blockerId, targetId);
         graph.block(blockerId, targetId);
+        restrictions.publishEvent(new SocialRestrictionChanged(blockerId, targetId));
         removedFollows.publishEvent(new FollowRemovedEvent(blockerId, targetId));
         removedFollows.publishEvent(new FollowRemovedEvent(targetId, blockerId));
         invalidated.publishEvent(new FollowGraphInvalidated(Set.of(blockerId, targetId)));
     }
 
     @Override
+    @Transactional
     public void unblock(UUID blockerId, UUID targetId) {
-        graph.unblock(blockerId, targetId);
+        if (followWriter.isPresent()) {
+            if (blockerId.equals(targetId) || userService.activeStatusesFromDatabase(List.of(blockerId, targetId)).size() != 2) {
+                return;
+            }
+            pairGuard.lockWithinTransaction(blockerId, targetId);
+        }
+        if (graph.unblock(blockerId, targetId)) {
+            restrictions.publishEvent(new SocialRestrictionChanged(blockerId, targetId));
+        }
     }
 
     @Override

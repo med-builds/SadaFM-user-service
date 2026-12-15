@@ -1,0 +1,250 @@
+package com.sadafm.userservice;
+
+import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.dto.SendMessageRequest;
+import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
+import com.sadafm.userservice.messaging.service.MessagingSync;
+import io.micronaut.transaction.SynchronousTransactionManager;
+import java.sql.Connection;
+import com.sadafm.userservice.shared.model.UserPair;
+import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.support.ApiTestBase;
+import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MessagingInvariantsTest extends ApiTestBase {
+    @Inject ConversationService conversations;
+    @Inject ConversationStore store;
+    @Inject MessagingAdmissionLimiter admission;
+    @Inject MessagingSync sync;
+    @Inject SynchronousTransactionManager<Connection> transactions;
+    @Inject JdbcOperations jdbc;
+    @Inject List<UserStreamRefresh> refresh;
+
+    @Override
+    public Map<String, String> getProperties() {
+        var properties = super.getProperties();
+        properties.put("sadafm.messaging.enabled", "true");
+        properties.put("sadafm.messaging.admission.window", "1m");
+        properties.put("sadafm.messaging.admission.sender-limit", "50");
+        properties.put("sadafm.messaging.admission.pair-limit", "30");
+        properties.put("sadafm.messaging.admission.distinct-limit", "20");
+        properties.put("sadafm.messaging.admission.inbound-limit", "30");
+        return properties;
+    }
+
+    private void registerEnabled(String name) {
+        register(name);
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    INSERT INTO user_service.messaging_account_policy (user_id, adult_verified, contact_policy)
+                    VALUES (?, TRUE, 'ALLOW_REQUESTS')
+                    """)) {
+                statement.setObject(1, id(name));
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    @Test
+    void unverifiedProfilesCannotEnableMessagingOrBeContacted() {
+        registerEnabled("alex");
+        register("sam");
+        assertFalse(conversations.privacy(id("sam")).eligible());
+        var setting = assertThrows(HttpClientResponseException.class, () -> send(
+                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam"));
+        assertEquals(HttpStatus.FORBIDDEN, setting.getStatus());
+        var send = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+                Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
+        assertEquals(HttpStatus.FORBIDDEN, send.getStatus());
+    }
+
+    @Test
+    void canonicalPairMatchesPostgresAcrossBothSignedWordBoundaries() {
+        for (var values : List.of(
+                List.of("f0000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000001"),
+                List.of("10000000-0000-4000-ffff-000000000001", "10000000-0000-4000-1000-000000000002"))) {
+            var first = UUID.fromString(values.get(0));
+            var second = UUID.fromString(values.get(1));
+            var pair = UserPair.of(first, second);
+            assertEquals(pair, UserPair.of(second, first));
+            boolean ordered = jdbc.execute(connection -> {
+                try (var statement = connection.prepareStatement("SELECT ?::uuid < ?::uuid")) {
+                    statement.setObject(1, pair.low());
+                    statement.setObject(2, pair.high());
+                    try (var rows = statement.executeQuery()) {
+                        assertTrue(rows.next());
+                        return rows.getBoolean(1);
+                    }
+                }
+            });
+            assertTrue(ordered);
+        }
+    }
+
+    @Test
+    void duplicateStartSerializesAndExactRetryDoesNotChangeUnreadOrAnotherUsersRevision() throws Exception {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("observer");
+        var sender = id("alex");
+        var recipient = id("sam");
+        var sync = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        var message = new StartConversationRequest(recipient, UUID.randomUUID(), "Hello");
+        UUID conversation;
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = threads.submit(() -> conversations.start(sender, message));
+            var second = threads.submit(() -> conversations.start(sender, message));
+            var result = first.get();
+            conversation = result.conversationId();
+            assertEquals(result, second.get());
+        }
+        assertEquals(1L, sync.revision(sender));
+        assertEquals(1L, sync.revision(recipient));
+        assertEquals(0L, sync.revision(id("observer")));
+        assertEquals(1, store.history(conversation, sender, Long.MAX_VALUE, 10).size());
+        var conflict = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+                Map.of("recipientId", recipient, "clientMessageId", message.clientMessageId(), "text", "Different text")));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + sender + "/block", Map.of()), "sam").getStatus());
+        var forbidden = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+                Map.of("recipientId", recipient, "clientMessageId", message.clientMessageId(), "text", message.text())));
+        assertEquals(HttpStatus.FORBIDDEN, forbidden.getStatus());
+        assertTrue(conversations.pendingRequests(recipient).isEmpty());
+    }
+
+    @Test
+    void parallelReadAndSendKeepCursorMonotonicAndUnreadExact() throws Exception {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        var sender = id("alex");
+        var recipient = id("sam");
+        var first = conversations.start(sender, new StartConversationRequest(recipient, UUID.randomUUID(), "First"));
+        var conversation = first.conversationId();
+        assertTrue(conversations.acceptRequest(recipient, conversation));
+        for (int i = 2; i <= 20; i++) {
+            conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Message " + i));
+        }
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var later = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(20L)));
+            var earlier = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(15L)));
+            var send = threads.submit(() -> conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Last")));
+            assertEquals(20L, later.get());
+            assertTrue(earlier.get() >= 15L);
+            assertEquals(21L, send.get().message().sequence());
+        }
+        assertEquals(20L, store.readSequence(conversation, recipient).orElseThrow());
+        assertEquals(1L, store.inbox(recipient, null, null, 10).getFirst().unreadCount());
+    }
+
+    @Test
+    void recipientCanReportOnceAndDurableOutboxPublishes() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("observer");
+        var result = conversations.start(id("alex"),
+                new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
+        var endpoint = "/api/v1/conversations/" + result.conversationId() + "/messages/" +
+                result.message().id() + "/report";
+        var reason = Map.of("reason", "SPAM");
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST(endpoint, reason), "sam").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST(endpoint, reason), "sam").getStatus());
+        var denied = assertThrows(HttpClientResponseException.class, () ->
+                send(HttpRequest.POST(endpoint, reason), "observer"));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatus());
+        long reports = jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM user_service.messaging_report WHERE message_id = ?")) {
+                statement.setObject(1, result.message().id());
+                try (var rows = statement.executeQuery()) {
+                    rows.next();
+                    return rows.getLong(1);
+                }
+            }
+        });
+        assertEquals(1L, reports);
+        await("recipient outbox publication", 6000, () -> jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    SELECT COUNT(*) = 2 FROM user_service.messaging_event_outbox
+                    WHERE user_id IN (?, ?) AND kind = 'REQUEST_CREATED' AND published_at IS NOT NULL
+                    """)) {
+                statement.setObject(1, id("alex"));
+                statement.setObject(2, id("sam"));
+                try (var rows = statement.executeQuery()) {
+                    rows.next();
+                    return rows.getBoolean(1);
+                }
+            }
+        }));
+    }
+
+    @Test
+    void distributedAdmissionCapsDistinctRecipientsAndAggregateInbound() {
+        UUID manyTargets = UUID.randomUUID();
+        for (int count = 0; count < 20; count++) {
+            assertTrue(admission.reserve(manyTargets, UUID.randomUUID()).isZero());
+        }
+        assertFalse(admission.reserve(manyTargets, UUID.randomUUID()).isZero());
+
+        UUID targeted = UUID.randomUUID();
+        for (int count = 0; count < 30; count++) {
+            assertTrue(admission.reserve(UUID.randomUUID(), targeted).isZero());
+        }
+        assertFalse(admission.reserve(UUID.randomUUID(), targeted).isZero());
+    }
+
+    @Test
+    void rollbackDoesNotProduceAnOutboxEventOrAdvanceTheUserRevision() {
+        registerEnabled("alex");
+        UUID user = id("alex");
+        var observer = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
+            sync.changed(MessagingSync.Kind.READ_CHANGED, user);
+            throw new IllegalStateException("rollback");
+        }));
+        assertEquals(0L, observer.revision(user));
+        boolean hasEvent = jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement(
+                    "SELECT EXISTS (SELECT 1 FROM user_service.messaging_event_outbox WHERE user_id = ?)")) {
+                statement.setObject(1, user);
+                try (var rows = statement.executeQuery()) {
+                    rows.next();
+                    return rows.getBoolean(1);
+                }
+            }
+        });
+        assertFalse(hasEvent);
+    }
+
+    @Test
+    void pendingKeysetPaginationReturnsEveryVisibleRequestOnce() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("ren");
+        var recipient = id("sam");
+        conversations.start(id("alex"), new StartConversationRequest(recipient, UUID.randomUUID(), "Hello from Alex"));
+        conversations.start(id("ren"), new StartConversationRequest(recipient, UUID.randomUUID(), "Hello from Ren"));
+        var first = conversations.pendingRequestsPage(recipient, 1, null, null);
+        var second = conversations.pendingRequestsPage(recipient, 1, first.nextExpiresAt(), first.nextConversationId());
+        assertEquals(1, first.items().size());
+        assertEquals(1, second.items().size());
+        assertNotEquals(first.items().getFirst().conversationId(), second.items().getFirst().conversationId());
+        assertNull(second.nextConversationId());
+        assertTrue(conversations.pendingRequests(id("alex")).isEmpty());
+    }
+}

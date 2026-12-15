@@ -1,7 +1,7 @@
 package com.sadafm.userservice.social.service.impl;
 
-import com.sadafm.userservice.shared.config.ProblemType;
-import com.sadafm.userservice.social.repository.SocialPairGuardRepository;
+import com.sadafm.userservice.shared.model.UserPair;
+import com.sadafm.userservice.social.repository.SocialPairGuardStore;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.annotation.Transactional;
@@ -14,15 +14,12 @@ import java.util.UUID;
 @RequiredArgsConstructor
 class SocialPairGuardImpl implements SocialPairGuard {
 
-    private final SocialPairGuardRepository repository;
+    private final SocialPairGuardStore repository;
 
     @Override
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
     public void lockWithinTransaction(UUID firstUserId, UUID secondUserId) {
-        UUID userLow = firstUserId.compareTo(secondUserId) < 0 ? firstUserId : secondUserId;
-        UUID userHigh = firstUserId.compareTo(secondUserId) < 0 ? secondUserId : firstUserId;
-        repository.ensurePair(userLow, userHigh);
-        repository.lockPair(userLow, userHigh)
-                .orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("Profile not found"));
+        UserPair pair = UserPair.of(firstUserId, secondUserId);
+        repository.lock(pair);
     }
 }

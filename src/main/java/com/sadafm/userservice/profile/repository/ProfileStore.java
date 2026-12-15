@@ -52,6 +52,11 @@ public class ProfileStore {
         users.markUsernameChanged(userId);
     }
 
+    public Map<UUID, Boolean> findActiveStatuses(Collection<UUID> ids) {
+        return users.findActiveStatuses(ids).stream()
+                .collect(java.util.stream.Collectors.toMap(row -> row.id(), row -> row.active()));
+    }
+
     public List<User> findByIdIn(Collection<UUID> ids) {
         return users.findByIdIn(ids);
     }

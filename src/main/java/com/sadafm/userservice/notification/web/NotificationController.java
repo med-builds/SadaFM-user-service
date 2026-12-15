@@ -10,6 +10,7 @@ import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.security.CurrentUser;
+import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.http.HttpStatus;
@@ -35,10 +36,12 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
@@ -59,15 +62,18 @@ class NotificationController {
     private final NotificationStreamRegistry streamRegistry;
     private final NotificationProperties properties;
     private final Scheduler blockingScheduler;
+    private final List<UserStreamRefresh> refreshSources;
 
     NotificationController(
             NotificationService notifications,
             NotificationStreamRegistry streamRegistry,
             NotificationProperties properties,
+            List<UserStreamRefresh> refreshSources,
             @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor) {
         this.notifications = notifications;
         this.streamRegistry = streamRegistry;
         this.properties = properties;
+        this.refreshSources = List.copyOf(refreshSources);
         this.blockingScheduler = Schedulers.fromExecutor(blockingExecutor);
     }
 
@@ -151,7 +157,18 @@ class NotificationController {
             Flux<Event<?>> heartbeats = Flux.interval(properties.sseHeartbeatInterval())
                     .map(_ -> Event.of("").comment("ping"));
 
-            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats)
+            Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
+                    .flatMap(source -> Flux.merge(source.liveRevisions(userId),
+                                    Flux.interval(Duration.ZERO, Duration.ofSeconds(60)).onBackpressureDrop()
+                                            .concatMap(_ -> Mono.fromCallable(() -> source.revision(userId))
+                                                    .subscribeOn(blockingScheduler)
+                                                    .onErrorResume(failure -> Mono.empty()), 1))
+                            .scan(Math::max)
+                            .distinctUntilChanged()
+                            .<Event<?>>map(revision -> Event.of(Long.toString(revision)).name(source.eventName())));
+
+            // The hint deliberately carries no notification cursor or message content.
+            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats, refresh)
                     .startWith(Event.of("").comment("connected"))
                     .doFinally(_ -> streamRegistry.unregister(userId, sink));
         }).onBackpressureBuffer(SSE_BUFFER_LIMIT);

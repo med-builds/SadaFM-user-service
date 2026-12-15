@@ -1,6 +1,13 @@
 package com.sadafm.userservice.messaging.web;
 
 import com.sadafm.userservice.messaging.dto.PendingMessageRequestResponse;
+import com.sadafm.userservice.messaging.dto.PendingMessageRequestsPage;
+import io.micronaut.core.annotation.Nullable;
+import io.micronaut.http.annotation.QueryValue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+
+import java.time.Instant;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
@@ -33,6 +40,15 @@ class MessageRequestController {
     @Get
     HttpResponse<List<PendingMessageRequestResponse>> pending(@CurrentUser UUID recipientId) {
         return privateResponse(HttpResponse.ok(conversations.pendingRequests(recipientId)));
+    }
+
+    @Get("/page")
+    HttpResponse<PendingMessageRequestsPage> page(@CurrentUser UUID recipientId,
+                                                   @QueryValue(defaultValue = "30") @Min(1) @Max(30) int size,
+                                                   @Nullable @QueryValue Instant afterExpiresAt,
+                                                   @Nullable @QueryValue UUID afterConversationId) {
+        return privateResponse(HttpResponse.ok(
+                conversations.pendingRequestsPage(recipientId, size, afterExpiresAt, afterConversationId)));
     }
 
     @Post("/{conversationId}/accept")

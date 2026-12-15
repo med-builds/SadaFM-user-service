@@ -90,6 +90,15 @@ public class SocialGraphStore {
         return inserted > 0;
     }
 
+    public boolean persistFollow(UUID followerId, UUID targetId, Instant now) {
+        return follows.follow(followerId, targetId, now) > 0;
+    }
+
+    public void invalidateCommittedFollow(UUID followerId, UUID targetId) {
+        // Invalidation cannot resurrect a cached edge if a block commits just after the follow.
+        dropCachedGraphs(followerId, targetId);
+    }
+
     public boolean unfollow(UUID followerId, UUID targetId) {
         return follows.unfollow(followerId, targetId) > 0;
     }
@@ -99,8 +108,8 @@ public class SocialGraphStore {
         follows.deleteBetween(blockerId, targetId);
     }
 
-    public void unblock(UUID blockerId, UUID targetId) {
-        blocks.unblock(blockerId, targetId);
+    public boolean unblock(UUID blockerId, UUID targetId) {
+        return blocks.unblock(blockerId, targetId) > 0;
     }
 
     public boolean blockedBetween(UUID first, UUID second) {

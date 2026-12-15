@@ -2,6 +2,7 @@ package com.sadafm.userservice.profile.repository;
 
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.User;
+import com.sadafm.userservice.profile.domain.UserActiveStatus;
 import com.sadafm.userservice.profile.domain.UserTimezone;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
@@ -44,6 +45,9 @@ interface UserRepository extends CrudRepository<User, UUID> {
     void markUsernameChanged(UUID userId);
 
     List<User> findByIdIn(Collection<UUID> ids);
+
+    @Query(value = "SELECT id, status = 'ACTIVE' AS active FROM user_service.users WHERE id IN (:ids)", nativeQuery = true)
+    List<UserActiveStatus> findActiveStatuses(Collection<UUID> ids);
 
     /** Neither side may have blocked the other: a block hides both users from each other everywhere they are discovered. */
     String NOT_BLOCKED = """
