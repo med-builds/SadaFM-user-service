@@ -26,6 +26,10 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.rules.SecurityRule;
+import io.micronaut.validation.Validated;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 
 import java.time.Instant;
@@ -35,6 +39,7 @@ import java.util.UUID;
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
+@Validated
 @RequiredArgsConstructor
 class ConversationController {
 
@@ -44,7 +49,7 @@ class ConversationController {
     HttpResponse<ConversationInboxResponse> inbox(
             @CurrentUser UUID userId,
             @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
-            int size,
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
             @Nullable @QueryValue Instant beforeActivityAt,
             @Nullable @QueryValue UUID beforeConversationId) {
         return privateResponse(HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt, beforeConversationId)));
@@ -53,7 +58,7 @@ class ConversationController {
     @Post
     HttpResponse<ConversationMessageResponse> start(
             @CurrentUser UUID userId,
-            @Body StartConversationRequest request) {
+            @Body @Valid StartConversationRequest request) {
         return privateResponse(HttpResponse.created(conversations.start(userId, request)));
     }
 
@@ -61,7 +66,7 @@ class ConversationController {
     HttpResponse<ConversationMessageResponse> send(
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
-            @Body SendMessageRequest request) {
+            @Body @Valid SendMessageRequest request) {
         return privateResponse(HttpResponse.created(conversations.send(userId, conversationId, request)));
     }
 
@@ -70,8 +75,8 @@ class ConversationController {
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
             @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
-            int size,
-            @Nullable @QueryValue Long beforeSequence) {
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
+            @Nullable @QueryValue @Min(1) Long beforeSequence) {
         return privateResponse(HttpResponse.ok(conversations.history(userId, conversationId, size, beforeSequence)));
     }
 
@@ -79,7 +84,7 @@ class ConversationController {
     HttpResponse<ConversationReadResponse> advanceRead(
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
-            @Body AdvanceConversationReadRequest request) {
+            @Body @Valid AdvanceConversationReadRequest request) {
         return privateResponse(HttpResponse.ok(new ConversationReadResponse(
                 conversations.advanceRead(userId, conversationId, request))));
     }
