@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
 import java.util.regex.Pattern;
 
@@ -124,6 +125,20 @@ class ConversationServiceImpl implements ConversationService {
             throw ProblemType.INVALID_INPUT.because("Unsupported media");
         }
         return sendToMember(senderId, conversationId, clientMessageId, body, bytes);
+    }
+
+    @Override
+    @Transactional
+    public Optional<ConversationMessageResponse> retryGif(UUID senderId, UUID conversationId, UUID clientMessageId,
+                                                          String providerId) {
+        if (store.findMessage(senderId, clientMessageId).isEmpty()) return Optional.empty();
+        UUID peer = findMember(conversationId, senderId).otherParticipant(senderId);
+        pairGuard.lockWithinTransaction(senderId, peer);
+        recipientForMedia(senderId, conversationId);
+        ConversationRow conversation = findMember(conversationId, senderId);
+        var candidate = new MessagePayload("GIF", null, providerId, null, null, null, null, null);
+        return store.findMessage(senderId, clientMessageId)
+                .map(message -> retryResponse(conversation, senderId, message, candidate));
     }
 
     @Override
@@ -592,7 +607,8 @@ class ConversationServiceImpl implements ConversationService {
                 message.kind(),
                 message.mediaUrl() == null ? null : new ChatMessageResponse.Gif(message.mediaReference(), message.mediaUrl(),
                         message.previewUrl(), message.altText()),
-                message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType()));
+                message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
+                        VoiceWaveform.parse(message.waveformJson())));
     }
 
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {

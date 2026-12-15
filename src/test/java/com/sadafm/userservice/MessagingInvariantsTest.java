@@ -42,6 +42,8 @@ class MessagingInvariantsTest extends ApiTestBase {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
         properties.put("sadafm.messaging.voice.enabled", "true");
+        properties.put("sadafm.messaging.voice.ffprobe", "/usr/bin/ffprobe");
+        properties.put("sadafm.messaging.voice.ffmpeg", "/usr/bin/ffmpeg");
         properties.put("micronaut.server.multipart.enabled", "true");
         properties.put("sadafm.messaging.admission.window", "1m");
         properties.put("sadafm.messaging.admission.sender-limit", "50");
@@ -74,7 +76,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         UUID conversation = pending.conversationId();
         byte[] audio = {1, 2, 3};
         var voice = new com.sadafm.userservice.messaging.domain.MessagePayload(
-                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm");
+                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.1, 0.9));
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, voice, audio));
         assertTrue(conversations.acceptRequest(sam, conversation));
         conversations.sendMedia(alex, conversation, clientId, voice, audio);
@@ -84,11 +86,29 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(1, voices.size());
         var message = voices.getFirst();
         assertEquals(2_000, message.voice().durationMs());
+        assertEquals(List.of(0.1, 0.9), message.voice().waveform());
+        var violation = assertThrows(RuntimeException.class, () -> jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE user_service.message
+                    SET content = jsonb_set(content, '{waveform}', '[[0]]'::jsonb)
+                    WHERE id = ?
+                    """)) {
+                statement.setObject(1, message.id());
+                return statement.executeUpdate();
+            }
+        }));
+        Throwable cause = violation;
+        while (cause != null && !(cause instanceof java.sql.SQLException)) cause = cause.getCause();
+        assertInstanceOf(java.sql.SQLException.class, cause);
+        assertEquals("23514", ((java.sql.SQLException) cause).getSQLState());
         var preview = conversations.inbox(sam, 1, null, null).items().getFirst();
         assertEquals("VOICE", preview.lastMessageKind());
         assertEquals(2_000, preview.lastMessageDurationMs());
         assertArrayEquals(audio, conversations.readVoice(sam, conversation, message.id()).bytes());
         assertThrows(RuntimeException.class, () -> conversations.readVoice(id("observer"), conversation, message.id()));
+        var changedWaveform = new com.sadafm.userservice.messaging.domain.MessagePayload(
+                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.2));
+        assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changedWaveform, audio));
         var changed = new com.sadafm.userservice.messaging.domain.MessagePayload(
                 "VOICE", null, "different-payload-hash", null, null, null, 2_000, "audio/webm");
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changed, audio));
@@ -97,27 +117,82 @@ class MessagingInvariantsTest extends ApiTestBase {
     }
 
     @Test
-    void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() {
+    void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() throws java.io.IOException {
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/ffprobe"))
+                && java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/ffmpeg")));
         registerEnabled("alex");
         registerEnabled("sam");
         UUID alex = id("alex"), sam = id("sam");
         var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = pending.conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
-        byte[] audio = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, 0, 0, 0, 0, 0, 0, 0, 0};
+        byte[] audio;
+        try (var input = java.util.Objects.requireNonNull(getClass().getResourceAsStream("/fixtures/voice-opus.webm.b64"))) {
+            audio = java.util.Base64.getMimeDecoder().decode(input.readAllBytes());
+        }
         var mediaType = io.micronaut.http.MediaType.of("audio/webm");
         var body = io.micronaut.http.client.multipart.MultipartBody.builder()
                 .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
-                .addPart("file", "voice.webm", mediaType, audio).build();
+                .addPart("waveform", "[0, 0.25, 1]").addPart("file", "voice.webm", mediaType, audio).build();
         String path = "/api/v1/conversations/" + conversation + "/messages";
+        var badAudio = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
+                .addPart("file", "voice.webm", mediaType, java.util.Arrays.copyOf(audio, 12)).build();
+        var rejected = assertThrows(HttpClientResponseException.class, () -> send(HttpRequest.POST(path + "/voice", badAudio)
+                .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex"));
+        assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, rejected.getStatus());
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", body)
                 .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
         var message = conversations.history(sam, conversation, 10, null).messages().stream()
                 .filter(row -> "VOICE".equals(row.kind())).findFirst().orElseThrow();
+        assertEquals(List.of(0d, 0.25d, 1d), message.voice().waveform());
         var playback = send(HttpRequest.GET(path + "/" + message.id() + "/voice"), "sam");
         assertEquals(HttpStatus.OK, playback.getStatus());
         assertEquals("private, no-store", playback.getHeaders().get("Cache-Control"));
         assertEquals(mediaType, playback.getContentType().orElseThrow());
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("DELETE FROM user_service.message WHERE id = ?")) {
+                statement.setObject(1, message.id());
+                return statement.executeUpdate();
+            }
+        });
+        assertTrue(store.readVoice(message.id()).isEmpty());
+        var oldClient = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
+                .addPart("file", "voice.webm", mediaType, audio).build();
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", oldClient)
+                .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
+        var oldMessage = conversations.history(sam, conversation, 10, null).messages().stream()
+                .filter(row -> "VOICE".equals(row.kind())).findFirst().orElseThrow();
+        assertTrue(oldMessage.voice().waveform().isEmpty());
+        assertThrows(RuntimeException.class, () -> conversations.readVoice(sam, conversation, message.id()));
+    }
+
+    @Test
+    void exactGifRetryNeedsNoProviderAndStillChecksAuthorization() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
+        UUID conversation = conversations.start(alex,
+                new StartConversationRequest(sam, UUID.randomUUID(), "Hello")).conversationId();
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        var payload = new com.sadafm.userservice.messaging.domain.MessagePayload(
+                "GIF", null, "example", "https://static.klipy.com/example.gif", null, null, null, null);
+        var original = conversations.sendMedia(alex, conversation, clientId, payload, null);
+        String url = "/api/v1/conversations/" + conversation + "/messages/gif";
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(url,
+                Map.of("clientMessageId", clientId, "providerId", "example")), "alex").getStatus());
+        assertEquals(original, conversations.retryGif(alex, conversation, clientId, "example").orElseThrow());
+        assertEquals(1, conversations.history(sam, conversation, 10, null).messages().stream()
+                .filter(row -> "GIF".equals(row.kind())).count());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(url, Map.of("clientMessageId", clientId, "providerId", "different")),
+                        "alex")).getStatus());
+        assertEquals(HttpStatus.NO_CONTENT,
+                send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()), "sam").getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.POST(url, Map.of("clientMessageId", clientId, "providerId", "example")),
+                        "alex")).getStatus());
     }
 
     @Test

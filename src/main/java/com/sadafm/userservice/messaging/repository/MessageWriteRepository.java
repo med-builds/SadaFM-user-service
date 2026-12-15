@@ -46,13 +46,14 @@ class MessageWriteRepository {
                         (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
                         'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
-                        'durationMs', ?::integer, 'mediaType', ?::text)), ?)
+                        'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb)), ?)
                     ON CONFLICT (sender_id, client_message_id) DO NOTHING
                     RETURNING id, conversation_id, sequence, sender_id, client_message_id,
                               content ->> 'text' AS text, created_at, edited_at, deleted_at, type AS kind,
                               content ->> 'ref' AS media_reference, content ->> 'url' AS media_url,
                               content ->> 'previewUrl' AS preview_url, content ->> 'altText' AS alt_text,
-                              (content ->> 'durationMs')::integer AS duration_ms, content ->> 'mediaType' AS media_type
+                              (content ->> 'durationMs')::integer AS duration_ms, content ->> 'mediaType' AS media_type,
+                              (content -> 'waveform')::text AS waveform_json
                     """)) {
                 statement.setObject(1, id);
                 statement.setObject(2, conversationId);
@@ -67,7 +68,8 @@ class MessageWriteRepository {
                 statement.setString(11, body.altText());
                 statement.setObject(12, body.durationMs());
                 statement.setString(13, body.mediaType());
-                statement.setObject(14, at.atOffset(ZoneOffset.UTC));
+                statement.setString(14, body.waveform().isEmpty() ? null : body.waveform().toString());
+                statement.setObject(15, at.atOffset(ZoneOffset.UTC));
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
@@ -76,7 +78,7 @@ class MessageWriteRepository {
                             rows.getString("text"), timestamp(rows, "created_at"), timestamp(rows, "edited_at"),
                             timestamp(rows, "deleted_at"), rows.getString("kind"), rows.getString("media_reference"),
                             rows.getString("media_url"), rows.getString("preview_url"), rows.getString("alt_text"),
-                            rows.getObject("duration_ms", Integer.class), rows.getString("media_type")));
+                            rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json")));
                 }
             }
         });
