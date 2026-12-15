@@ -12,5 +12,5 @@ import java.util.UUID;
 @Serdeable
 public record SendMessageRequest(
         @NotNull UUID clientMessageId,
-        @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_UTF16_UNITS) String text) {
+        @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text) {
 }

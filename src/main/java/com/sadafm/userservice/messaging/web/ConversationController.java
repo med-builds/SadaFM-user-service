@@ -26,8 +26,6 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.rules.SecurityRule;
-import io.micronaut.validation.Validated;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 
 import java.time.Instant;
@@ -37,7 +35,6 @@ import java.util.UUID;
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
-@Validated
 @RequiredArgsConstructor
 class ConversationController {
 
@@ -56,7 +53,7 @@ class ConversationController {
     @Post
     HttpResponse<ConversationMessageResponse> start(
             @CurrentUser UUID userId,
-            @Body @Valid StartConversationRequest request) {
+            @Body StartConversationRequest request) {
         return privateResponse(HttpResponse.created(conversations.start(userId, request)));
     }
 
@@ -64,7 +61,7 @@ class ConversationController {
     HttpResponse<ConversationMessageResponse> send(
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
-            @Body @Valid SendMessageRequest request) {
+            @Body SendMessageRequest request) {
         return privateResponse(HttpResponse.created(conversations.send(userId, conversationId, request)));
     }
 
@@ -82,7 +79,7 @@ class ConversationController {
     HttpResponse<ConversationReadResponse> advanceRead(
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
-            @Body @Valid AdvanceConversationReadRequest request) {
+            @Body AdvanceConversationReadRequest request) {
         return privateResponse(HttpResponse.ok(new ConversationReadResponse(
                 conversations.advanceRead(userId, conversationId, request))));
     }

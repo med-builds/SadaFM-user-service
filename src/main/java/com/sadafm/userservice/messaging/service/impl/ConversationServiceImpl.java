@@ -54,7 +54,6 @@ class ConversationServiceImpl implements ConversationService {
     @Transactional
     public ConversationMessageResponse start(UUID senderId, StartConversationRequest request) {
         requireActiveUsers(senderId);
-        requireTextLength(request.text());
         if (senderId.equals(request.recipientId())) {
             throw ProblemType.INVALID_INPUT.because("You cannot start a conversation with yourself");
         }
@@ -124,7 +123,6 @@ class ConversationServiceImpl implements ConversationService {
     @Transactional
     public ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request) {
         requireActiveUsers(senderId);
-        requireTextLength(request.text());
         ConversationRow conversation = store.findForMember(conversationId, senderId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
         UUID recipientId = conversation.otherParticipant(senderId);
@@ -181,9 +179,6 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         requireActiveUsers(userId);
-        if (beforeSequence != null && beforeSequence < 1) {
-            throw ProblemType.INVALID_INPUT.because("beforeSequence must be positive");
-        }
         store.findForMember(conversationId, userId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
@@ -312,12 +307,6 @@ class ConversationServiceImpl implements ConversationService {
     private void requireNotBlocked(UUID firstUserId, UUID secondUserId) {
         if (relationships.blockedBetween(firstUserId, secondUserId)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
-        }
-    }
-
-    private static void requireTextLength(String text) {
-        if (text.codePointCount(0, text.length()) > MessagingConstants.MAX_TEXT_CODE_POINTS) {
-            throw ProblemType.INVALID_INPUT.because("Message text exceeds 4000 Unicode code points");
         }
     }
 
