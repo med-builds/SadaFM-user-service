@@ -54,69 +54,11 @@ class ConversationServiceImpl implements ConversationService {
     @Transactional
     public ConversationMessageResponse start(UUID senderId, StartConversationRequest request) {
         requireActiveUsers(senderId);
-        if (senderId.equals(request.recipientId())) {
-            throw ProblemType.INVALID_INPUT.because("You cannot start a conversation with yourself");
-        }
-
         UUID recipientId = request.recipientId();
+        requireDifferentParticipants(senderId, recipientId);
         pairGuard.lockWithinTransaction(senderId, recipientId);
-        Optional<ChatMessageRow> retried = store.findMessage(senderId, request.clientMessageId());
-        if (retried.isPresent()) {
-            ConversationRow originalConversation = store.findForMember(retried.get().conversationId(), senderId)
-                    .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-            if (!originalConversation.otherParticipant(senderId).equals(recipientId)) {
-                throw ProblemType.MESSAGE_NOT_ALLOWED.because("Client message ID was already used");
-            }
-            return response(originalConversation.status(), retried.get());
-        }
-
-        requireActiveUsers(senderId, recipientId);
-        requireNotBlocked(senderId, recipientId);
-
-        UUID userLow = lower(senderId, recipientId);
-        UUID userHigh = higher(senderId, recipientId);
-        Optional<ConversationRow> existingForPair = store.findByPair(userLow, userHigh);
-        if (existingForPair.isPresent()) {
-            ConversationRow conversation = existingForPair.get();
-            ConversationStatus status = conversation.status();
-            if (status == ConversationStatus.PENDING) {
-                throw ProblemType.MESSAGE_REQUEST_PENDING.because("Accept or decline the pending message request first");
-            }
-            if (status != ConversationStatus.ACTIVE) {
-                throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
-            }
-            return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
-        }
-
-        Instant now = Instant.now();
-        boolean direct = relationships.followsBoth(senderId, recipientId);
-        ConversationStatus initialStatus = direct ? ConversationStatus.ACTIVE : ConversationStatus.PENDING;
-        if (!direct && LINK.matcher(request.text()).find()) {
-            throw ProblemType.INVALID_INPUT.because("Message requests cannot contain links");
-        }
-
-        UUID conversationId = UUID.randomUUID();
-        int created = store.createConversation(conversationId, userLow, userHigh, initialStatus, now);
-        if (created == 0) {
-            ConversationRow createdByConcurrentRequest = store.findByPair(userLow, userHigh)
-                    .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-            if (createdByConcurrentRequest.status() != ConversationStatus.ACTIVE) {
-                throw ProblemType.MESSAGE_REQUEST_PENDING.because("A message request already exists");
-            }
-            return sendNewMessage(senderId, createdByConcurrentRequest, request.clientMessageId(), request.text());
-        }
-        requireOneRow(created);
-
-        requireOneRow(store.addMember(conversationId, userLow, now));
-        requireOneRow(store.addMember(conversationId, userHigh, now));
-        if (!direct) {
-            requireOneRow(store.createRequest(conversationId, senderId, recipientId,
-                    now.plus(MessagingConstants.REQUEST_LIFETIME)));
-        }
-
-        ConversationRow conversation = store.findForMember(conversationId, senderId)
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-        return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+        return findRetriedStart(senderId, recipientId, request.clientMessageId())
+                .orElseGet(() -> startOrCreateConversation(senderId, recipientId, request));
     }
 
     @Override
@@ -291,6 +233,89 @@ class ConversationServiceImpl implements ConversationService {
         return response(status, message);
     }
 
+    private Optional<ConversationMessageResponse> findRetriedStart(UUID senderId, UUID recipientId,
+                                                                     UUID clientMessageId) {
+        return store.findMessage(senderId, clientMessageId).map(message -> {
+            ConversationRow conversation = store.findForMember(message.conversationId(), senderId)
+                    .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
+            if (!conversation.otherParticipant(senderId).equals(recipientId)) {
+                throw ProblemType.MESSAGE_NOT_ALLOWED.because("Client message ID was already used");
+            }
+            return response(conversation.status(), message);
+        });
+    }
+
+    private ConversationMessageResponse startOrCreateConversation(UUID senderId, UUID recipientId,
+                                                                    StartConversationRequest request) {
+        requireActiveUsers(senderId, recipientId);
+        requireNotBlocked(senderId, recipientId);
+
+        ParticipantPair participants = ParticipantPair.of(senderId, recipientId);
+        return store.findByPair(participants.low(), participants.high())
+                .map(conversation -> continueExistingConversation(senderId, conversation, request))
+                .orElseGet(() -> createConversation(senderId, recipientId, participants, request));
+    }
+
+    private ConversationMessageResponse continueExistingConversation(UUID senderId, ConversationRow conversation,
+                                                                      StartConversationRequest request) {
+        return switch (conversation.status()) {
+            case ACTIVE -> sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+            case PENDING -> throw ProblemType.MESSAGE_REQUEST_PENDING
+                    .because("Accept or decline the pending message request first");
+            case CLOSED, RESTRICTED -> throw ProblemType.MESSAGE_REQUEST_CLOSED
+                    .because("This conversation is closed");
+        };
+    }
+
+    private ConversationMessageResponse createConversation(UUID senderId, UUID recipientId,
+                                                           ParticipantPair participants,
+                                                           StartConversationRequest request) {
+        boolean direct = relationships.followsBoth(senderId, recipientId);
+        if (!direct && LINK.matcher(request.text()).find()) {
+            throw ProblemType.INVALID_INPUT.because("Message requests cannot contain links");
+        }
+
+        Instant now = Instant.now();
+        ConversationStatus status = direct ? ConversationStatus.ACTIVE : ConversationStatus.PENDING;
+        UUID conversationId = UUID.randomUUID();
+        int created = store.createConversation(conversationId, participants.low(), participants.high(), status, now);
+        if (created == 0) {
+            return continueAfterConcurrentCreation(senderId, participants, request);
+        }
+        requireOneRow(created);
+
+        addConversationMembers(conversationId, participants, now);
+        if (!direct) {
+            requireOneRow(store.createRequest(conversationId, senderId, recipientId,
+                    now.plus(MessagingConstants.REQUEST_LIFETIME)));
+        }
+
+        ConversationRow conversation = store.findForMember(conversationId, senderId)
+                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
+        return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+    }
+
+    private void addConversationMembers(UUID conversationId, ParticipantPair participants, Instant createdAt) {
+        requireOneRow(store.addMember(conversationId, participants.low(), createdAt));
+        requireOneRow(store.addMember(conversationId, participants.high(), createdAt));
+    }
+
+    private ConversationMessageResponse continueAfterConcurrentCreation(UUID senderId, ParticipantPair participants,
+                                                                          StartConversationRequest request) {
+        ConversationRow conversation = store.findByPair(participants.low(), participants.high())
+                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
+        if (conversation.status() != ConversationStatus.ACTIVE) {
+            throw ProblemType.MESSAGE_REQUEST_PENDING.because("A message request already exists");
+        }
+        return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
+    }
+
+    private static void requireDifferentParticipants(UUID senderId, UUID recipientId) {
+        if (senderId.equals(recipientId)) {
+            throw ProblemType.INVALID_INPUT.because("You cannot start a conversation with yourself");
+        }
+    }
+
     private void requireActiveUsers(UUID... userIds) {
         Map<UUID, Boolean> statuses = profiles.activeStatusesFromDatabase(List.of(userIds));
         for (UUID userId : userIds) {
@@ -316,14 +341,6 @@ class ConversationServiceImpl implements ConversationService {
         }
     }
 
-    private static UUID lower(UUID first, UUID second) {
-        return first.compareTo(second) < 0 ? first : second;
-    }
-
-    private static UUID higher(UUID first, UUID second) {
-        return first.compareTo(second) < 0 ? second : first;
-    }
-
     private static ConversationMessageResponse response(ConversationStatus status, ChatMessageRow message) {
         return new ConversationMessageResponse(message.conversationId(), status, messageResponse(message));
     }
@@ -337,5 +354,14 @@ class ConversationServiceImpl implements ConversationService {
         ChatMessageResponse message = new ChatMessageResponse(request.messageId(), request.conversationId(), request.sequence(),
                 request.requesterId(), request.clientMessageId(), request.text(), request.createdAt(), null, null);
         return new PendingMessageRequestResponse(request.conversationId(), request.requesterId(), request.expiresAt(), message);
+    }
+
+    private record ParticipantPair(UUID low, UUID high) {
+
+        private static ParticipantPair of(UUID first, UUID second) {
+            return first.compareTo(second) < 0
+                    ? new ParticipantPair(first, second)
+                    : new ParticipantPair(second, first);
+        }
     }
 }
