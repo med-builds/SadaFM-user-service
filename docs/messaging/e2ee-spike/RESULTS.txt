@@ -1,0 +1,11 @@
+PASS Chromium → Dart encrypted send and decryption
+PASS Dart → Chromium encrypted send and decryption
+PASS Homeserver response contains ciphertext, not the message body
+PASS Non-member cannot retrieve the event
+PASS Homeserver rejects plaintext chat events
+PASS Browser recovered a missed encrypted message after reload with its local keys
+PASS Homeserver rejects encrypted sends in both directions after fixture block
+PASS Revoked device token can no longer authenticate
+PASS Synthetic message bodies are absent from stored homeserver event JSON
+
+Local harness exited 0. No production, physical-device, or load test.
