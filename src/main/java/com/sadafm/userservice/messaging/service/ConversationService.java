@@ -16,6 +16,7 @@ import io.micronaut.core.annotation.Nullable;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
@@ -28,6 +29,9 @@ public interface ConversationService {
     boolean isExactRetry(UUID senderId, UUID recipientId, @Nullable UUID conversationId, UUID clientMessageId, String text);
     ConversationMessageResponse sendMedia(UUID senderId, UUID conversationId, UUID clientMessageId,
                                           MessagePayload body, @io.micronaut.core.annotation.Nullable byte[] bytes);
+
+    Optional<ConversationMessageResponse> retryGif(UUID senderId, UUID conversationId, UUID clientMessageId,
+                                                   String providerId);
 
     UUID recipientForMedia(UUID senderId, UUID conversationId);
 

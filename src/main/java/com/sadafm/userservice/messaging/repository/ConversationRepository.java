@@ -178,7 +178,8 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
                    CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type,
+                   CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json
             FROM user_service.message
             WHERE sender_id = :senderId AND client_message_id = :clientMessageId
             """, nativeQuery = true)
@@ -238,7 +239,8 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'previewUrl' END AS preview_url,
                    CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
                    CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
-                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type
+                   CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type,
+                   CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json
             FROM user_service.message message
             JOIN user_service.conversation_member member
               ON member.conversation_id = message.conversation_id AND member.user_id = :userId

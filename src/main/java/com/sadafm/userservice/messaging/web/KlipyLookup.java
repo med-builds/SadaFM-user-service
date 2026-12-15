@@ -11,11 +11,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
 @Singleton
 class KlipyLookup {
+    private static final int CACHE_CAPACITY = 256;
+    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
+    private record Cached(MessagePayload payload, long expiresAt) {}
+
+    private final Map<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final ObjectMapper json;
     private final String key;
@@ -31,6 +37,24 @@ class KlipyLookup {
 
     Optional<MessagePayload> resolve(String slug) throws IOException, InterruptedException {
         if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
+        synchronized (cache) {
+            var hit = cache.get(slug);
+            if (hit != null) {
+                if (hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
+                cache.remove(slug);
+            }
+        }
+        var result = lookup(slug);
+        result.ifPresent(payload -> {
+            synchronized (cache) {
+                cache.put(slug, new Cached(payload, System.nanoTime() + CACHE_TTL_NANOS));
+                if (cache.size() > CACHE_CAPACITY) cache.remove(cache.keySet().iterator().next());
+            }
+        });
+        return result;
+    }
+
+    private Optional<MessagePayload> lookup(String slug) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
                 .timeout(Duration.ofSeconds(4)).header("Accept", "application/json").GET().build();
         var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());

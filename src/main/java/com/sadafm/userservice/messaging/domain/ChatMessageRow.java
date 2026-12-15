@@ -23,5 +23,6 @@ public record ChatMessageRow(
         @Nullable String previewUrl,
         @Nullable String altText,
         @Nullable Integer durationMs,
-        @Nullable String mediaType) {
+        @Nullable String mediaType,
+        @Nullable String waveformJson) {
 }

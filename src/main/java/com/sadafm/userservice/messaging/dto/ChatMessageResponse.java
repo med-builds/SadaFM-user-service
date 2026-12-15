@@ -1,6 +1,8 @@
 package com.sadafm.userservice.messaging.dto;
 
 import io.micronaut.core.annotation.Nullable;
+
+import java.util.List;
 import io.micronaut.serde.annotation.Serdeable;
 
 import java.time.Instant;
@@ -23,5 +25,5 @@ public record ChatMessageResponse(
     @Serdeable
     public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText) {}
     @Serdeable
-    public record Voice(int durationMs, String mediaType) {}
+    public record Voice(int durationMs, String mediaType, List<Double> waveform) {}
 }
