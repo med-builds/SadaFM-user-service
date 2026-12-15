@@ -42,6 +42,8 @@ class MessagingInvariantsTest extends ApiTestBase {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
         properties.put("sadafm.messaging.voice.enabled", "true");
+        properties.put("sadafm.messaging.voice.ffprobe", "/usr/bin/ffprobe");
+        properties.put("sadafm.messaging.voice.ffmpeg", "/usr/bin/ffmpeg");
         properties.put("micronaut.server.multipart.enabled", "true");
         properties.put("sadafm.messaging.admission.window", "1m");
         properties.put("sadafm.messaging.admission.sender-limit", "50");
@@ -85,6 +87,20 @@ class MessagingInvariantsTest extends ApiTestBase {
         var message = voices.getFirst();
         assertEquals(2_000, message.voice().durationMs());
         assertEquals(List.of(0.1, 0.9), message.voice().waveform());
+        var violation = assertThrows(RuntimeException.class, () -> jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE user_service.message
+                    SET content = jsonb_set(content, '{waveform}', '[[0]]'::jsonb)
+                    WHERE id = ?
+                    """)) {
+                statement.setObject(1, message.id());
+                return statement.executeUpdate();
+            }
+        }));
+        Throwable cause = violation;
+        while (cause != null && !(cause instanceof java.sql.SQLException)) cause = cause.getCause();
+        assertInstanceOf(java.sql.SQLException.class, cause);
+        assertEquals("23514", ((java.sql.SQLException) cause).getSQLState());
         var preview = conversations.inbox(sam, 1, null, null).items().getFirst();
         assertEquals("VOICE", preview.lastMessageKind());
         assertEquals(2_000, preview.lastMessageDurationMs());
@@ -101,19 +117,30 @@ class MessagingInvariantsTest extends ApiTestBase {
     }
 
     @Test
-    void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() {
+    void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() throws java.io.IOException {
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/ffprobe"))
+                && java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/ffmpeg")));
         registerEnabled("alex");
         registerEnabled("sam");
         UUID alex = id("alex"), sam = id("sam");
         var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = pending.conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
-        byte[] audio = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, 0, 0, 0, 0, 0, 0, 0, 0};
+        byte[] audio;
+        try (var input = java.util.Objects.requireNonNull(getClass().getResourceAsStream("/fixtures/voice-opus.webm.b64"))) {
+            audio = java.util.Base64.getMimeDecoder().decode(input.readAllBytes());
+        }
         var mediaType = io.micronaut.http.MediaType.of("audio/webm");
         var body = io.micronaut.http.client.multipart.MultipartBody.builder()
                 .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
                 .addPart("waveform", "[0, 0.25, 1]").addPart("file", "voice.webm", mediaType, audio).build();
         String path = "/api/v1/conversations/" + conversation + "/messages";
+        var badAudio = io.micronaut.http.client.multipart.MultipartBody.builder()
+                .addPart("clientMessageId", UUID.randomUUID().toString()).addPart("durationMs", "2000")
+                .addPart("file", "voice.webm", mediaType, java.util.Arrays.copyOf(audio, 12)).build();
+        var rejected = assertThrows(HttpClientResponseException.class, () -> send(HttpRequest.POST(path + "/voice", badAudio)
+                .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex"));
+        assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, rejected.getStatus());
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(path + "/voice", body)
                 .contentType(io.micronaut.http.MediaType.MULTIPART_FORM_DATA_TYPE), "alex").getStatus());
         var message = conversations.history(sam, conversation, 10, null).messages().stream()

@@ -38,20 +38,22 @@ import java.util.UUID;
 @Validated
 class ConversationMediaController {
     private static final int MAX_BYTES = 1_048_576;
-    private static final int MAX_DURATION_MS = 60_000;
+    private static final int MAX_DURATION_MS = VoiceAudioValidator.MAX_DURATION_MS;
 
     private final ConversationService conversations;
     private final MessagingAdmissionLimiter limiter;
     private final KlipyLookup klipy;
-    private final boolean voiceEnabled;
+    private final VoiceAudioValidator audioValidator;
 
     ConversationMediaController(ConversationService conversations, MessagingAdmissionLimiter limiter,
                                 KlipyLookup klipy,
-                                @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled) {
+                                @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
+                                @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
+                                @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
         this.conversations = conversations;
         this.limiter = limiter;
         this.klipy = klipy;
-        this.voiceEnabled = voiceEnabled;
+        this.audioValidator = new VoiceAudioValidator(voiceEnabled, ffprobe, ffmpeg);
     }
 
     @Serdeable
@@ -64,7 +66,7 @@ class ConversationMediaController {
 
     @Get("/media-capabilities")
     HttpResponse<Capabilities> capabilities() {
-        return privateResponse(HttpResponse.ok(new Capabilities(klipy.available(), voiceEnabled, MAX_DURATION_MS, MAX_BYTES, true, true, true)));
+        return privateResponse(HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true)));
     }
 
     @Post("/{conversationId}/messages/gif")
@@ -92,7 +94,7 @@ class ConversationMediaController {
                           @Part UUID clientMessageId, @Part int durationMs, @Part CompletedFileUpload file,
                           @Nullable @Part String waveform) {
         try (file) {
-            if (!voiceEnabled) return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
+            if (!audioValidator.available()) return privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
             if (durationMs <= 0 || durationMs > MAX_DURATION_MS || file.getSize() < 12 || file.getSize() > MAX_BYTES) {
                 return privateResponse(HttpResponse.badRequest());
             }
@@ -103,6 +105,16 @@ class ConversationMediaController {
             if (audio.length < 12 || audio.length > MAX_BYTES) return privateResponse(HttpResponse.badRequest());
             String mime = file.getContentType().map(MediaType::getName).orElse("").toLowerCase(Locale.ROOT);
             if (!matchesHeader(mime, audio)) return privateResponse(HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
+            var validation = audioValidator.inspect(mime, audio, durationMs);
+            if (validation != VoiceAudioValidator.Result.VALID) {
+                return switch (validation) {
+                    case INVALID -> privateResponse(HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
+                    case BUSY -> privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
+                            .header(HttpHeaders.RETRY_AFTER, "2"));
+                    case UNAVAILABLE -> privateResponse(HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE));
+                    case VALID -> throw new IllegalStateException("Unexpected valid result");
+                };
+            }
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(audio));
             var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime,
                     samples);
