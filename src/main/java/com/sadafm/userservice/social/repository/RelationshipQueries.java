@@ -25,4 +25,9 @@ class RelationshipQueries implements SocialRelationships {
     public List<UUID> findBlockedBetween(UUID userId, Collection<UUID> candidates) {
         return blocks.findBlockedBetween(userId, candidates);
     }
+
+    @Override
+    public boolean isDirectChatEligible(UUID sender, UUID recipient) {
+        return follows.isDirectChatEligible(sender, recipient);
+    }
 }

@@ -58,7 +58,7 @@ class ErrorAwareTraceSamplerTest {
         var result = new ErrorAwareTraceSampler(1.0).shouldSample(context, TRACE_ID,
                 "GET /api/v1/users/me", SpanKind.SERVER, Attributes.empty(), List.of());
         assertEquals(SamplingDecision.RECORD_ONLY, result.getDecision());
-        assertEquals("value", result.getUpdatedTraceState().get("vendor"));
+        assertEquals("value", result.getUpdatedTraceState(state).get("vendor"));
     }
 
     @Test
