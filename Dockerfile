@@ -40,8 +40,14 @@ RUN --mount=type=cache,target=/root/.gradle \
         echo "Gradle failed (attempt $attempt of 3), retrying"; sleep 10; \
     done
 
-FROM eclipse-temurin:25-jre
+FROM eclipse-temurin:25-jre-noble
 WORKDIR /home/app
+# Private voice notes use the distro's maintained, pipe-only FFmpeg tools.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && /usr/bin/ffprobe -version > /dev/null \
+    && /usr/bin/ffmpeg -version > /dev/null \
+    && rm -rf /var/lib/apt/lists/*
 # Nothing in the service needs root: run as an unprivileged user. The ids are numeric because `COPY --link` cannot resolve a
 # user name in --chown.
 RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app

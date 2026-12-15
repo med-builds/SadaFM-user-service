@@ -7,19 +7,21 @@ When messaging is enabled, any authenticated account with an active profile can 
 
 No profile age field or proof of age is used by this feature. The original Flyway migration remains unchanged for existing databases; its old verification field is no longer consulted.
 
-### Optional private messaging media
+### Private messaging media
 
-`GET /api/v1/conversations/media-capabilities` describes supported media and
-upload limits. Keep voice disabled until real browser codecs, upload limits,
-duration validation and production retention have been exercised.
-`SADAFM_MESSAGING_KLIPY_KEY` is a server-side credential for provider slug
-resolution; an unset key leaves GIF publishing disabled. No URL sent by a
-client is trusted. Do not copy the provider key into tracing or metrics.
-`SADAFM_MESSAGING_VOICE_ENABLED` defaults false. Voice is bounded to 1 MiB and
-a declared 60 seconds; signatures are checked but this is not trusted codec
-duration detection. Bytes live in a separate private PostgreSQL table, not
-in message metadata. They are served only through an authenticated,
-visibility-checked route. Hard message deletion cascades to its media.
-Soft-delete hides access but retains the bytes; define and validate a
-retention policy before production enablement. Account for PostgreSQL and
-backup growth; move to an approved private object store if usage warrants it.
+GIFs and voice notes have no account allowlist. They can be sent in accepted
+conversations where messaging is permitted; first messages and pending
+requests remain text-only. `GET /api/v1/conversations/media-capabilities`
+describes service-wide provider availability and upload limits.
+
+Set `SADAFM_MESSAGING_KLIPY_KEY` in the server's environment for GIF slug
+resolution. An unset credential disables private GIF publishing; client URLs
+are never trusted. Never log the credential.
+
+The production image includes FFmpeg and ffprobe. Voice availability fails
+closed if either executable is missing. Operators can pause voice uploads
+with `SADAFM_MESSAGING_VOICE_ENABLED=false`. Uploads are limited to 1 MiB and
+60 seconds of decoded audio. Bytes are stored privately in PostgreSQL and
+served only through authenticated, authorized playback. Hard deletion cascades
+to the audio; soft deletion hides access but retains the bytes. Monitor
+database and backup growth.
