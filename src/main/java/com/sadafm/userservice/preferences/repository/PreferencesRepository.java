@@ -11,6 +11,17 @@ import java.util.UUID;
 
 @JdbcRepository(dialect = Dialect.POSTGRES)
 interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
+    @Query("SELECT id FROM user_service.users WHERE id = :userId FOR SHARE")
+    Optional<UUID> lockOwnerForRead(UUID userId);
+
+    @Query(value = """
+            SELECT preferences #>> '{privacy,messagingContactPolicy}' AS contact_policy
+            FROM user_service.user_preferences
+            WHERE user_id = :userId
+              AND preferences #>> '{privacy,messagingContactPolicy}' IN ('OFF', 'MUTUALS', 'ALLOW_REQUESTS')
+            """, nativeQuery = true)
+    Optional<String> findMessagingContactPolicy(UUID userId);
+
     @Query("SELECT id FROM user_service.users WHERE id = :userId FOR NO KEY UPDATE")
     Optional<UUID> lockOwner(UUID userId);
 

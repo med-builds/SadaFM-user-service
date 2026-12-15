@@ -1,6 +1,7 @@
 package com.sadafm.userservice.preferences.repository;
 
 import com.sadafm.userservice.preferences.dto.UserPreferences;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
 import com.sadafm.userservice.shared.config.ProblemType;
 import jakarta.inject.Singleton;
 import lombok.AccessLevel;
@@ -20,25 +21,38 @@ public class PreferencesStore {
         return repository.findById(userId).map(PreferencesRow::preferences).orElse(UserPreferences.DEFAULT);
     }
 
-    public UserPreferences change(UUID userId, UnaryOperator<UserPreferences> patch) {
+    public MessagingContactPolicy messagingContactPolicy(UUID userId) {
+        return repository.findMessagingContactPolicy(userId).map(MessagingContactPolicy::valueOf)
+                .orElse(MessagingContactPolicy.OFF);
+    }
+
+    public MessagingContactPolicy lockMessagingContactPolicy(UUID userId) {
+        // The owner exists before the preference row, so first-time opt-ins also serialize.
+        // Read in a separate statement after the lock to obtain a fresh Read Committed snapshot.
+        return repository.lockOwnerForRead(userId).isPresent()
+                ? messagingContactPolicy(userId) : MessagingContactPolicy.OFF;
+    }
+
+    public record Change(UserPreferences before, UserPreferences after) {}
+
+    public Change change(UUID userId, UnaryOperator<UserPreferences> patch) {
         lockOwner(userId);
         var existing = repository.findById(userId);
         var current = existing.map(PreferencesRow::preferences).orElse(UserPreferences.DEFAULT);
         var updated = patch.apply(current);
         if (!updated.equals(current)) {
-            var row = new PreferencesRow(userId, updated, null);
-            if (existing.isPresent()) {
-                repository.update(row);
+            if (updated.equals(UserPreferences.DEFAULT)) {
+                repository.deleteById(userId);
             } else {
-                repository.save(row);
+                var row = new PreferencesRow(userId, updated, null);
+                if (existing.isPresent()) {
+                    repository.update(row);
+                } else {
+                    repository.save(row);
+                }
             }
         }
-        return updated;
-    }
-
-    public void reset(UUID userId) {
-        lockOwner(userId);
-        repository.deleteById(userId);
+        return new Change(current, updated);
     }
 
     public List<UUID> allowedRecipients(List<UUID> recipients, String flag, boolean invite, UUID actorId) {

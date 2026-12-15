@@ -1,6 +1,7 @@
 package com.sadafm.userservice.preferences.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
 import jakarta.validation.Valid;
@@ -31,8 +32,13 @@ public record UserPreferences(
         uiLanguage = uiLanguage == null ? Language.en : uiLanguage;
         roomLanguages = roomLanguages == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(roomLanguages));
         notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null, null) : notifications;
-        privacy = privacy == null ? new Privacy(null, null) : privacy;
+        privacy = privacy == null ? new Privacy(null, null, null) : privacy;
         engagement = engagement == null ? new Engagement(null, null) : engagement;
+    }
+
+    public UserPreferences withMessagingContactPolicy(@Nullable MessagingContactPolicy policy) {
+        return new UserPreferences(theme, uiLanguage, roomLanguages, notifications,
+                new Privacy(privacy.allowRoomInvites(), privacy.showOnlineStatus(), policy), engagement);
     }
 
     @Serdeable
@@ -77,10 +83,12 @@ public record UserPreferences(
     }
 
     @Serdeable
-    public record Privacy(@Nullable RoomInvites allowRoomInvites, @Nullable Boolean showOnlineStatus) {
+    public record Privacy(@Nullable RoomInvites allowRoomInvites, @Nullable Boolean showOnlineStatus,
+                          @Nullable MessagingContactPolicy messagingContactPolicy) {
         public Privacy {
             allowRoomInvites = allowRoomInvites == null ? RoomInvites.EVERYONE : allowRoomInvites;
             showOnlineStatus = showOnlineStatus == null || showOnlineStatus;
+            messagingContactPolicy = messagingContactPolicy == null ? MessagingContactPolicy.OFF : messagingContactPolicy;
         }
     }
 

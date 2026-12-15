@@ -1,8 +1,6 @@
 package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
-import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.domain.Conversation;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
 import com.sadafm.userservice.messaging.domain.ConversationRow;
@@ -22,23 +20,6 @@ import java.util.UUID;
 
 @JdbcRepository(dialect = Dialect.POSTGRES)
 interface ConversationRepository extends GenericRepository<Conversation, UUID> {
-
-    @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
-            nativeQuery = true)
-    Optional<MessagingAccountPolicy> findPolicy(UUID userId);
-
-    @Query(value = """
-            SELECT contact_policy FROM user_service.messaging_account_policy
-            WHERE user_id = :recipientId FOR SHARE
-            """, nativeQuery = true)
-    Optional<MessagingAccountPolicy> lockRecipientPolicy(UUID recipientId);
-
-    @Query(value = """
-            INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-            VALUES (:userId, :policy)
-            ON CONFLICT (user_id) DO UPDATE SET contact_policy = EXCLUDED.contact_policy
-            """, nativeQuery = true)
-    int updatePolicy(UUID userId, MessagingContactPolicy policy);
 
     String INBOX_SELECT = """
             SELECT c.id AS conversation_id, c.status, other.user_id AS participant_id,
