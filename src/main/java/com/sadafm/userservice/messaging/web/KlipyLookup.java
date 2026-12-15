@@ -14,9 +14,11 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 @Singleton
 class KlipyLookup {
+    private static final Pattern PICKER_SLUG_SUFFIX = Pattern.compile("[A-Za-z0-9]{1,32}");
     private static final int CACHE_CAPACITY = 256;
     private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
     private record Cached(MessagePayload payload, long expiresAt) {}
@@ -68,7 +70,7 @@ class KlipyLookup {
             Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
             if (!(items instanceof List<?> list)) return Optional.empty();
             for (Object candidate : list) {
-                if (!(candidate instanceof Map<?, ?> item) || !slug.equals(item.get("slug"))
+                if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
                         || !(item.get("file") instanceof Map<?, ?> formats)) continue;
                 String url = safeUrl(formats, "md", "gif");
                 if (url == null) url = safeUrl(formats, "sm", "gif");
@@ -79,6 +81,17 @@ class KlipyLookup {
             }
             return Optional.empty();
         }
+    }
+
+    static boolean matchesRequestedSlug(String requested, Object returned) {
+        if (!(returned instanceof String canonical) || canonical.isEmpty()) return false;
+        if (requested.equals(canonical)) return true;
+
+        // Klipy's picker can append an opaque --token; the items API returns the canonical slug.
+        int separator = requested.lastIndexOf("--");
+        return separator == canonical.length()
+                && requested.startsWith(canonical)
+                && PICKER_SLUG_SUFFIX.matcher(requested.substring(separator + 2)).matches();
     }
 
     private static String safeUrl(Map<?, ?> formats, String size, String extension) {
