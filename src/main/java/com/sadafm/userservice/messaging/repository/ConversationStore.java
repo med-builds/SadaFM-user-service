@@ -3,9 +3,10 @@ package com.sadafm.userservice.messaging.repository;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
 import com.sadafm.userservice.messaging.domain.ConversationRow;
+import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageRequestRow;
+import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
-
 import io.micronaut.core.annotation.Nullable;
 import jakarta.inject.Singleton;
 import lombok.AccessLevel;
@@ -30,7 +31,7 @@ public class ConversationStore {
         return conversations.findForMember(conversationId, userId);
     }
 
-    public int createConversation(UUID id, UUID userLow, UUID userHigh, String status, Instant createdAt) {
+    public int createConversation(UUID id, UUID userLow, UUID userHigh, ConversationStatus status, Instant createdAt) {
         return conversations.insertConversation(id, userLow, userHigh, status, createdAt);
     }
 
@@ -50,11 +51,11 @@ public class ConversationStore {
         return conversations.findPendingRequests(recipientId, now, limit);
     }
 
-    public int updateRequest(UUID conversationId, UUID recipientId, String status, Instant respondedAt) {
+    public int updateRequest(UUID conversationId, UUID recipientId, MessageRequestStatus status, Instant respondedAt) {
         return conversations.updateRequestStatus(conversationId, recipientId, status, respondedAt);
     }
 
-    public int updateStatus(UUID conversationId, String status, Instant updatedAt) {
+    public int updateStatus(UUID conversationId, ConversationStatus status, Instant updatedAt) {
         return conversations.updateConversationStatus(conversationId, status, updatedAt);
     }
 

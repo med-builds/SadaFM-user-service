@@ -9,7 +9,15 @@ public record ConversationRow(
         UUID id,
         UUID userLow,
         UUID userHigh,
-        String status,
-        long nextSequence,
-        long clearedBeforeSequence) {
+        ConversationStatus status) {
+
+    public UUID otherParticipant(UUID userId) {
+        if (userLow.equals(userId)) {
+            return userHigh;
+        }
+        if (userHigh.equals(userId)) {
+            return userLow;
+        }
+        throw new IllegalArgumentException("User is not a conversation participant");
+    }
 }

@@ -232,6 +232,14 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     }
 
     @Override
+    public Map<UUID, Boolean> activeStatusesFromDatabase(Collection<UUID> userIds) {
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        return store.findByIdIn(userIds).stream().collect(Collectors.toMap(User::id, User::isActive));
+    }
+
+    @Override
     public List<UserSummaryResponse> getSummaries(Collection<UUID> userIds) {
         return mapper.toSummaries(findUsers(userIds));
     }

@@ -10,5 +10,6 @@ import java.util.UUID;
 public interface ProfileDirectory {
     List<UserSummaryResponse> getSummaries(Collection<UUID> userIds);
     Map<UUID, Boolean> activeStatuses(Collection<UUID> userIds);
+    Map<UUID, Boolean> activeStatusesFromDatabase(Collection<UUID> userIds);
     void requireProfile(UUID userId);
 }

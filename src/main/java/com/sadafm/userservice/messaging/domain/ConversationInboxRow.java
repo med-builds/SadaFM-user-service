@@ -9,7 +9,7 @@ import java.util.UUID;
 @Introspected
 public record ConversationInboxRow(
         UUID conversationId,
-        String status,
+        ConversationStatus status,
         UUID participantId,
         @Nullable String lastMessagePreview,
         Instant lastActivityAt,

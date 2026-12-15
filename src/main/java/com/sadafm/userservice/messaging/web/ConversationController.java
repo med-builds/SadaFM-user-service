@@ -1,5 +1,6 @@
 package com.sadafm.userservice.messaging.web;
 
+import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
@@ -27,8 +28,6 @@ import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.validation.Validated;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 
 import java.time.Instant;
@@ -47,7 +46,8 @@ class ConversationController {
     @Get
     HttpResponse<ConversationInboxResponse> inbox(
             @CurrentUser UUID userId,
-            @QueryValue(defaultValue = "30") @Min(1) @Max(50) int size,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            int size,
             @Nullable @QueryValue Instant beforeActivityAt,
             @Nullable @QueryValue UUID beforeConversationId) {
         return privateResponse(HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt, beforeConversationId)));
@@ -72,7 +72,8 @@ class ConversationController {
     HttpResponse<ChatMessageHistoryResponse> history(
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
-            @QueryValue(defaultValue = "30") @Min(1) @Max(50) int size,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            int size,
             @Nullable @QueryValue Long beforeSequence) {
         return privateResponse(HttpResponse.ok(conversations.history(userId, conversationId, size, beforeSequence)));
     }

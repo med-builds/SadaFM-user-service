@@ -12,7 +12,7 @@ public record Conversation(
         @Id UUID id,
         UUID userLow,
         UUID userHigh,
-        String status,
+        ConversationStatus status,
         long nextSequence,
         Instant createdAt,
         Instant updatedAt) {

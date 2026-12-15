@@ -1,10 +1,12 @@
 package com.sadafm.userservice.messaging.repository;
 
-import com.sadafm.userservice.messaging.domain.Conversation;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.domain.Conversation;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
 import com.sadafm.userservice.messaging.domain.ConversationRow;
+import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageRequestRow;
+import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
@@ -48,19 +50,17 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             VALUES (:id, :userLow, :userHigh, :status, 1, :createdAt, :createdAt)
             ON CONFLICT (user_low, user_high) DO NOTHING
             """, nativeQuery = true)
-    int insertConversation(UUID id, UUID userLow, UUID userHigh, String status, Instant createdAt);
+    int insertConversation(UUID id, UUID userLow, UUID userHigh, ConversationStatus status, Instant createdAt);
 
     @Query(value = """
-            SELECT id, user_low AS "userLow", user_high AS "userHigh", status, next_sequence AS "nextSequence",
-                   0::BIGINT AS "clearedBeforeSequence"
+            SELECT id, user_low AS "userLow", user_high AS "userHigh", status
             FROM user_service.conversation
             WHERE user_low = :userLow AND user_high = :userHigh
             """, nativeQuery = true)
     Optional<ConversationRow> findByPair(UUID userLow, UUID userHigh);
 
     @Query(value = """
-            SELECT c.id, c.user_low AS "userLow", c.user_high AS "userHigh", c.status,
-                   c.next_sequence AS "nextSequence", member.cleared_before_sequence AS "clearedBeforeSequence"
+            SELECT c.id, c.user_low AS "userLow", c.user_high AS "userHigh", c.status
             FROM user_service.conversation c
             JOIN user_service.conversation_member member ON member.conversation_id = c.id
             WHERE c.id = :conversationId AND member.user_id = :userId
@@ -110,14 +110,14 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             SET status = :status, responded_at = :respondedAt
             WHERE conversation_id = :conversationId AND recipient_id = :recipientId AND status = 'PENDING'
             """, nativeQuery = true)
-    int updateRequestStatus(UUID conversationId, UUID recipientId, String status, Instant respondedAt);
+    int updateRequestStatus(UUID conversationId, UUID recipientId, MessageRequestStatus status, Instant respondedAt);
 
     @Query(value = """
             UPDATE user_service.conversation
             SET status = :status, updated_at = :updatedAt
             WHERE id = :conversationId
             """, nativeQuery = true)
-    int updateConversationStatus(UUID conversationId, String status, Instant updatedAt);
+    int updateConversationStatus(UUID conversationId, ConversationStatus status, Instant updatedAt);
 
     @Query(value = """
             UPDATE user_service.conversation

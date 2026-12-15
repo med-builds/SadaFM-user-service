@@ -10,6 +10,6 @@ public record MessageRequestRow(
         UUID conversationId,
         UUID requesterId,
         UUID recipientId,
-        String status,
+        MessageRequestStatus status,
         Instant expiresAt) {
 }
