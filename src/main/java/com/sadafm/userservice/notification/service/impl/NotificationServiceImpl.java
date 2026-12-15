@@ -101,6 +101,11 @@ class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    public void markReadThrough(UUID recipientId, UUID throughId) {
+        store.markReadThrough(recipientId, throughId);
+    }
+
+    @Override
     public void deleteNotification(UUID recipientId, UUID notificationId) {
         store.deleteByIdAndRecipientId(notificationId, recipientId);
     }

@@ -49,6 +49,10 @@ public class NotificationStore {
         return notifications.markAllRead(recipientId);
     }
 
+    public int markReadThrough(UUID recipientId, UUID throughId) {
+        return notifications.markReadThrough(recipientId, throughId);
+    }
+
     public int markRead(UUID id, UUID recipientId) {
         return notifications.markRead(id, recipientId);
     }

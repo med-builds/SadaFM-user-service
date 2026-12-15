@@ -30,6 +30,8 @@ public interface NotificationService {
 
     void markAllRead(@NotNull UUID recipientId);
 
+    void markReadThrough(@NotNull UUID recipientId, @NotNull UUID throughId);
+
     void deleteNotification(@NotNull UUID recipientId, @NotNull UUID notificationId);
 
     void clearNotifications(@NotNull UUID recipientId, @Nullable String filter);

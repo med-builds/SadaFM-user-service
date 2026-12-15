@@ -205,6 +205,14 @@ class NotificationsApiTest extends ApiTestBase {
         assertEquals(2, p2Content.size());
         assertFalse(p2Content.stream().anyMatch(item -> item.get("id").equals(lastP1.get("id"))));
 
+        // A snapshot limited to the second most recent alert leaves the newest unread.
+        String through = "/api/v1/notifications/mark-read-through/" + lastP1.get("id");
+        send(HttpRequest.POST(through, ""), "alice");
+        assertEquals(5, unreadCount("bob"));
+        send(HttpRequest.POST(through, ""), "bob");
+        assertEquals(1, unreadCount("bob"));
+
+        // Older web/mobile clients can continue using the legacy bulk operation.
         send(HttpRequest.POST("/api/v1/notifications/mark-all-read", ""), "bob");
         assertEquals(0, unreadCount("bob"));
     }

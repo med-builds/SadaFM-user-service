@@ -39,6 +39,17 @@ interface NotificationRepository extends CrudRepository<Notification, UUID> {
             """)
     int markAllRead(UUID recipientId);
 
+    /** Mark the inbox snapshot, not alerts that arrived after its newest item. */
+    @Query("""
+            UPDATE notifications_schema.notifications AS target
+            SET is_read = TRUE
+            FROM notifications_schema.notifications AS anchor
+            WHERE anchor.id = :throughId AND anchor.recipient_id = :recipientId
+              AND target.recipient_id = :recipientId AND target.is_read = FALSE
+              AND (target.created_at, target.id) <= (anchor.created_at, anchor.id)
+            """)
+    int markReadThrough(UUID recipientId, UUID throughId);
+
     /** Replay missed notifications created strictly after the given anchor for SSE {@code Last-Event-ID} recovery. */
     @Query(value = """
             SELECT id, recipient_id, actor_id, actor_name, actor_avatar, type, reference_id, title, body, is_read, created_at

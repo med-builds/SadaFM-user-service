@@ -101,6 +101,13 @@ class NotificationController {
         notifications.markAllRead(userId);
     }
 
+    @Post("/mark-read-through/{throughId}")
+    @Status(HttpStatus.NO_CONTENT)
+    @ExecuteOn(TaskExecutors.BLOCKING)
+    void markReadThrough(UUID throughId, @CurrentUser UUID userId) {
+        notifications.markReadThrough(userId, throughId);
+    }
+
     @Delete("/{id}")
     @Status(HttpStatus.NO_CONTENT)
     @ExecuteOn(TaskExecutors.BLOCKING)
