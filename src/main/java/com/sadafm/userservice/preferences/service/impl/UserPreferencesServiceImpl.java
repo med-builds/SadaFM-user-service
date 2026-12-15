@@ -2,10 +2,14 @@ package com.sadafm.userservice.preferences.service.impl;
 
 import com.sadafm.userservice.preferences.dto.UserPreferences;
 import com.sadafm.userservice.preferences.repository.PreferencesStore;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
+import com.sadafm.userservice.preferences.service.MessagingPreferences;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.preferences.service.PresencePreferences;
 import com.sadafm.userservice.preferences.service.UserPreferencesService;
 import com.sadafm.userservice.shared.config.ProblemType;
+import com.sadafm.userservice.shared.realtime.MessagingPreferenceChanged;
+import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.transaction.annotation.Transactional;
@@ -21,10 +25,11 @@ import java.util.UUID;
 
 @Singleton
 @RequiredArgsConstructor
-class UserPreferencesServiceImpl implements UserPreferencesService, NotificationPreferences, PresencePreferences {
+class UserPreferencesServiceImpl implements UserPreferencesService, NotificationPreferences, PresencePreferences, MessagingPreferences {
     private final PreferencesStore store;
     private final JsonMapper json;
     private final Validator validator;
+    private final ApplicationEventPublisher<MessagingPreferenceChanged> messagingChanges;
 
     @Override
     public UserPreferences get(UUID userId) {
@@ -37,14 +42,45 @@ class UserPreferencesServiceImpl implements UserPreferencesService, Notification
         if (!patch.isObject()) {
             throw ProblemType.INVALID_INPUT.because("Preferences patch must be a JSON object");
         }
-        return store.change(userId, current -> apply(current, patch));
+        var privacyPatch = patch.get("privacy");
+        var explicitPolicy = privacyPatch != null && privacyPatch.isObject()
+                ? privacyPatch.get("messagingContactPolicy") : null;
+        return notifyPolicyChange(userId, store.change(userId, current -> {
+            var updated = apply(current, patch);
+            return explicitPolicy != null && !explicitPolicy.isNull()
+                    ? updated : updated.withMessagingContactPolicy(current.privacy().messagingContactPolicy());
+        }));
     }
 
     @Override
     @Transactional
     public UserPreferences reset(UUID userId) {
-        store.reset(userId);
-        return UserPreferences.DEFAULT;
+        return store.change(userId,
+                current -> UserPreferences.DEFAULT.withMessagingContactPolicy(current.privacy().messagingContactPolicy()))
+                .after();
+    }
+
+    @Override
+    public MessagingContactPolicy contactPolicy(UUID userId) {
+        return store.messagingContactPolicy(userId);
+    }
+
+    @Override
+    public MessagingContactPolicy lockContactPolicy(UUID userId) {
+        return store.lockMessagingContactPolicy(userId);
+    }
+
+    @Override
+    @Transactional
+    public void updateContactPolicy(UUID userId, MessagingContactPolicy policy) {
+        notifyPolicyChange(userId, store.change(userId, current -> current.withMessagingContactPolicy(policy)));
+    }
+
+    private UserPreferences notifyPolicyChange(UUID userId, PreferencesStore.Change change) {
+        if (change.before().privacy().messagingContactPolicy() != change.after().privacy().messagingContactPolicy()) {
+            messagingChanges.publishEvent(new MessagingPreferenceChanged(userId));
+        }
+        return change.after();
     }
 
     @Override

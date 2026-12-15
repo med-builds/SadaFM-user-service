@@ -3,8 +3,6 @@ package com.sadafm.userservice.messaging.repository;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
-import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
 import com.sadafm.userservice.messaging.domain.ConversationRow;
 import com.sadafm.userservice.messaging.domain.ConversationStatus;
@@ -27,18 +25,6 @@ public class ConversationStore {
 
     private final ConversationRepository conversations;
     private final MessageWriteRepository writes;
-
-    public Optional<MessagingAccountPolicy> findPolicy(UUID userId) {
-        return conversations.findPolicy(userId);
-    }
-
-    public Optional<MessagingAccountPolicy> lockRecipientPolicy(UUID recipientId) {
-        return conversations.lockRecipientPolicy(recipientId);
-    }
-
-    public int updatePolicy(UUID userId, MessagingContactPolicy policy) {
-        return conversations.updatePolicy(userId, policy);
-    }
 
     public Optional<ConversationRow> findByPair(UUID userLow, UUID userHigh) {
         return conversations.findByPair(userLow, userHigh);

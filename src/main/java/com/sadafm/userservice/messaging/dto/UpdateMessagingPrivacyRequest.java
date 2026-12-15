@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.dto;
 
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
 import io.micronaut.serde.annotation.Serdeable;
 import jakarta.validation.constraints.NotNull;
 

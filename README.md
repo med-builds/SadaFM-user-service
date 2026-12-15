@@ -7,6 +7,18 @@ When messaging is enabled, any authenticated account with an active profile can 
 
 No profile age field or proof of age is used by this feature. The original Flyway migration remains unchanged for existing databases; its old verification field is no longer consulted.
 
+The authoritative contact choice is `privacy.messagingContactPolicy` in
+`GET/PATCH /api/v1/users/me/preferences`. The legacy conversations privacy
+endpoint delegates to the same preference. Resetting unrelated preferences
+does not change consent; select **No one** to turn incoming messages off.
+
+Flyway V21 backfills existing contact choices without changing trusted account
+data. Drain old application revisions before running the migration and
+reopening messaging and preference writes: older revisions still read the old
+column and must not run alongside new writers. If rollback is necessary after
+new writes, keep messaging closed until the old revision can enforce the
+current choices safely. No media or messaging flags are changed by the migration.
+
 ### Optional private messaging media
 
 `GET /api/v1/conversations/media-capabilities` describes supported media and

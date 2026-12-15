@@ -35,8 +35,9 @@ class MessagingBenchmarkTest extends ApiTestBase {
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
                 statement.execute("""
-                        INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                        SELECT id, 'ALLOW_REQUESTS' FROM user_service.users
+                        INSERT INTO user_service.user_preferences (user_id, preferences)
+                        SELECT id, jsonb_build_object('privacy', jsonb_build_object('messagingContactPolicy', 'ALLOW_REQUESTS'))
+                    FROM user_service.users
                         """);
             }
             return null;

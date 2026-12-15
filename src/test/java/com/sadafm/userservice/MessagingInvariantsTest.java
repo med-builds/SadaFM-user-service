@@ -55,8 +55,8 @@ class MessagingInvariantsTest extends ApiTestBase {
         register(name);
         jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                    VALUES (?, 'ALLOW_REQUESTS')
+                    INSERT INTO user_service.user_preferences (user_id, preferences)
+                    VALUES (?, jsonb_build_object('privacy', jsonb_build_object('messagingContactPolicy', 'ALLOW_REQUESTS')))
                     """)) {
                 statement.setObject(1, id(name));
                 return statement.executeUpdate();

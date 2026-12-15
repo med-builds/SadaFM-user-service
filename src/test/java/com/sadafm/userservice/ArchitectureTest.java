@@ -1,6 +1,8 @@
 package com.sadafm.userservice;
 
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
+import com.sadafm.userservice.preferences.service.MessagingPreferences;
 import com.sadafm.userservice.preferences.service.PresencePreferences;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.event.UserDeletedEvent;
@@ -69,7 +71,7 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule preferences_boundary = onlyContractsCross("preferences", NotificationPreferences.class,
-            NotificationPreferences.Kind.class, PresencePreferences.class);
+            NotificationPreferences.Kind.class, PresencePreferences.class, MessagingContactPolicy.class, MessagingPreferences.class);
 
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")

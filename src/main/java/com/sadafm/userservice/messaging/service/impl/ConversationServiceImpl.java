@@ -7,8 +7,6 @@ import com.sadafm.userservice.messaging.domain.ConversationRow;
 import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageRequestRow;
 import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
-import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.dto.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
@@ -27,6 +25,8 @@ import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.preferences.service.MessagingContactPolicy;
+import com.sadafm.userservice.preferences.service.MessagingPreferences;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
@@ -63,20 +63,19 @@ class ConversationServiceImpl implements ConversationService {
     private final SocialPairGuard pairGuard;
     private final Clock clock;
     private final MessagingSync sync;
+    private final MessagingPreferences preferences;
 
     @Override
     public MessagingPrivacyResponse privacy(UUID userId) {
         requireActiveUsers(userId);
-        return new MessagingPrivacyResponse(true, store.findPolicy(userId)
-                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF));
+        return new MessagingPrivacyResponse(true, preferences.contactPolicy(userId));
     }
 
     @Override
     @Transactional
     public void updatePrivacy(UUID userId, UpdateMessagingPrivacyRequest request) {
         requireActiveUsers(userId);
-        requireOneRow(store.updatePolicy(userId, request.contactPolicy()));
-        sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
+        preferences.updateContactPolicy(userId, request.contactPolicy());
     }
 
     @Override
@@ -215,7 +214,7 @@ class ConversationServiceImpl implements ConversationService {
                 ConversationServiceImpl::conversationNotFound);
         return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
                 conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
-                        store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
+                        preferences.contactPolicy(peer)),
                 store.readSequence(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound));
     }
 
@@ -558,8 +557,7 @@ class ConversationServiceImpl implements ConversationService {
 
     private void requireCanReceive(UUID senderId, UUID recipientId) {
         // The row lock serializes incoming sends with privacy changes. No preference means Off.
-        var policy = store.lockRecipientPolicy(recipientId)
-                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
+        var policy = preferences.lockContactPolicy(recipientId);
         if (!canReceive(senderId, recipientId, policy)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
