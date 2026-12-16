@@ -23,9 +23,7 @@ import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRe
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.VoiceWaveform;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessageMutationService;
-import com.sadafm.userservice.messaging.service.MessagingNotificationPreviewService;
+import com.sadafm.userservice.messaging.service.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
@@ -74,23 +72,18 @@ class MessagingController {
     private static final int MAX_BYTES = 1_048_576;
     private static final int MAX_DURATION_MS = VoiceAudioValidator.MAX_DURATION_MS;
 
-    private final ConversationService conversations;
-    private final MessageMutationService mutations;
-    private final MessagingNotificationPreviewService previews;
+    private final MessagingService conversations;
     private final MessageSendAdmission admission;
     private final KlipyLookup klipy;
     private final VoiceAudioValidator audioValidator;
     private final VoiceWaveform waveformCodec;
 
-    MessagingController(ConversationService conversations, MessageMutationService mutations,
-                                MessagingNotificationPreviewService previews, MessageSendAdmission admission,
+    MessagingController(MessagingService conversations, MessageSendAdmission admission,
                                 KlipyLookup klipy, VoiceWaveform waveformCodec,
                                 @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
                                 @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
                                 @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
         this.conversations = conversations;
-        this.mutations = mutations;
-        this.previews = previews;
         this.admission = admission;
         this.waveformCodec = waveformCodec;
         this.klipy = klipy;
@@ -219,38 +212,38 @@ class MessagingController {
     @Get("/conversations/{conversationId}/messages/{messageId}/actions")
     HttpResponse<ChatMessageActionsResponse> actions(@CurrentUser UUID actor, @PathVariable UUID conversationId,
                                                     @PathVariable UUID messageId) {
-        return HttpResponse.ok(mutations.actions(actor, conversationId, messageId));
+        return HttpResponse.ok(conversations.actions(actor, conversationId, messageId));
     }
 
     @Patch("/conversations/{conversationId}/messages/{messageId}")
     HttpResponse<EditChatMessageResponse> edit(@CurrentUser UUID actor, @PathVariable UUID conversationId,
                                               @PathVariable UUID messageId, @Body @Valid EditChatMessageRequest request) {
-        return HttpResponse.ok(mutations.edit(actor, conversationId, messageId, request));
+        return HttpResponse.ok(conversations.edit(actor, conversationId, messageId, request));
     }
 
     @Delete("/conversations/{conversationId}/messages/{messageId}/for-me")
     HttpResponse<?> deleteForMe(@CurrentUser UUID actor, @PathVariable UUID conversationId, @PathVariable UUID messageId) {
-        mutations.deleteForMe(actor, conversationId, messageId);
+        conversations.deleteForMe(actor, conversationId, messageId);
         return HttpResponse.noContent();
     }
 
     @Delete("/conversations/{conversationId}/messages/{messageId}/for-everyone")
     HttpResponse<?> deleteForEveryone(@CurrentUser UUID actor, @PathVariable UUID conversationId,
                                        @PathVariable UUID messageId) {
-        mutations.deleteForEveryone(actor, conversationId, messageId);
+        conversations.deleteForEveryone(actor, conversationId, messageId);
         return HttpResponse.noContent();
     }
 
     @Put("/conversations/{conversationId}/messages/{messageId}/reaction")
     MessageReactionsResponse put(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
                                  @PathVariable UUID messageId, @Body @Valid SetMessageReactionRequest request) {
-        return mutations.putReaction(actorId, conversationId, messageId, request.emoji());
+        return conversations.putReaction(actorId, conversationId, messageId, request.emoji());
     }
 
     @Delete("/conversations/{conversationId}/messages/{messageId}/reaction")
     MessageReactionsResponse remove(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
                                     @PathVariable UUID messageId) {
-        return mutations.removeReaction(actorId, conversationId, messageId);
+        return conversations.removeReaction(actorId, conversationId, messageId);
     }
 
     @Serdeable
@@ -350,7 +343,7 @@ class MessagingController {
     @Get("/conversations/{conversationId}/notification-preview/{messageId}")
     HttpResponse<MessagingNotificationPreviewResponse> preview(
             @CurrentUser UUID recipientId, @PathVariable UUID conversationId, @PathVariable UUID messageId) {
-        return previews.find(recipientId, conversationId, messageId)
+        return conversations.notificationPreview(recipientId, conversationId, messageId)
                 .map(HttpResponse::ok)
                 .orElseGet(HttpResponse::notFound);
     }

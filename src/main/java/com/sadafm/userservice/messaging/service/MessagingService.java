@@ -1,40 +1,51 @@
 package com.sadafm.userservice.messaging.service;
 
-import com.sadafm.userservice.messaging.MessagingModels.ConversationMuteResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
-import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
-import com.sadafm.userservice.messaging.config.MessagingConstants;
+import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationDetailsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxItem;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxRow;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationReadResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationRow;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
+import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
+import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse;
-import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
-import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
-import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationReadResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageHistoryResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
-import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxItem;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationDetailsResponse;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
+import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
-import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
+import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
+import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
+import com.sadafm.userservice.messaging.config.MessagingConstants;
+import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.repository.MessageWriteStore;
 import com.sadafm.userservice.messaging.repository.MessageReactionStore;
-import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
+import com.sadafm.userservice.messaging.repository.MessageWriteStore;
+import com.sadafm.userservice.messaging.repository.MessagingNotificationPreviewStore;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
@@ -45,24 +56,22 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
-import lombok.RequiredArgsConstructor;
-
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.domain.VoiceWaveform;
-import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import java.util.regex.Pattern;
+import lombok.RequiredArgsConstructor;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @RequiredArgsConstructor
-public class ConversationService {
+public class MessagingService {
 
     public record PreparedSend(UUID recipientId, Optional<ConversationMessageResponse> committed) {}
 
@@ -77,6 +86,9 @@ public class ConversationService {
     private final Clock clock;
     private final MessagingSync sync;
     private final VoiceWaveform waveformCodec;
+    private final MessagingNoticeEligibility eligibility;
+    private final MessagingNotificationPreviewStore previews;
+    private static final long EDIT_WINDOW_MINUTES = 15;
 
     public MessagingPrivacyResponse privacy(UUID userId) {
         requireActiveUsers(userId);
@@ -130,7 +142,7 @@ public class ConversationService {
     @Transactional
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
         var preflight = store.findSendPreflight(conversationId, senderId, clientMessageId)
-                .orElseThrow(ConversationService::conversationNotFound);
+                .orElseThrow(MessagingService::conversationNotFound);
         UUID recipientId = preflight.recipientId();
         requireActive(preflight.senderActive());
         requireActive(preflight.recipientActive());
@@ -197,7 +209,7 @@ public class ConversationService {
         var policy = store.lockRecipientPolicy(recipientId).map(MessagingAccountPolicy::contactPolicy).orElse(null);
         var current = store.findSendPreflight(conversationId, senderId, clientMessageId)
                 .filter(state -> recipientId.equals(state.recipientId()))
-                .orElseThrow(ConversationService::conversationNotFound);
+                .orElseThrow(MessagingService::conversationNotFound);
         requireActive(current.senderActive());
         requireActive(current.recipientActive());
         requireCanReceive(senderId, recipientId, policy);
@@ -240,7 +252,7 @@ public class ConversationService {
 
     /** Typing is ephemeral, but obeys the same membership, block and contact-policy rules as sends. */
     public UUID typingRecipient(UUID userId, UUID conversationId) {
-        UUID peer = store.findActivePeer(conversationId, userId).orElseThrow(ConversationService::conversationNotFound);
+        UUID peer = store.findActivePeer(conversationId, userId).orElseThrow(MessagingService::conversationNotFound);
         requireCanReceive(userId, peer, false);
         return peer;
     }
@@ -253,15 +265,15 @@ public class ConversationService {
         if (userId.equals(recipientId)) throw conversationNotFound();
         UserPair pair = UserPair.of(userId, recipientId);
         ConversationRow canonical = store.findByPair(pair.low(), pair.high()).orElseThrow(
-                ConversationService::conversationNotFound);
+                MessagingService::conversationNotFound);
         return details(userId, canonical.id());
     }
 
     private ConversationDetailsResponse details(UUID userId, ConversationRow conversation) {
         UUID peer = requireVisibleConversation(userId, conversation);
         var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
-                ConversationService::conversationNotFound);
-        var member = store.findMemberState(conversation.id(), userId).orElseThrow(ConversationService::conversationNotFound);
+                MessagingService::conversationNotFound);
+        var member = store.findMemberState(conversation.id(), userId).orElseThrow(MessagingService::conversationNotFound);
         return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
                 conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
                         store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
@@ -393,7 +405,7 @@ public class ConversationService {
     public List<PendingMessageRequestResponse> pendingRequests(UUID recipientId) {
         requireActiveUsers(recipientId);
         return store.pendingRequests(recipientId, clock.instant(), MessagingConstants.MAX_PENDING_REQUESTS).stream()
-                .map(ConversationService::pendingRequestResponse)
+                .map(MessagingService::pendingRequestResponse)
                 .toList();
     }
 
@@ -411,14 +423,14 @@ public class ConversationService {
                 : store.pendingRequestsAfter(recipientId, now, afterExpiresAt, afterConversationId, size + 1);
         List<PendingMessageRequestRow> page = rows.subList(0, Math.min(size, rows.size()));
         PendingMessageRequestRow last = rows.size() > size ? page.getLast() : null;
-        return new PendingMessageRequestsPage(page.stream().map(ConversationService::pendingRequestResponse).toList(),
+        return new PendingMessageRequestsPage(page.stream().map(MessagingService::pendingRequestResponse).toList(),
                 last == null ? null : last.expiresAt(), last == null ? null : last.conversationId());
     }
 
     public PendingMessageRequestResponse pendingRequest(UUID recipientId, UUID conversationId) {
         requireActiveUsers(recipientId);
         return store.findVisiblePendingRequest(recipientId, conversationId, clock.instant())
-                .map(ConversationService::pendingRequestResponse)
+                .map(MessagingService::pendingRequestResponse)
                 .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
     }
 
@@ -508,7 +520,7 @@ public class ConversationService {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
         }
         var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
-                .orElseThrow(ConversationService::conversationNotFound);
+                .orElseThrow(MessagingService::conversationNotFound);
         if (advance.moved()) sync.revisionPersisted();
         return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
     }
@@ -773,6 +785,129 @@ public class ConversationService {
                 request.seenAt(), message);
     }
 
+
+    public ChatMessageActionsResponse actions(UUID actor, UUID conversation, UUID message) {
+        UUID peer = requireActiveConversation(actor, conversation);
+        var target = findTarget(actor, conversation, message);
+        if (target.hidden()) throw notFound();
+        boolean own = actor.equals(target.senderId());
+        return new ChatMessageActionsResponse(own && canEdit(target, clock.instant()) && canEditSend(actor, peer, false),
+                true, own && !target.deleted(), target.editedAt());
+    }
+
+    @Transactional
+    public EditChatMessageResponse edit(UUID actor, UUID conversation, UUID message, EditChatMessageRequest request) {
+        UUID peer = lockActiveConversation(actor, conversation);
+        var target = findTarget(actor, conversation, message);
+        if (!actor.equals(target.senderId()) || target.hidden() || target.deleted()) throw notFound();
+        Instant now = clock.instant();
+        if (!canEdit(target, now) || !canEditSend(actor, peer, true)) {
+            throw ProblemType.MESSAGE_EDIT_NOT_ALLOWED.because("This message can no longer be edited");
+        }
+        if (!Objects.equals(target.editedAt(), request.expectedEditedAt())) {
+            throw ProblemType.MESSAGE_EDIT_CONFLICT.because("This message changed. Refresh it before editing again.");
+        }
+        if (target.editedAt() != null && target.text().equals(request.text())) {
+            return new EditChatMessageResponse(target.editedAt());
+        }
+        Instant editedAt = now.truncatedTo(ChronoUnit.MICROS);
+        if (target.editedAt() != null && !editedAt.isAfter(target.editedAt())) {
+            editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
+        }
+        if (!store.updateMessageText(conversation, message, actor, request.text(), editedAt)) throw notFound();
+        sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+        return new EditChatMessageResponse(editedAt);
+    }
+
+    @Transactional
+    public void deleteForMe(UUID actor, UUID conversation, UUID message) {
+        lockActiveConversation(actor, conversation);
+        findTarget(actor, conversation, message);
+        if (store.hideMessage(message, actor)) {
+            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor);
+        }
+    }
+
+    @Transactional
+    public void deleteForEveryone(UUID actor, UUID conversation, UUID message) {
+        UUID peer = lockActiveConversation(actor, conversation);
+        var target = findTarget(actor, conversation, message);
+        if (!actor.equals(target.senderId())) throw notFound();
+        if (target.deleted()) return;
+        if (target.hidden()) throw notFound();
+        if (store.tombstoneMessage(conversation, message, actor, clock.instant())) {
+            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+        }
+    }
+
+    private UUID lockActiveConversation(UUID actor, UUID conversation) {
+        var before = store.findForMember(conversation, actor).orElseThrow(MessagingService::notFound);
+        pairGuard.lockWithinTransaction(actor, before.otherParticipant(actor));
+        return requireActiveConversation(actor, conversation);
+    }
+
+    private UUID requireActiveConversation(UUID actor, UUID conversation) {
+        return store.findActivePeer(conversation, actor).orElseThrow(MessagingService::notFound);
+    }
+
+    private boolean canEditSend(UUID actor, UUID peer, boolean locked) {
+        var accountPolicy = locked ? store.lockRecipientPolicy(peer) : store.findPolicy(peer);
+        var policy = accountPolicy.map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
+        return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
+                (policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(actor, peer));
+    }
+
+    private MessageMutationTarget findTarget(UUID actor, UUID conversation, UUID message) {
+        return store.findMutationTarget(conversation, message, actor).orElseThrow(MessagingService::notFound);
+    }
+
+    private static boolean canEdit(MessageMutationTarget target, Instant now) {
+        return !target.deleted() && "TEXT".equals(target.kind())
+                && now.isBefore(target.createdAt().plus(EDIT_WINDOW_MINUTES, ChronoUnit.MINUTES));
+    }
+
+    private static RuntimeException notFound() {
+        return ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
+    }
+
+    @Transactional
+    public MessageReactionsResponse putReaction(UUID actorId, UUID conversationId, UUID messageId, String emoji) {
+        UUID peer = authorizeReaction(actorId, conversationId, messageId);
+        return finishReaction(actorId, peer, conversationId, messageId,
+                messageReactions.put(conversationId, messageId, actorId, emoji));
+    }
+
+    @Transactional
+    public MessageReactionsResponse removeReaction(UUID actorId, UUID conversationId, UUID messageId) {
+        UUID peer = authorizeReaction(actorId, conversationId, messageId);
+        return finishReaction(actorId, peer, conversationId, messageId,
+                messageReactions.remove(conversationId, messageId, actorId));
+    }
+
+    private UUID authorizeReaction(UUID actor, UUID conversation, UUID message) {
+        UUID peer = lockActiveConversation(actor, conversation);
+        if (!store.isMessageVisible(conversation, actor, message)) throw notFound();
+        return peer;
+    }
+
+    private MessageReactionsResponse finishReaction(UUID actorId, UUID peer, UUID conversationId, UUID messageId,
+                                             boolean changed) {
+        if (changed) {
+            if (store.isMessageVisible(conversationId, peer, messageId)) {
+                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId, peer);
+            } else {
+                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
+            }
+        }
+        return new MessageReactionsResponse(messageReactions.summaries(List.of(messageId), actorId)
+                .getOrDefault(messageId, List.of()));
+    }
+
+    public Optional<MessagingNotificationPreviewResponse> notificationPreview(
+            UUID userId, UUID conversationId, UUID messageId) {
+        return eligibility.eligible(userId, messageId)
+                .filter(MessagingNotice::previewAllowed)
+                .filter(notice -> conversationId.equals(notice.conversationId()))
+                .flatMap(notice -> previews.find(userId, conversationId, messageId));
+    }
 }
-
-

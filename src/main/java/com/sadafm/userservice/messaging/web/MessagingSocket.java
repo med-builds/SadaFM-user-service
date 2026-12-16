@@ -6,7 +6,7 @@ import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesRespon
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.service.MessagingService;
 import com.sadafm.userservice.messaging.service.MessagingActivity;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.messaging.service.MessagingSync;
@@ -63,7 +63,7 @@ class MessagingSocket {
     private static final String EXPIRY = "messaging.expiry";
     private static final String WATCH = "messaging.watch";
     private static final String TYPING_CHANNEL = "sadafm:messaging:typing:v1";
-    private final ConversationService conversations;
+    private final MessagingService conversations;
     private final MessageSendAdmission admission;
     private final MessagingActivity activity;
     private final StatefulRedisConnection<String, String> redis;
@@ -73,7 +73,7 @@ class MessagingSocket {
     private final WebSocketBroadcaster broadcaster;
     private final Scheduler worker;
 
-    MessagingSocket(ConversationService conversations, MessageSendAdmission admission, MessagingActivity activity,
+    MessagingSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
                     RedisPubSubPublisher publisher, WebSocketBroadcaster broadcaster,
                     @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {

@@ -4,8 +4,8 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageRespo
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.ConversationService.PreparedSend;
+import com.sadafm.userservice.messaging.service.MessagingService;
+import com.sadafm.userservice.messaging.service.MessagingService.PreparedSend;
 import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
 import io.lettuce.core.RedisException;
 import io.micronaut.context.annotation.Requires;
@@ -24,9 +24,9 @@ import java.util.function.Supplier;
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 final class MessageSendAdmission {
     private final MessagingAdmissionLimiter limiter;
-    private final ConversationService conversations;
+    private final MessagingService conversations;
 
-    MessageSendAdmission(MessagingAdmissionLimiter limiter, ConversationService conversations) {
+    MessageSendAdmission(MessagingAdmissionLimiter limiter, MessagingService conversations) {
         this.limiter = limiter;
         this.conversations = conversations;
     }
