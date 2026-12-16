@@ -244,7 +244,7 @@ public class MessagingService {
     public VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId) {
         var state = lockedAccess(actorId, conversationId);
         if (state.status() != ConversationStatus.ACTIVE) throw notFound();
-        return writes.readVisibleVoice(conversationId, actorId, messageId)
+        return messages.findVisibleVoice(conversationId, actorId, messageId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
@@ -611,7 +611,7 @@ public class MessagingService {
                         ? conversationNotFound()
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         var message = appended.message();
-        if (bytes != null) writes.saveVoice(message.id(), bytes, body.mediaType());
+        if (bytes != null) requireOneRow(messages.insertVoice(message.id(), bytes, body.mediaType()));
         sync.messagePersisted();
         var inboxUpdate = status == ConversationStatus.ACTIVE
                 ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), appended.senderUnread()) : null;
