@@ -27,6 +27,14 @@ import java.util.UUID;
 public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
     @Query(value = """
+            SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED') AS invalidate_history,
+                   CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END AS conversation_id
+            FROM user_service.messaging_event_outbox
+            WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT :limit
+            """, nativeQuery = true)
+    List<MessagingOutboxPublisher.Pending> pendingPublications(int limit);
+
+    @Query(value = """
             DELETE FROM user_service.messaging_event_outbox event
             USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
                    WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
