@@ -10,7 +10,7 @@ export FLYWAY_DATASOURCES_DEFAULT_URL="$DATASOURCES_DEFAULT_URL"
 export REDIS_URI=redis://127.0.0.1:16379
 mkdir -p "$PGDATA" /tmp/sadafm-native-redis
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
-  "$PG_BIN/initdb" -D "$PGDATA" -U sadafm --auth-local=trust --auth-host=trust
+  "$PG_BIN/initdb" -D "$PGDATA" -U sadafm --encoding=UTF8 --locale=C.UTF-8 --auth-local=trust --auth-host=trust
 fi
 "$PG_BIN/pg_ctl" -D "$PGDATA" -o "-h 127.0.0.1 -p 15432 -k /tmp -c shared_buffers=16MB -c max_connections=30" -w start
 if ! "$PG_BIN/psql" -h 127.0.0.1 -p 15432 -U sadafm -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname='sadafm'" | grep -qx 1; then
@@ -20,7 +20,7 @@ redis-server --bind 127.0.0.1 --port 16379 --protected-mode yes --save "" --appe
 redis-cli -h 127.0.0.1 -p 16379 ping | grep -qx PONG
 echo "Starting isolated native application on HTTP port $MICRONAUT_SERVER_PORT"
 started=$(date +%s)
-/home/app/application &
+/home/app/application -Xmx192m &
 app_pid=$!
 trap 'kill "$app_pid" 2>/dev/null || true' TERM INT EXIT
 attempt=0
