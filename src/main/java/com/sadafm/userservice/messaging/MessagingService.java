@@ -40,6 +40,7 @@ import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
@@ -203,12 +204,11 @@ public class MessagingService {
 
     @Transactional
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
-        var preflight = store.findSendPreflight(conversationId, senderId, clientMessageId)
-                .orElseThrow(MessagingService::conversationNotFound);
+        var preflight = access(conversationId, senderId, clientMessageId);
         UUID recipientId = preflight.recipientId();
         requireActive(preflight.senderActive());
         requireActive(preflight.recipientActive());
-        requireCanReceive(senderId, recipientId, preflight.contactPolicy());
+        requireCanReceive(preflight, preflight.contactPolicy());
         rejectBlock(preflight.blocked());
 
         ConversationStatus status = preflight.status();
@@ -274,7 +274,7 @@ public class MessagingService {
                 .orElseThrow(MessagingService::conversationNotFound);
         requireActive(current.senderActive());
         requireActive(current.recipientActive());
-        requireCanReceive(senderId, recipientId, policy);
+        requireCanReceive(current, policy);
         rejectBlock(current.blocked());
         var conversation = new ConversationRow(before.id(), before.userLow(), before.userHigh(), current.status());
         requireMediaConversation(current.status(), body);
@@ -314,9 +314,11 @@ public class MessagingService {
 
     /** Typing is ephemeral, but obeys the same membership, block and contact-policy rules as sends. */
     public UUID typingRecipient(UUID userId, UUID conversationId) {
-        UUID peer = store.findActivePeer(conversationId, userId).orElseThrow(MessagingService::conversationNotFound);
-        requireCanReceive(userId, peer, false);
-        return peer;
+        var state = access(conversationId, userId, null);
+        if (state.status() != ConversationStatus.ACTIVE || !Boolean.TRUE.equals(state.senderActive())
+                || !Boolean.TRUE.equals(state.recipientActive()) || state.blocked()) throw conversationNotFound();
+        requireCanReceive(state, state.contactPolicy());
+        return state.recipientId();
     }
 
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
@@ -439,14 +441,30 @@ public class MessagingService {
         return new ChatMessageUpdatesResponse(messageResponses(userId, conversationId, page), rows.size() > size);
     }
 
+    /** A single indexed snapshot for membership, active accounts and block state.
+     * The fallback preserves inactive/missing-account errors when membership is absent.
+     */
+    private SendPreflight access(UUID conversationId, UUID userId, @Nullable UUID clientMessageId) {
+        return store.findSendPreflight(conversationId, userId, clientMessageId).orElseThrow(() -> {
+            requireActiveUsers(userId);
+            return conversationNotFound();
+        });
+    }
+
     private void requireHistoryAccess(UUID userId, UUID conversationId) {
-        requireActiveUsers(userId);
-        var conversation = findMember(conversationId, userId);
-        UUID peer = conversation.otherParticipant(userId);
-        requireActiveUsers(peer);
-        requireNotBlocked(userId, peer);
-        if (conversation.status() == ConversationStatus.RESTRICTED) {
-            throw conversationNotFound();
+        requireVisibleAccess(access(conversationId, userId, null));
+    }
+
+    private static void requireVisibleAccess(SendPreflight state) {
+        requireActive(state.senderActive());
+        requireActive(state.recipientActive());
+        rejectBlock(state.blocked());
+        if (state.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
+    }
+
+    private static void requireCanReceive(SendPreflight state, @Nullable MessagingContactPolicy policy) {
+        if (!state.canReceive(policy)) {
+            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
     }
 
@@ -571,16 +589,12 @@ public class MessagingService {
 
     @Transactional
     public ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
-        requireActiveUsers(userId);
-        ConversationRow before = findMember(conversationId, userId);
-        UUID peer = before.otherParticipant(userId);
-        pairGuard.lockWithinTransaction(userId, peer);
-        ConversationRow current = findMember(conversationId, userId);
-        requireActiveUsers(userId, peer);
-        requireNotBlocked(userId, peer);
-        if (current.status() != ConversationStatus.ACTIVE) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
-        }
+        var before = access(conversationId, userId, null);
+        requireActive(before.senderActive());
+        pairGuard.lockWithinTransaction(userId, before.recipientId());
+        var current = access(conversationId, userId, null);
+        requireVisibleAccess(current);
+        if (current.status() != ConversationStatus.ACTIVE) throw conversationNotFound();
         var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(MessagingService::conversationNotFound);
         if (advance.moved()) sync.revisionPersisted();
