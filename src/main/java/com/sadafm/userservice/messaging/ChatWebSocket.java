@@ -46,7 +46,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -209,11 +208,8 @@ class ChatWebSocket {
     private void deliverRevision(WebSocketSession session, Authentication authentication, UUID user,
                                  WatchState watch, MessagingSync.LiveRevision revision) {
         if (!authorized(session, authentication)) return;
-        var frame = new LinkedHashMap<String, Object>();
-        frame.put("type", "revision");
-        frame.put("revision", revision.value());
-        frame.put("invalidateHistory", revision.invalidateHistory());
-        if (revision.conversationId() != null) frame.put("conversationId", revision.conversationId());
+        boolean invalidateHistory = revision.invalidateHistory();
+        ChatMessageUpdatesResponse includedUpdates = null;
 
         var cursor = watch.cursor.get();
         if (cursor != null && !revision.invalidateHistory() && cursor.conversationId().equals(revision.conversationId())) {
@@ -222,18 +218,21 @@ class ChatWebSocket {
                 // Use the existing viewer-authorized history query instead of broadcasting that DTO.
                 var updates = sharedUpdates(new DeliveryKey(user, cursor, revision.value()));
                 if (watch.cursor.get() == cursor) {
-                    frame.put("updates", updates);
+                    includedUpdates = updates;
                     if (!updates.hasMore()) watch.cursor.compareAndSet(cursor,
                             new WatchCursor(cursor.conversationId(), lastSequence(updates, cursor.sequence())));
                 }
             } catch (ThrowableProblem denied) {
                 watch.cursor.compareAndSet(cursor, null);
-                frame.put("invalidateHistory", true);
+                invalidateHistory = true;
             } catch (RuntimeException unavailable) {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
-        if (authorized(session, authentication)) emit(session, frame);
+        if (authorized(session, authentication)) {
+            emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
+                    revision.conversationId(), includedUpdates));
+        }
     }
 
     // Share only overlapping requests for the same authorized viewer, cursor and revision.
@@ -347,6 +346,11 @@ class ChatWebSocket {
 
     @Serdeable
     record ReadyFrame(String type, long revision) {}
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record RevisionFrame(String type, long revision, boolean invalidateHistory,
+                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
