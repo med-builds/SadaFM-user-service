@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.repository;
 
-import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.domain.ConversationMemberState;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
@@ -186,16 +186,12 @@ public class ConversationStore {
         return conversations.unreadSummary(userId, now);
     }
 
-    public Optional<ConversationMuteResponse> findMute(UUID conversationId, UUID userId) {
-        return conversations.findMute(conversationId, userId);
+    public Optional<ConversationMemberState> findMemberState(UUID conversationId, UUID userId) {
+        return conversations.findMemberState(conversationId, userId);
     }
 
     public boolean updateMute(UUID conversationId, UUID userId, @Nullable Instant until, boolean indefinitely) {
         return conversations.updateMute(conversationId, userId, until, indefinitely) == 1;
-    }
-
-    public Optional<Long> readSequence(UUID conversationId, UUID userId) {
-        return conversations.findLastReadSequence(conversationId, userId);
     }
 
     public record ReadAdvance(long sequence, long unreadCount, boolean moved) {}

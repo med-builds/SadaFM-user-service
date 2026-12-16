@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.repository;
 
-import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.domain.ConversationMemberState;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
@@ -173,11 +173,11 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
     ConversationUnreadSummaryResponse unreadSummary(UUID recipientId, Instant now);
 
     @Query(value = """
-            SELECT muted_until, muted_indefinitely
+            SELECT last_read_sequence, muted_until, muted_indefinitely
             FROM user_service.conversation_member
             WHERE conversation_id = :conversationId AND user_id = :userId
             """, nativeQuery = true)
-    Optional<ConversationMuteResponse> findMute(UUID conversationId, UUID userId);
+    Optional<ConversationMemberState> findMemberState(UUID conversationId, UUID userId);
 
     @Query(value = """
             UPDATE user_service.conversation_member
@@ -335,12 +335,5 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             )
             """, nativeQuery = true)
     boolean isMessageVisible(UUID conversationId, UUID userId, UUID messageId);
-
-    @Query(value = """
-            SELECT last_read_sequence
-            FROM user_service.conversation_member
-            WHERE conversation_id = :conversationId AND user_id = :userId
-            """, nativeQuery = true)
-    Optional<Long> findLastReadSequence(UUID conversationId, UUID userId);
 }
 

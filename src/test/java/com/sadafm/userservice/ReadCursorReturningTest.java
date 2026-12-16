@@ -101,7 +101,7 @@ class ReadCursorReturningTest extends ApiTestBase {
             long observedLow = low.get(5, TimeUnit.SECONDS);
             assertTrue(observedLow == 1 || observedLow == 4);
         }
-        assertEquals(4L, store.readSequence(conversation, alice).orElseThrow());
+        assertEquals(4L, store.findMemberState(conversation, alice).orElseThrow().lastReadSequence());
         assertEquals(0L, conversations.inbox(alice, 10, null, null).items().getFirst().unreadCount());
         assertEquals(revision + 2, sync.revision(alice));
         assertEquals(4L, ((Number) get(detailsPath, "alice").get("lastReadSequence")).longValue());

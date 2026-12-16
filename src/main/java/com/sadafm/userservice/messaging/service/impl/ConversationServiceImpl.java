@@ -245,13 +245,12 @@ class ConversationServiceImpl implements ConversationService {
         UUID peer = requireVisibleConversation(userId, conversation);
         var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
                 ConversationServiceImpl::conversationNotFound);
-        var mute = store.findMute(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound);
-        Instant expires = mute.mutedUntil();
+        var member = store.findMemberState(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound);
         return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
                 conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
                         store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
-                store.readSequence(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound),
-                activeMuteExpiry(expires, clock.instant()), mute.mutedIndefinitely());
+                member.lastReadSequence(), activeMuteExpiry(member.mutedUntil(), clock.instant()),
+                member.mutedIndefinitely());
     }
 
     private UUID requireVisibleConversation(UUID userId, ConversationRow conversation) {

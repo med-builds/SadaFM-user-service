@@ -143,6 +143,34 @@ class ConversationAttentionTest extends ApiTestBase {
         assertEquals(alexUnread, get(CONVERSATIONS + "/unread-summary", "alex"));
     }
 
+    @Test
+    void detailRoutesReturnOnlyTheCallersReadCursorAndMuteState() {
+        registerPeople();
+        register("taylor");
+        follow("alex", "sam");
+        follow("sam", "alex");
+        var path = CONVERSATIONS + "/" + start("alex");
+        send(HttpRequest.PUT(path + "/read", Map.of("throughSequence", 1)), "sam");
+        send(HttpRequest.PUT(path + "/mute", Map.of("duration", "INDEFINITE")), "sam");
+
+        var sam = get(path, "sam");
+        assertEquals(1L, ((Number) sam.get("lastReadSequence")).longValue());
+        assertEquals(true, sam.get("mutedIndefinitely"));
+        assertEquals(sam, get(CONVERSATIONS + "/with/" + id("alex"), "sam"));
+
+        var alex = get(path, "alex");
+        assertEquals(0L, ((Number) alex.get("lastReadSequence")).longValue());
+        assertEquals(false, alex.get("mutedIndefinitely"));
+        assertEquals(alex, get(CONVERSATIONS + "/with/" + id("sam"), "alex"));
+
+        var denied = assertThrows(HttpClientResponseException.class, () -> get(path, "taylor"));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatus());
+        block("sam", "alex");
+        var blocked = assertThrows(HttpClientResponseException.class,
+                () -> get(CONVERSATIONS + "/with/" + id("sam"), "alex"));
+        assertEquals(HttpStatus.NOT_FOUND, blocked.getStatus());
+    }
+
     private long interruptionCount(String viewer) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""

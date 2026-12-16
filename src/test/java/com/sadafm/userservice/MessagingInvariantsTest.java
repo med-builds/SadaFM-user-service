@@ -466,7 +466,7 @@ class MessagingInvariantsTest extends ApiTestBase {
             assertTrue(earlier.get() >= 15L);
             assertEquals(21L, send.get().message().sequence());
         }
-        assertEquals(20L, store.readSequence(conversation, recipient).orElseThrow());
+        assertEquals(20L, store.findMemberState(conversation, recipient).orElseThrow().lastReadSequence());
         assertEquals(1L, store.inbox(recipient, null, null, 10, false, "").getFirst().unreadCount());
     }
 
