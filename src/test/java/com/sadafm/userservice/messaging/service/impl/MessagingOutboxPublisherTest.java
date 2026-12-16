@@ -133,7 +133,7 @@ class MessagingOutboxPublisherTest {
         void run() { ready.remove().run(); }
         void retry() { backoff.remove().run(); run(); }
         void add(long from, long to) {
-            LongStream.rangeClosed(from, to).mapToObj(revision -> new Pending(user, revision, false)).forEach(rows::add);
+            LongStream.rangeClosed(from, to).mapToObj(revision -> new Pending(user, revision, false, null)).forEach(rows::add);
         }
         double failureCount(String stage) {
             return metrics.get("sadafm.messaging.outbox.failures").tag("stage", stage).counter().count();

@@ -1,6 +1,7 @@
 package com.sadafm.userservice.messaging.service.impl;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.scheduling.TaskExecutors;
@@ -234,12 +235,12 @@ class MessagingOutboxPublisher {
         });
     }
 
-    record Pending(UUID userId, long revision, boolean invalidateHistory) {}
+    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
 
     private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
         @Override
         public void publish(Pending event) {
-            signals.publish(event.userId(), event.revision(), event.invalidateHistory());
+            signals.publish(event.userId(), event.revision(), event.invalidateHistory(), event.conversationId());
         }
 
         @Override
@@ -265,14 +266,16 @@ class MessagingOutboxPublisher {
         public List<Pending> pending() {
             return jdbc.execute(connection -> {
                 try (var statement = connection.prepareStatement("""
-                        SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED')
+                        SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED'),
+                               CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END
                         FROM user_service.messaging_event_outbox
                         WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT %d
                         """.formatted(BATCH_SIZE))) {
                     try (var rows = statement.executeQuery()) {
                         var events = new ArrayList<Pending>();
                         while (rows.next()) {
-                            events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3)));
+                            events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3),
+                                    rows.getObject(4, UUID.class)));
                         }
                         return events;
                     }

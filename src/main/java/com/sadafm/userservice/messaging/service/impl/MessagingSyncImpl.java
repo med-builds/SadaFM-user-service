@@ -37,8 +37,8 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
                 ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
                 RETURNING user_id, revision
             )
-            INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind)
-            SELECT user_id, revision, ? FROM changed
+            INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
+            SELECT user_id, revision, ?, ? FROM changed
             """;
 
     private static final String MESSAGE_WRITE = """
@@ -53,17 +53,18 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
     public void changed(Kind kind, UUID... recipients) {
         if (recipients.length == 0) return;
-        writeChanges(kind, null, null, recipients);
+        writeChanges(kind, null, null, null, recipients);
     }
 
     @Override
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
-    public void messageCreated(Kind kind, UUID messageId, UUID senderId, UUID recipientId) {
-        writeChanges(kind, messageId, recipientId, senderId, recipientId);
+    public void messageCreated(Kind kind, UUID conversationId, UUID messageId, UUID senderId, UUID recipientId) {
+        writeChanges(kind, kind == Kind.MESSAGE_CREATED ? conversationId : null, messageId, recipientId, senderId, recipientId);
         noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
     }
 
-    private void writeChanges(Kind kind, @Nullable UUID messageId, @Nullable UUID noticeRecipient,
+    private void writeChanges(Kind kind, @Nullable UUID conversationId, @Nullable UUID messageId,
+                              @Nullable UUID noticeRecipient,
                               UUID... recipients) {
         boolean withNotice = messageId != null;
         jdbc.execute(connection -> {
@@ -76,7 +77,8 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
                     statement.setString(parameter++, kind == Kind.REQUEST_CREATED ? "REQUEST" : "MESSAGE");
                 }
                 statement.setArray(parameter++, ids);
-                statement.setString(parameter, kind.name());
+                statement.setString(parameter++, kind.name());
+                statement.setObject(parameter, conversationId);
                 return statement.executeUpdate();
             } finally {
                 ids.free();

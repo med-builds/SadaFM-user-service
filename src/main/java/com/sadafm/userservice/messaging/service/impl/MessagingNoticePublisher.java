@@ -6,10 +6,10 @@ import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
 import com.sadafm.userservice.shared.realtime.MessagingPushDispatcher;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.data.jdbc.runtime.JdbcOperations;
-import io.micronaut.scheduling.TaskScheduler;
-import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.TaskScheduler;
 import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
 import jakarta.inject.Named;
@@ -66,7 +66,7 @@ class MessagingNoticePublisher {
         this.executor = executor;
     }
 
-    @TransactionalEventListener
+    @TransactionalEventListener(TransactionalEventListener.TransactionPhase.AFTER_COMMIT)
     void wake(MessagingNoticeOutboxWake ignored) {
         scheduleDrain();
     }
@@ -76,19 +76,22 @@ class MessagingNoticePublisher {
         pending.set(true);
         if (!running.compareAndSet(false, true)) return;
         try {
-            executor.execute(PropagatedContext.empty().wrap(() -> {
-                try {
-                    pending.set(false);
-                    drain();
-                } catch (RuntimeException failure) {
-                    log.warn("Private message notice worker deferred ({})", failure.getClass().getSimpleName());
-                } finally {
-                    running.set(false);
-                    if (pending.get()) scheduleDrain();
-                }
-            }));
+            // The committing request may still carry its JDBC context. The worker owns its own.
+            executor.execute(PropagatedContext.empty().wrap(this::runDrain));
         } catch (RejectedExecutionException shuttingDown) {
             running.set(false);
+        }
+    }
+
+    private void runDrain() {
+        try {
+            pending.set(false);
+            drain();
+        } catch (RuntimeException failure) {
+            log.warn("Private message notice worker deferred ({})", failure.getClass().getSimpleName());
+        } finally {
+            running.set(false);
+            if (pending.get()) scheduleDrain();
         }
     }
 

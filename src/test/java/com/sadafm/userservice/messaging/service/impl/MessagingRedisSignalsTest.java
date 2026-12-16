@@ -37,14 +37,36 @@ class MessagingRedisSignalsTest {
         signals.receiveRevision(user + ":2");
         signals.receiveRevision(another + ":7!");
         signals.receiveRevision(user + ":3!");
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false)), slow.received);
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false),
-                new UserStreamRefresh.LiveRevision(3, true)), fast);
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(7, true)), other);
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null)), slow.received);
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null),
+                new UserStreamRefresh.LiveRevision(3, true, null)), fast);
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(7, true, null)), other);
         assertEquals(1, count(metrics, "revision", "backpressure"));
         slow.dispose();
         fastTab.dispose();
         otherTab.dispose();
+    }
+
+    @Test
+    void routesScopedHintsOnlyToTheirAccountAndKeepsLegacyFrames() {
+        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
+        var user = UUID.randomUUID();
+        var observer = UUID.randomUUID();
+        var conversation = UUID.randomUUID();
+        var received = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var excluded = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var subscriber = signals.liveRevisions(user).subscribe(received::add);
+        var otherSubscriber = signals.liveRevisions(observer).subscribe(excluded::add);
+        try {
+            signals.receiveRevision(user + ":12:" + conversation);
+            signals.receiveRevision(user + ":13!");
+            assertEquals(List.of(new UserStreamRefresh.LiveRevision(12, false, conversation),
+                    new UserStreamRefresh.LiveRevision(13, true, null)), received);
+            assertEquals(List.of(), excluded);
+        } finally {
+            subscriber.dispose();
+            otherSubscriber.dispose();
+        }
     }
 
     @Test

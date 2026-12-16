@@ -65,7 +65,7 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
              var senderClient = HttpClient.newHttpClient();
              var recipientClient = HttpClient.newHttpClient();
              var sender = connect(senderClient, SENDER);
-             var recipient = connect(recipientClient, RECIPIENT)) {
+             var recipient = connect(recipientClient, RECIPIENT, true)) {
             long senderBaseline = worker.submit(() -> nextRevision(sender, senderInitial - 1)).get(6, TimeUnit.SECONDS).number();
             long recipientBaseline = worker.submit(() -> nextRevision(recipient, recipientInitial - 1)).get(6, TimeUnit.SECONDS).number();
             var deliveryMillis = new ArrayList<Long>();
@@ -82,6 +82,8 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
                 deliveryMillis.add(TimeUnit.NANOSECONDS.toMillis(publishedForRecipient.seenAt() - begin));
                 assertEquals(senderCursor + 1, publishedForSender.number());
                 assertEquals(recipientCursor + 1, publishedForRecipient.number());
+                assertEquals("live", publishedForSender.comment(), "legacy clients retain the numeric live frame");
+                assertEquals("live chat " + conversation, publishedForRecipient.comment(), "opt-in routing is end-to-end");
                 var history = (java.util.List<?>) get(messages, RECIPIENT).get("messages");
                 assertTrue(history.stream().anyMatch(value -> committedId.equals(((Map<?, ?>) value).get("id"))));
                 senderBaseline = publishedForSender.number();
@@ -114,7 +116,7 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
              var firstClient = HttpClient.newHttpClient();
              var secondClient = HttpClient.newHttpClient();
              var first = connect(firstClient, member);
-             var second = connect(secondClient, member)) {
+             var second = connect(secondClient, member, true)) {
             long firstBaseline = worker.submit(() -> nextRevision(first, memberRevision - 1)).get(6, TimeUnit.SECONDS).number();
             long secondBaseline = worker.submit(() -> nextRevision(second, memberRevision - 1)).get(6, TimeUnit.SECONDS).number();
             var firstRevision = worker.submit(() -> nextRevision(first, firstBaseline));
@@ -122,7 +124,9 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
             assertEquals(HttpStatus.OK, sendWithDpop(HttpRequest.PUT(conversation + "/mute",
                     Map.of("duration", "INDEFINITE")), member).getStatus());
             assertEquals(memberRevision + 1, firstRevision.get(5, TimeUnit.SECONDS).number());
-            assertEquals(memberRevision + 1, secondRevision.get(5, TimeUnit.SECONDS).number());
+            var scopedClientRevision = secondRevision.get(5, TimeUnit.SECONDS);
+            assertEquals(memberRevision + 1, scopedClientRevision.number());
+            assertEquals("live history", scopedClientRevision.comment());
             assertEquals(true, get(conversation, member).get("mutedIndefinitely"));
             assertEquals(false, get(conversation, peer).get("mutedIndefinitely"));
             assertEquals(peerRevision, refresh.revision(id(peer)));
@@ -130,8 +134,13 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
     }
 
     private BufferedReader connect(HttpClient client, String asUser) throws IOException, InterruptedException {
-        var auth = withDpop(HttpRequest.GET(SSE), asUser).getHeaders();
-        var request = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl() + SSE))
+        return connect(client, asUser, false);
+    }
+
+    private BufferedReader connect(HttpClient client, String asUser, boolean scoped) throws IOException, InterruptedException {
+        String path = SSE + (scoped ? "?messagingScope=true" : "");
+        var auth = withDpop(HttpRequest.GET(path), asUser).getHeaders();
+        var request = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl() + path))
                 .header("Accept", "text/event-stream")
                 .header("Authorization", auth.get("Authorization"))
                 .header("DPoP", auth.get("DPoP"))
@@ -145,14 +154,18 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
     private static Revision nextRevision(BufferedReader reader, long minimum) throws IOException {
         boolean refresh = false;
         String data = null;
+        String comment = null;
         for (String line; (line = reader.readLine()) != null;) {
             if (line.isEmpty()) {
                 if (refresh && data != null) {
                     var revision = Long.parseLong(data);
-                    if (revision > minimum) return new Revision(revision, System.nanoTime());
+                    if (revision > minimum) return new Revision(revision, System.nanoTime(), comment);
                 }
                 refresh = false;
                 data = null;
+                comment = null;
+            } else if (line.startsWith(":")) {
+                comment = line.substring(1).trim();
             } else if (line.startsWith("event:")) {
                 refresh = line.substring(6).trim().equals("messaging.refresh");
             } else if (line.startsWith("data:")) {
@@ -162,5 +175,5 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
         throw new IOException("SSE ended before the next messaging revision");
     }
 
-    private record Revision(long number, long seenAt) {}
+    private record Revision(long number, long seenAt, String comment) {}
 }

@@ -12,6 +12,7 @@ import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.pubsub.RedisPubSubAdapter;
 import io.lettuce.core.pubsub.StatefulRedisPubSubConnection;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.Nullable;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
@@ -21,7 +22,7 @@ import reactor.core.publisher.Sinks;
 import java.util.Locale;
 import java.util.UUID;
 
-/** Internal broker hints contain only a recipient UUID and a monotonic revision. */
+/** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 class MessagingRedisSignals implements UserStreamNotice {
@@ -68,8 +69,9 @@ class MessagingRedisSignals implements UserStreamNotice {
         subscriber.async().unsubscribe(CHANNEL, NOTICE_CHANNEL);
     }
 
-    void publish(UUID userId, long revision, boolean invalidateHistory) {
-        publish("revision", CHANNEL, userId + ":" + revision + (invalidateHistory ? "!" : ""));
+    void publish(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
+        String suffix = invalidateHistory ? "!" : conversationId == null ? "" : ":" + conversationId;
+        publish("revision", CHANNEL, userId + ":" + revision + suffix);
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
@@ -99,14 +101,19 @@ class MessagingRedisSignals implements UserStreamNotice {
     }
 
     void receiveRevision(String payload) {
-        if (payload.length() < 38 || payload.length() > 57 || payload.indexOf(':') != 36) return;
+        if (payload.length() < 38 || payload.length() > 93 || payload.charAt(36) != ':') return;
         try {
             UUID userId = UUID.fromString(payload.substring(0, 36));
             boolean invalidateHistory = payload.endsWith("!");
-            int end = invalidateHistory ? payload.length() - 1 : payload.length();
+            int separator = payload.indexOf(':', 37);
+            int end = separator >= 0 ? separator : payload.length() - (invalidateHistory ? 1 : 0);
             long revision = Long.parseLong(payload.substring(37, end));
+            UUID conversationId = null;
+            if (!invalidateHistory && separator >= 0 && payload.length() - separator == 37) {
+                conversationId = UUID.fromString(payload.substring(separator + 1));
+            }
             if (revision > 0) observe("revision", received.tryEmitNext(new Signal(userId,
-                    new LiveRevision(revision, invalidateHistory))));
+                    new LiveRevision(revision, invalidateHistory, conversationId))));
         } catch (IllegalArgumentException ignored) {
             // Malformed hints never contribute to a user's durable stream position.
         }
