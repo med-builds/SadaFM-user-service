@@ -44,7 +44,6 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
     void committedMessagesReachBothAuthenticatedSocketsAndCanBeReadImmediately(TestReporter reporter) throws Exception {
         register(SENDER);
         register(RECIPIENT);
-        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), RECIPIENT);
         var started = startChat(SENDER, Map.of("recipientId", id(RECIPIENT),
                 "clientMessageId", UUID.randomUUID(), "text", "Request"));
         var conversation = started.get("conversationId");
@@ -84,7 +83,6 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
     void mutePropagatesToBothAuthenticatedSessionsOfTheCurrentMember() throws Exception {
         register(SENDER);
         register(RECIPIENT);
-        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), RECIPIENT);
         var started = startChat(SENDER, Map.of("recipientId", id(RECIPIENT),
                 "clientMessageId", UUID.randomUUID(), "text", "Request"));
         var conversation = CHAT + "/" + started.get("conversationId");
@@ -130,7 +128,6 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
         register(SENDER);
         register(RECIPIENT);
         register(outsider);
-        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), RECIPIENT);
         var initial = startChat(SENDER, Map.of("recipientId", id(RECIPIENT),
                 "clientMessageId", UUID.randomUUID(), "text", "Initial"));
         var conversation = initial.get("conversationId");
