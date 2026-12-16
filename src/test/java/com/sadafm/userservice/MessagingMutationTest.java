@@ -39,20 +39,20 @@ class MessagingMutationTest extends ApiTestBase {
         var message = path(sent.conversationId(), sent.message().id());
         assertEquals(true, get(message + "/actions", "alex").get("canEdit"));
         assertEquals(false, get(message + "/actions", "sam").get("canEdit"));
-        assertStatus(HttpStatus.NOT_FOUND, () -> patch(message, "sam", Map.of("text", "No")));
+        assertStatus(HttpStatus.NOT_FOUND, () -> editChat(message, "sam", Map.of("text", "No")));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(message + "/actions", "outsider"));
 
-        var edited = patch(message, "alex", Map.of("text", "Revised"));
+        var edited = editChat(message, "alex", Map.of("text", "Revised"));
         String firstVersion = (String) edited.get("editedAt");
         assertNotNull(firstVersion);
         assertEquals("Revised", conversations.history(id("sam"), sent.conversationId(), 20, null).messages().getFirst().text());
         assertEquals("Revised", conversations.start(id("alex"), request).message().text());
         assertStatus(HttpStatus.CONFLICT, () -> startChat("alex", Map.of(
                 "recipientId", id("sam"), "clientMessageId", request.clientMessageId(), "text", "Revised")));
-        assertStatus(HttpStatus.CONFLICT, () -> patch(message, "alex", Map.of("text", "Stale edit")));
+        assertStatus(HttpStatus.CONFLICT, () -> editChat(message, "alex", Map.of("text", "Stale edit")));
         assertEquals(firstVersion, get(message + "/actions", "alex").get("editedAt"));
 
-        var next = patch(message, "alex", Map.of("text", "Second revision", "expectedEditedAt", firstVersion));
+        var next = editChat(message, "alex", Map.of("text", "Second revision", "expectedEditedAt", firstVersion));
         assertNotEquals(firstVersion, next.get("editedAt"));
         assertEquals(1, count("SELECT count(*) FROM user_service.messaging_event_outbox WHERE kind = 'MESSAGE_CREATED' AND user_id = ?", id("sam")));
 
@@ -66,7 +66,7 @@ class MessagingMutationTest extends ApiTestBase {
         });
         assertEquals(false, get(message + "/actions", "alex").get("canEdit"));
         assertStatus(HttpStatus.FORBIDDEN,
-                () -> patch(message, "alex", Map.of("text", "Expired edit", "expectedEditedAt", next.get("editedAt"))));
+                () -> editChat(message, "alex", Map.of("text", "Expired edit", "expectedEditedAt", next.get("editedAt"))));
     }
 
     @Test
@@ -76,9 +76,9 @@ class MessagingMutationTest extends ApiTestBase {
         var conversation = sent.conversationId();
         var textPath = path(conversation, sent.message().id());
         assertEquals(1, unread("sam"));
-        assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.DELETE(textPath + "/for-everyone"), "sam"));
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(textPath + "/for-me"), "sam").getStatus());
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(textPath + "/for-me"), "sam").getStatus());
+        assertStatus(HttpStatus.NOT_FOUND, () -> messageMutation(textPath, "sam", "DELETE_FOR_EVERYONE", null, null));
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(textPath, "sam", "DELETE_FOR_ME", null, null).getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(textPath, "sam", "DELETE_FOR_ME", null, null).getStatus());
         assertEquals(0, unread("sam"));
         assertTrue(conversations.history(id("sam"), conversation, 20, null).messages().isEmpty());
         assertEquals("Hello", conversations.history(id("alex"), conversation, 20, null).messages().getFirst().text());
@@ -89,8 +89,8 @@ class MessagingMutationTest extends ApiTestBase {
         var voicePath = path(conversation, voice.id());
         assertEquals(HttpStatus.OK, send(HttpRequest.GET(voicePath + "/voice"), "sam").getStatus());
         assertEquals(1, unread("sam"));
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(voicePath + "/for-everyone"), "alex").getStatus());
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(voicePath + "/for-everyone"), "alex").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(voicePath, "alex", "DELETE_FOR_EVERYONE", null, null).getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(voicePath, "alex", "DELETE_FOR_EVERYONE", null, null).getStatus());
         assertEquals(0, unread("sam"));
         var tombstone = conversations.history(id("sam"), conversation, 20, null).messages().getFirst();
         assertNotNull(tombstone.deletedAt());
@@ -110,12 +110,12 @@ class MessagingMutationTest extends ApiTestBase {
         var hidden = conversations.send(alex, thread, new SendMessageRequest(UUID.randomUUID(), "Hide me")).message();
         var remaining = conversations.send(alex, thread, new SendMessageRequest(UUID.randomUUID(), "Keep unread")).message();
         assertEquals(2, unread("sam"));
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, hidden.id()) + "/for-me"), "sam").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(path(thread, hidden.id()), "sam", "DELETE_FOR_ME", null, null).getStatus());
         assertEquals(1, unread("sam"));
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, hidden.id()) + "/for-everyone"), "alex").getStatus());
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, first.message().id()) + "/for-everyone"), "alex").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(path(thread, hidden.id()), "alex", "DELETE_FOR_EVERYONE", null, null).getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(path(thread, first.message().id()), "alex", "DELETE_FOR_EVERYONE", null, null).getStatus());
         assertEquals(1, unread("sam"));
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, remaining.id()) + "/for-me"), "alex").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, messageMutation(path(thread, remaining.id()), "alex", "DELETE_FOR_ME", null, null).getStatus());
         assertEquals(1, unread("sam"));
         assertEquals(0, unread("alex"));
     }

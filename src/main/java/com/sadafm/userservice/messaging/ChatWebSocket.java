@@ -146,11 +146,11 @@ class ChatWebSocket {
                 case UNREACT -> ack(session, id, conversations.removeReaction(user, thread(command), message(command)));
                 case DELETE_FOR_ME -> {
                     conversations.deleteForMe(user, thread(command), message(command));
-                    ack(session, id, Map.of());
+                    reply(session, id, HttpResponse.noContent());
                 }
                 case DELETE_FOR_EVERYONE -> {
                     conversations.deleteForEveryone(user, thread(command), message(command));
-                    ack(session, id, Map.of());
+                    reply(session, id, HttpResponse.noContent());
                 }
                 case CATCH_UP, WATCH -> {
                     if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();

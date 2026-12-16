@@ -75,9 +75,9 @@ class MessagingReactionApiTest extends ApiTestBase {
         assertEquals(before.unreadCount(), after.unreadCount());
         assertEquals(before.lastActivityAt(), after.lastActivityAt());
         assertEquals(notices, interruptionCount(target.messageId()));
-        var response = send(HttpRequest.PUT(target.path(), Map.of("emoji", "🔥")), ALICE);
+        var response = messageMutation(target.path(), ALICE, "REACT", "reaction", Map.of("emoji", "🔥"));
         assertEquals(HttpStatus.OK, response.getStatus());
-        assertEquals("private, no-store", response.getHeaders().get(HttpHeaders.CACHE_CONTROL));
+        assertEquals("private, no-store", send(HttpRequest.GET(CHAT + "/" + target.conversationId() + "/messages"), ALICE).getHeaders().get(HttpHeaders.CACHE_CONTROL));
     }
 
     @Test
@@ -162,11 +162,11 @@ class MessagingReactionApiTest extends ApiTestBase {
     }
 
     private Map<String, Object> putReaction(Target target, String actor, String emoji) {
-        return http.retrieve(withDpop(HttpRequest.PUT(target.path(), Map.of("emoji", emoji)), actor), MAP);
+        return messageMutation(target.path(), actor, "REACT", "reaction", Map.of("emoji", emoji)).getBody().orElseThrow();
     }
 
     private Map<String, Object> removeReaction(Target target, String actor) {
-        return http.retrieve(withDpop(HttpRequest.DELETE(target.path()), actor), MAP);
+        return messageMutation(target.path(), actor, "UNREACT", null, null).getBody().orElseThrow();
     }
 
     private static Map<?, ?> reaction(Map<String, Object> response, String emoji) {

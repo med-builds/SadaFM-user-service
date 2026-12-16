@@ -10,13 +10,14 @@ No profile age field or proof of age is used by this feature. The original Flywa
 ### Private messaging transport
 
 When messaging is enabled, the authenticated WebSocket at
-`/api/v1/messaging/socket` is the only transport for text sends, starts, read
+`/ws/chat` is the only transport for text sends, starts, read
 watermarks, notification activity and live messaging revisions/notices.
 REST continues to serve initial inbox, paginated history and catch-up, media,
-privacy, requests and mutation operations. Ordinary notifications retain SSE.
+privacy, requests and message action discovery. Mutations are socket commands. Ordinary notifications retain SSE.
 
 Commands carry a UUID `requestId` and an `operation`. `START`, `SEND`, `READ`
-and `ACTIVITY` use the corresponding nested request record. `WATCH` takes a
+and `ACTIVITY` use the corresponding nested request record. `EDIT`, `REACT`,
+`UNREACT`, `DELETE_FOR_ME` and `DELETE_FOR_EVERYONE` use `messageId` and, for edits or reactions, the `edit` or `reaction` request record. `WATCH` takes a
 conversationId and afterSequence. Revision frames may include authorized message
 updates; notice frames carry metadata only. `PING` refreshes presence and returns
 the durable revision so clients can detect missed events. Reconnect using the

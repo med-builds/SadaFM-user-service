@@ -57,29 +57,29 @@ class MessagingRichActionsTest extends ApiTestBase {
         var patch = new LinkedHashMap<String, Object>();
         patch.put("text", "Edited phrase");
         patch.put("expectedEditedAt", null);
-        assertNotNull(patch(messages + "/" + original, ALICE, patch).get("editedAt"));
+        assertNotNull(editChat(messages + "/" + original, ALICE, patch).get("editedAt"));
         assertEquals("Edited phrase", quote(messages, BOB, reply).get("text"));
         assertEquals(original, messageId(sendChat(chat, ALICE, originalDraft)));
         assertEquals(reply, messageId(sendChat(chat, BOB, replyDraft)));
 
         var unreadBefore = get(CHAT + "/unread-summary", BOB);
         var reaction = messages + "/" + original + "/reaction";
-        assertEquals(HttpStatus.OK, send(HttpRequest.PUT(reaction, Map.of("emoji", "👍")), BOB).getStatus());
+        assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "REACT", "reaction", Map.of("emoji", "👍")).getStatus());
         assertEquals(unreadBefore, get(CHAT + "/unread-summary", BOB));
-        assertEquals(HttpStatus.OK, send(HttpRequest.DELETE(reaction), BOB).getStatus());
+        assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "UNREACT", null, null).getStatus());
 
         assertEquals(HttpStatus.NO_CONTENT,
-                send(HttpRequest.DELETE(messages + "/" + original + "/for-me"), BOB).getStatus());
+                messageMutation(messages + "/" + original, BOB, "DELETE_FOR_ME", null, null).getStatus());
         var unavailable = quote(messages, BOB, reply);
         assertEquals(false, unavailable.get("available"));
         assertNull(unavailable.get("text"));
         assertNull(unavailable.get("senderId"));
         assertEquals("Edited phrase", quote(messages, ALICE, reply).get("text"));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(messages + "/" + original + "/context", BOB));
-        assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.PUT(reaction, Map.of("emoji", "👏")), BOB));
+        assertStatus(HttpStatus.NOT_FOUND, () -> messageMutation(reaction, BOB, "REACT", "reaction", Map.of("emoji", "👏")));
 
         assertEquals(HttpStatus.NO_CONTENT,
-                send(HttpRequest.DELETE(messages + "/" + original + "/for-everyone"), ALICE).getStatus());
+                messageMutation(messages + "/" + original, ALICE, "DELETE_FOR_EVERYONE", null, null).getStatus());
         assertEquals(false, quote(messages, ALICE, reply).get("available"));
     }
 
