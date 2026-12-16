@@ -77,8 +77,10 @@ class MessagingRedisSignalsTest {
         try {
             signals.receiveRevision(user + ":12:" + conversation);
             signals.receiveRevision(user + ":13!");
+            signals.receiveRevision(user + ":14:" + conversation + "~");
             assertEquals(List.of(new MessagingSync.LiveRevision(12, false, conversation),
-                    new MessagingSync.LiveRevision(13, true, null)), received);
+                    new MessagingSync.LiveRevision(13, true, null),
+                    new MessagingSync.LiveRevision(14, false, null, conversation)), received);
             assertEquals(List.of(), excluded);
         } finally {
             subscriber.dispose();
