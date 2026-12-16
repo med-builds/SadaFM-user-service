@@ -1173,7 +1173,6 @@ public class MessagingService {
                   JOIN user_service.conversation_member me ON me.conversation_id = c.id AND me.user_id = ?
                   JOIN user_service.users sender ON sender.id = m.sender_id AND sender.status = 'ACTIVE'
                   JOIN user_service.users recipient ON recipient.id = me.user_id AND recipient.status = 'ACTIVE'
-                  JOIN user_service.messaging_account_policy policy ON policy.user_id = me.user_id
                  WHERE m.id = ?
                    AND m.sender_id <> me.user_id
                    AND NOT EXISTS (
@@ -1181,11 +1180,6 @@ public class MessagingService {
                      WHERE (block.blocker_id = me.user_id AND block.blocked_id = m.sender_id)
                         OR (block.blocked_id = me.user_id AND block.blocker_id = m.sender_id)
                    )
-                   AND (policy.contact_policy = 'ALLOW_REQUESTS' OR (policy.contact_policy = 'MUTUALS'
-                     AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
-                                 WHERE f.follower_id = me.user_id AND f.following_id = m.sender_id)
-                     AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
-                                 WHERE f.follower_id = m.sender_id AND f.following_id = me.user_id)))
                    AND m.type IN ('TEXT', 'GIF', 'VOICE')
                    AND m.deleted_at IS NULL
                    AND m.created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
