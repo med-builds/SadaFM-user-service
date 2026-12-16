@@ -160,7 +160,14 @@ class MessagingRedisSignals implements UserStreamNotice {
 
         void emit(UUID userId, T value) {
             var group = groups.get(userId);
-            observe(kind, group == null ? Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER : group.sink.tryEmitNext(value));
+            if (group == null) {
+                observe(kind, Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER);
+                return;
+            }
+            // Native listeners can execute concurrently. Serialize emissions only for this account.
+            synchronized (group) {
+                observe(kind, group.sink.tryEmitNext(value));
+            }
         }
     }
 

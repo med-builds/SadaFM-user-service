@@ -238,6 +238,13 @@ public class ConversationService {
         }
     }
 
+    /** Typing is ephemeral, but obeys the same membership, block and contact-policy rules as sends. */
+    public UUID typingRecipient(UUID userId, UUID conversationId) {
+        UUID peer = store.findActivePeer(conversationId, userId).orElseThrow(ConversationService::conversationNotFound);
+        requireCanReceive(userId, peer, false);
+        return peer;
+    }
+
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
         return details(userId, findMember(conversationId, userId));
     }
