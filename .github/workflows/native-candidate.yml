@@ -2,7 +2,25 @@ name: Optimized native candidate
 
 on:
   push:
-    branches: [migration/optimized-native]
+    branches: [main, migration/optimized-native]
+    paths:
+      - 'Dockerfile.native'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'src/**'
+      - '.github/workflows/native-candidate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile.native'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'src/**'
+      - '.github/workflows/native-candidate.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,7 +43,7 @@ jobs:
       - name: Verify executable and collect image metadata
         run: |
           docker image inspect sadafm-user-native:ci --format '{{json .Config.Entrypoint}} {{.Size}}' | tee native-image-info.txt
-          docker run --rm --entrypoint /bin/sh sadafm-user-native:ci -ec 'test -x /home/app/application; ! command -v java; ldd /home/app/application; ffmpeg -version; ffprobe -version' >> native-image-info.txt
+          docker run --rm --entrypoint /bin/sh sadafm-user-native:ci -ec 'test -x /home/app/application; if command -v java; then exit 1; fi; ldd /home/app/application; ffmpeg -version; ffprobe -version' >> native-image-info.txt
       - name: Start isolated backing services
         run: |
           docker network create native-ci

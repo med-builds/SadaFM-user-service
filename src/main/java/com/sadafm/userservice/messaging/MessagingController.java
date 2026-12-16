@@ -19,22 +19,20 @@ import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
-import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.http.*;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpResponse;
-import io.micronaut.http.annotation.*;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
-import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
-import io.micronaut.http.annotation.Patch;
+import io.micronaut.http.annotation.Part;
 import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Put;
@@ -54,6 +52,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -79,18 +78,20 @@ class MessagingController {
     private final VoiceAudioValidator audioValidator;
     private final VoiceWaveform waveformCodec;
 
-    MessagingController(MessagingService conversations, MessageSendAdmission admission,
-                                KlipyLookup klipy, VoiceWaveform waveformCodec,
-                                @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
-                                @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
-                                @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
+    MessagingController(
+            MessagingService conversations,
+            MessageSendAdmission admission,
+            KlipyLookup klipy,
+            VoiceWaveform waveformCodec,
+            @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
+            @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
+            @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
         this.conversations = conversations;
         this.admission = admission;
         this.waveformCodec = waveformCodec;
         this.klipy = klipy;
         this.audioValidator = new VoiceAudioValidator(voiceEnabled, ffprobe, ffmpeg);
     }
-
 
     @Get("/conversations")
     HttpResponse<ConversationInboxResponse> inbox(
@@ -227,13 +228,15 @@ class MessagingController {
 
     @Get("/conversations/media-capabilities")
     HttpResponse<Capabilities> capabilities() {
-        return HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true, true, true, true));
+        return HttpResponse.ok(new Capabilities(
+                klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES,
+                true, true, true, true, true, true));
     }
 
     @Post("/conversations/{conversationId}/messages/gif")
     HttpResponse<ConversationMessageResponse> gif(
             @CurrentUser UUID actor, @PathVariable UUID conversationId, @Body @Valid GifRequest request) {
-        var candidate = new MessagePayload("GIF", null, request.providerId(), null, null, null, null, null)
+        var candidate = MessagePayload.gifReference(request.providerId())
                 .replyingTo(request.replyToMessageId());
         var prepared = conversations.prepareSend(actor, conversationId, request.clientMessageId(), candidate);
         return admission.send(actor, prepared, klipy::available,
@@ -270,7 +273,7 @@ class MessagingController {
             String mime = file.getContentType().map(MediaType::getName).orElse("").toLowerCase(Locale.ROOT);
             if (!matchesHeader(mime, audio)) return HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(audio));
-            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime, samples)
+            var body = MessagePayload.voice(digest, durationMs, mime, samples)
                     .replyingTo(replyToMessageId);
             var prepared = conversations.prepareSend(actor, conversationId, clientMessageId, body);
             return admission.send(actor, prepared, audioValidator::available,

@@ -8,21 +8,27 @@ import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Id;
 import io.micronaut.data.annotation.MappedEntity;
+import io.micronaut.data.annotation.TypeDef;
+import io.micronaut.data.model.DataType;
 import io.micronaut.serde.annotation.Serdeable;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Immutable messaging state, SQL projections and transport records. */
 public final class MessagingModels {
     private MessagingModels() {}
 
-    public record VoiceMedia(byte[] bytes, String mediaType) {}
+    @Introspected
+    public record VoiceMedia(@TypeDef(type = DataType.BYTE_ARRAY) byte[] bytes, String mediaType) {}
 
     @MappedEntity(value = "conversation", schema = UserConstants.SCHEMA)
     public record Conversation(
@@ -44,15 +50,24 @@ public final class MessagingModels {
             @Nullable Boolean recipientActive,
             @Nullable MessagingContactPolicy contactPolicy,
             boolean blocked,
-            boolean retryCandidate) {}
+            boolean mutual,
+            boolean retryCandidate,
+            long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {
+        public boolean canReceive(MessagingContactPolicy policy) {
+            return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
+                    (policy == MessagingContactPolicy.MUTUALS && mutual);
+        }
+    }
+
+    public enum MessageKind { TEXT, GIF, VOICE }
 
     /** Validated message metadata; raw private audio is persisted separately. */
-    public record MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+    public record MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
         @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
         @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
         @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
                               @Nullable GifSize gifSize, @Nullable GifSize previewSize) {
@@ -75,32 +90,49 @@ public final class MessagingModels {
             }
         }
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, null, null);
         }
 
         public MessagePayload {
+            Objects.requireNonNull(kind);
             waveform = List.copyOf(waveform);
         }
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, List.of());
         }
 
         public static MessagePayload text(String text) {
-            return new MessagePayload("TEXT", text, null, null, null, null, null, null);
+            return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null);
+        }
+
+        public static MessagePayload gifReference(String reference) {
+            return new MessagePayload(MessageKind.GIF, null, reference, null, null, null, null, null);
+        }
+
+        public static MessagePayload gif(String reference, String url, @Nullable String previewUrl,
+                                         @Nullable String altText, @Nullable GifSize gifSize,
+                                         @Nullable GifSize previewSize) {
+            return new MessagePayload(MessageKind.GIF, null, reference, url, previewUrl, altText,
+                    null, null, List.of(), gifSize, previewSize);
+        }
+
+        public static MessagePayload voice(String digest, int durationMs, String mediaType, List<Double> waveform) {
+            return new MessagePayload(MessageKind.VOICE, null, digest, null, null, null,
+                    durationMs, mediaType, waveform);
         }
 
         public boolean matches(ChatMessageRow row, List<Double> storedWaveform, boolean exactText) {
-            return kind.equals(row.kind()) && exactText
-                && java.util.Objects.equals(reference, row.mediaReference())
-                && java.util.Objects.equals(replyToMessageId, row.replyToMessageId())
-                && java.util.Objects.equals(durationMs, row.durationMs())
-                && java.util.Objects.equals(mediaType, row.mediaType())
+            return kind.name().equals(row.kind()) && exactText
+                && Objects.equals(reference, row.mediaReference())
+                && Objects.equals(replyToMessageId, row.replyToMessageId())
+                && Objects.equals(durationMs, row.durationMs())
+                && Objects.equals(mediaType, row.mediaType())
                 && waveform.equals(storedWaveform);
         }
     }
@@ -151,6 +183,12 @@ public final class MessagingModels {
 
     @Introspected
     public record MessageQuoteRow(UUID messageId, UUID senderId, String kind, @Nullable String text) {}
+
+    /** One bounded enrichment result per message/reaction group; a missing quote stays private. */
+    @Introspected
+    public record MessageEnrichment(UUID messageId, @Nullable UUID quoteId, @Nullable UUID quoteSenderId,
+            @Nullable String quoteKind, @Nullable String quoteText, @Nullable String emoji,
+            @Nullable Long reactionCount, @Nullable Boolean reactedByMe) {}
 
     @Introspected
     public record MessageRequestRow(
@@ -295,6 +333,7 @@ public final class MessagingModels {
             @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text,
             @Nullable Instant expectedEditedAt) {}
 
+    @Introspected
     @Serdeable
     public record MessageReactionSummary(String emoji, long count, boolean reactedByMe) {}
 
@@ -417,7 +456,7 @@ public final class MessagingModels {
         public static final int MAX_PAGE_SIZE = 50;
         public static final int MAX_PENDING_REQUESTS = DEFAULT_PAGE_SIZE;
         public static final int MAX_TEXT_LENGTH = 4000;
-        public static final java.time.Duration REQUEST_LIFETIME = java.time.Duration.ofDays(7);
+        public static final Duration REQUEST_LIFETIME = Duration.ofDays(7);
 
         private MessagingConstants() {
         }

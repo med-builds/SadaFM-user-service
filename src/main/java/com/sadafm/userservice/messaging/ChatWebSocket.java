@@ -1,31 +1,31 @@
 package com.sadafm.userservice.messaging;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
-import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync.LiveRevision;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
-import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micronaut.configuration.lettuce.pubsub.RedisPubSubPublisher;
 import io.micronaut.configuration.lettuce.pubsub.annotation.MessageChannel;
 import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
+import io.micronaut.configuration.lettuce.pubsub.annotation.RedisPubSubClient;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Consumes;
+import io.micronaut.http.annotation.Produces;
 import io.micronaut.messaging.annotation.MessageBody;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
@@ -35,7 +35,6 @@ import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.serde.ObjectMapper;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.websocket.CloseReason;
-import io.micronaut.websocket.WebSocketBroadcaster;
 import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnClose;
 import io.micronaut.websocket.annotation.OnMessage;
@@ -43,19 +42,6 @@ import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 import jakarta.inject.Named;
 import jakarta.validation.Validator;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.time.Instant;
-import java.util.Date;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 import org.zalando.problem.ThrowableProblem;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
@@ -64,9 +50,25 @@ import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
+
 /** Authenticated, account-scoped messaging transport. */
 @ServerWebSocket("/ws/chat")
-@RedisListener
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
@@ -74,23 +76,24 @@ class ChatWebSocket {
     private static final String SUBSCRIPTION = "messaging.subscription";
     private static final String LAST_PING = "messaging.last-ping";
     private static final String LAST_TYPING = "messaging.last-typing";
-    private static final String ACCOUNT = "messaging.account";
-    private static final String EXPIRY = "messaging.expiry";
     private static final String WATCH = "messaging.watch";
-    private static final String TYPING_CHANNEL = "sadafm:messaging:typing:v1";
+    private static final Duration PING_INTERVAL = Duration.ofSeconds(20);
+    private static final Duration TYPING_INTERVAL = Duration.ofSeconds(3);
+    private static final Duration TYPING_TTL = Duration.ofSeconds(5);
+    private static final long PRESENCE_TTL_SECONDS = 60;
     private final MessagingService conversations;
     private final MessageSendAdmission admission;
     private final MessagingActivity activity;
     private final StatefulRedisConnection<String, String> redis;
     private final MessagingSync revisions;
     private final Validator validator;
-    private final RedisPubSubPublisher publisher;
-    private final WebSocketBroadcaster broadcaster;
+    private final MessagingRedisSignals signals;
     private final Scheduler worker;
+    private final ConcurrentHashMap<DeliveryKey, FutureTask<ChatMessageUpdatesResponse>> inFlight = new ConcurrentHashMap<>();
 
     ChatWebSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
-                    RedisPubSubPublisher publisher, WebSocketBroadcaster broadcaster,
+                    MessagingRedisSignals signals,
                     @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.conversations = conversations;
         this.admission = admission;
@@ -98,8 +101,7 @@ class ChatWebSocket {
         this.redis = redis;
         this.revisions = revisions;
         this.validator = validator;
-        this.publisher = publisher;
-        this.broadcaster = broadcaster;
+        this.signals = signals;
         this.worker = Schedulers.fromExecutor(executor);
     }
 
@@ -107,8 +109,6 @@ class ChatWebSocket {
     void open(WebSocketSession session, Authentication authentication) {
         if (!authorized(session, authentication)) return;
         UUID user = UUID.fromString(authentication.getName());
-        session.put(ACCOUNT, user);
-        session.put(EXPIRY, expiry(authentication));
         presence(user);
         session.put(LAST_PING, System.nanoTime());
         var watch = new WatchState();
@@ -117,14 +117,23 @@ class ChatWebSocket {
         // slow consumers; the durable revision in PING detects a dropped final hint.
         var subscription = Disposables.composite();
         session.put(SUBSCRIPTION, subscription);
-        subscription.add(revisions.liveRevisions(user).publishOn(worker, 1)
+        subscription.add(signals.liveRevisions(user).publishOn(worker, 1)
                 .subscribe(revision -> deliverRevision(session, authentication, user, watch, revision),
                         failure -> session.close(CloseReason.INTERNAL_ERROR)));
-        subscription.add(revisions.liveNotices(user).subscribe(notice -> {
-            if (authorized(session, authentication)) emit(session, Map.of("type", "notice", "body", notice));
+        subscription.add(signals.liveEphemeral(user).subscribe(event -> {
+            if (!authorized(session, authentication)) return;
+            switch (event) {
+                case MessagingRedisSignals.Notice notice -> emit(session, Map.of("type", "notice", "body", notice.value()));
+                case MessagingRedisSignals.Typing typing -> {
+                    if (typing.expiresAt() > Instant.now().getEpochSecond()) {
+                        emit(session, Map.of("type", "typing", "conversationId", typing.conversationId(),
+                                "senderId", typing.senderId(), "expiresAt", typing.expiresAt()));
+                    }
+                }
+            }
         }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
         if (!session.isOpen()) subscription.dispose();
-        else emit(session, Map.of("type", "ready", "revision", revisions.revision(user)));
+        else emit(session, new ReadyFrame("ready", revisions.revision(user)));
     }
 
     @OnMessage(maxPayloadLength = 32768)
@@ -139,100 +148,126 @@ class ChatWebSocket {
         try {
             switch (command.operation()) {
                 case START -> reply(session, id, admission.startText(user, validate(command.start())));
-                case SEND -> reply(session, id, admission.sendText(user, thread(command), validate(command.send())));
-                case READ -> ack(session, id, conversations.advanceRead(user, thread(command), validate(command.read())));
-                case EDIT -> ack(session, id, conversations.edit(user, thread(command), message(command), validate(command.edit())));
-                case REACT -> ack(session, id, conversations.putReaction(user, thread(command), message(command), validate(command.reaction()).emoji()));
-                case UNREACT -> ack(session, id, conversations.removeReaction(user, thread(command), message(command)));
+                case SEND -> reply(session, id, admission.sendText(user, conversationId(command), validate(command.send())));
+                case READ -> ack(session, id, conversations.advanceRead(user, conversationId(command), validate(command.read())));
+                case EDIT -> ack(session, id, conversations.edit(user, conversationId(command), messageId(command), validate(command.edit())));
+                case REACT -> ack(session, id, conversations.putReaction(user, conversationId(command), messageId(command), validate(command.reaction()).emoji()));
+                case UNREACT -> ack(session, id, conversations.removeReaction(user, conversationId(command), messageId(command)));
                 case DELETE_FOR_ME -> {
-                    conversations.deleteForMe(user, thread(command), message(command));
+                    conversations.deleteForMe(user, conversationId(command), messageId(command));
                     reply(session, id, HttpResponse.noContent());
                 }
                 case DELETE_FOR_EVERYONE -> {
-                    conversations.deleteForEveryone(user, thread(command), message(command));
+                    conversations.deleteForEveryone(user, conversationId(command), messageId(command));
                     reply(session, id, HttpResponse.noContent());
                 }
-                case CATCH_UP, WATCH -> {
-                    if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
-                    UUID conversation = thread(command);
-                    var watch = session.get(WATCH, WatchState.class).orElseThrow();
-                    var cursor = new WatchCursor(conversation, command.afterSequence());
-                    boolean watching = command.operation() == Operation.WATCH;
-                    // Register before the read, so a concurrent commit cannot fall between
-                    // the initial page and subscription. Overlap is harmless: sequence IDs deduplicate it.
-                    if (watching) watch.cursor.set(cursor);
-                    try {
-                        var page = conversations.newerMessages(user, conversation,
-                                MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
-                        if (watching && !page.hasMore()) watch.cursor.compareAndSet(cursor,
-                                new WatchCursor(conversation, lastSequence(page, cursor.sequence())));
-                        ack(session, id, page);
-                    } catch (RuntimeException failure) {
-                        if (watching) watch.cursor.compareAndSet(cursor, null);
-                        throw failure;
-                    }
-                }
+                case CATCH_UP, WATCH -> catchUp(session, user, id, command);
                 case UNWATCH -> {
                     session.get(WATCH, WatchState.class).ifPresent(watch -> watch.cursor.set(null));
                     ack(session, id, Map.of());
                 }
                 case INBOX -> ack(session, id, conversations.inbox(user, MessagingConstants.DEFAULT_PAGE_SIZE, null, null));
-                case TYPING -> typing(session, user, thread(command));
+                case TYPING -> typing(session, user, conversationId(command));
                 case ACTIVITY -> {
                     activity.update(user, validate(command.activity()));
                     ack(session, id, Map.of());
                 }
-                case PING -> {
-                    long now = System.nanoTime();
-                    long previous = session.get(LAST_PING, Long.class).orElse(0L);
-                    if (now - previous < 20_000_000_000L) {
-                        emit(session, Map.of("type", "ack", "requestId", id, "status", 429));
-                        return;
-                    }
-                    session.put(LAST_PING, now);
-                    presence(user);
-                    ack(session, id, Map.of("revision", revisions.revision(user)));
-                }
+                case PING -> ping(session, user, id);
             }
         } catch (ThrowableProblem problem) {
-            emit(session, Map.of("type", "ack", "requestId", id, "status", problem.getStatus().getStatusCode(),
-                    "problem", problem.getType().toString()));
+            emit(session, new AckFrame("ack", id, problem.getStatus().getStatusCode(),
+                    null, null, problem.getType().toString()));
         } catch (RuntimeException unavailable) {
             // A failed response never proves that a write did not commit. Retry with the same client ID.
-            emit(session, Map.of("type", "ack", "requestId", id, "status", 503));
+            emit(session, new AckFrame("ack", id, 503, null, null, null));
+        }
+    }
+
+    private void ping(WebSocketSession session, UUID user, UUID id) {
+        long now = System.nanoTime();
+        long previous = session.get(LAST_PING, Long.class).orElse(0L);
+        if (now - previous < PING_INTERVAL.toNanos()) {
+            emit(session, new AckFrame("ack", id, 429, null, null, null));
+            return;
+        }
+        session.put(LAST_PING, now);
+        presence(user);
+        ack(session, id, Map.of("revision", revisions.revision(user)));
+    }
+
+    private void catchUp(WebSocketSession session, UUID user, UUID id, Command command) {
+        if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
+        UUID conversation = conversationId(command);
+        var watch = session.get(WATCH, WatchState.class).orElseThrow();
+        var cursor = new WatchCursor(conversation, command.afterSequence());
+        boolean watching = command.operation() == Operation.WATCH;
+        // Register before the read, so a concurrent commit cannot fall between
+        // the initial page and subscription. Overlap is harmless: sequence IDs deduplicate it.
+        if (watching) watch.cursor.set(cursor);
+        try {
+            var page = conversations.newerMessages(user, conversation,
+                    MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
+            if (watching && !page.hasMore()) watch.cursor.compareAndSet(cursor,
+                    new WatchCursor(conversation, lastSequence(page, cursor.sequence())));
+            ack(session, id, page);
+        } catch (RuntimeException failure) {
+            if (watching) watch.cursor.compareAndSet(cursor, null);
+            throw failure;
         }
     }
 
     private void deliverRevision(WebSocketSession session, Authentication authentication, UUID user,
                                  WatchState watch, MessagingSync.LiveRevision revision) {
         if (!authorized(session, authentication)) return;
-        var frame = new LinkedHashMap<String, Object>();
-        frame.put("type", "revision");
-        frame.put("revision", revision.value());
-        frame.put("invalidateHistory", revision.invalidateHistory());
-        if (revision.conversationId() != null) frame.put("conversationId", revision.conversationId());
+        boolean invalidateHistory = revision.invalidateHistory();
+        ChatMessageUpdatesResponse includedUpdates = null;
 
         var cursor = watch.cursor.get();
         if (cursor != null && !revision.invalidateHistory() && cursor.conversationId().equals(revision.conversationId())) {
             try {
                 // The sender's acknowledgement may contain a reply preview hidden from this viewer.
                 // Use the existing viewer-authorized history query instead of broadcasting that DTO.
-                var updates = conversations.newerMessages(user, cursor.conversationId(),
-                        MessagingConstants.MAX_PAGE_SIZE, cursor.sequence());
+                var updates = sharedUpdates(new DeliveryKey(user, cursor, revision.value()));
                 if (watch.cursor.get() == cursor) {
-                    frame.put("updates", updates);
+                    includedUpdates = updates;
                     if (!updates.hasMore()) watch.cursor.compareAndSet(cursor,
                             new WatchCursor(cursor.conversationId(), lastSequence(updates, cursor.sequence())));
                 }
             } catch (ThrowableProblem denied) {
                 watch.cursor.compareAndSet(cursor, null);
-                frame.put("invalidateHistory", true);
+                invalidateHistory = true;
             } catch (RuntimeException unavailable) {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
-        if (authorized(session, authentication)) emit(session, frame);
+        if (authorized(session, authentication)) {
+            emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
+                    revision.conversationId(), includedUpdates));
+        }
     }
+
+    // Share only overlapping requests for the same authorized viewer, cursor and revision.
+    // Never cache completed private history or use a result for a different account.
+    private ChatMessageUpdatesResponse sharedUpdates(DeliveryKey key) {
+        var task = inFlight.computeIfAbsent(key, request -> new FutureTask<>(() ->
+                conversations.newerMessages(request.userId(), request.cursor().conversationId(),
+                        MessagingConstants.MAX_PAGE_SIZE, request.cursor().sequence())));
+        task.run();
+        try {
+            return task.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while loading live messages", interrupted);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException cause) throw cause;
+            if (failed.getCause() instanceof Error cause) throw cause;
+            throw new IllegalStateException(failed.getCause());
+        } finally {
+            if (task.isDone()) inFlight.remove(key, task);
+        }
+    }
+
+    private record DeliveryKey(UUID userId, WatchCursor cursor, long revision) {}
 
     private static long lastSequence(ChatMessageUpdatesResponse updates, long fallback) {
         return updates.messages().isEmpty() ? fallback : updates.messages().getLast().sequence();
@@ -247,23 +282,11 @@ class ChatWebSocket {
     private void typing(WebSocketSession session, UUID user, UUID conversation) {
         long now = System.nanoTime();
         var previous = session.get(LAST_TYPING, Long.class);
-        if (previous.isPresent() && now - previous.get() < 3_000_000_000L) return;
+        if (previous.isPresent() && now - previous.get() < TYPING_INTERVAL.toNanos()) return;
         session.put(LAST_TYPING, now);
         var recipient = conversations.typingRecipient(user, conversation);
-        publisher.publish(TYPING_CHANNEL, new Typing(recipient, user, conversation,
-                Instant.now().plusSeconds(5).getEpochSecond()));
-    }
-
-    @MessageChannel(TYPING_CHANNEL)
-    void receiveTyping(@MessageBody Typing event) {
-        if (event == null || event.recipientId() == null || event.senderId() == null || event.conversationId() == null
-                || event.expiresAt() <= Instant.now().getEpochSecond()) return;
-        broadcaster.broadcastAsync(Map.of("type", "typing", "conversationId", event.conversationId(),
-                "senderId", event.senderId(), "expiresAt", event.expiresAt()), MediaType.APPLICATION_JSON_TYPE,
-                session -> session.isOpen() && session.isWritable()
-                        && "/ws/chat".equals(session.getRequestURI().getPath())
-                        && session.get(ACCOUNT, UUID.class).filter(event.recipientId()::equals).isPresent()
-                        && session.get(EXPIRY, Instant.class).filter(exp -> exp.isAfter(Instant.now())).isPresent());
+        signals.publishTyping(new MessagingRedisSignals.Typing(recipient, user, conversation,
+                Instant.now().plus(TYPING_TTL).getEpochSecond()));
     }
 
     @OnClose
@@ -273,7 +296,7 @@ class ChatWebSocket {
     }
 
     private void presence(UUID user) {
-        redis.sync().setex("sadafm:messaging:presence:" + user, 60, "1");
+        redis.sync().setex("sadafm:messaging:presence:" + user, PRESENCE_TTL_SECONDS, "1");
     }
 
     private <T> T validate(@Nullable T payload) {
@@ -281,12 +304,12 @@ class ChatWebSocket {
         return payload;
     }
 
-    private static UUID thread(Command command) {
+    private static UUID conversationId(Command command) {
         if (command.conversationId() == null) throw invalid();
         return command.conversationId();
     }
 
-    private static UUID message(Command command) {
+    private static UUID messageId(Command command) {
         if (command.messageId() == null) throw invalid();
         return command.messageId();
     }
@@ -313,21 +336,15 @@ class ChatWebSocket {
     }
 
     private static void reply(WebSocketSession session, UUID id, HttpResponse<?> response) {
-        var frame = new LinkedHashMap<String, Object>();
-        frame.put("type", "ack");
-        frame.put("requestId", id);
-        frame.put("status", response.getStatus().getCode());
-        response.getBody().ifPresent(body -> frame.put("body", body));
-        var retry = response.getHeaders().get(HttpHeaders.RETRY_AFTER);
-        if (retry != null) frame.put("retryAfter", retry);
-        emit(session, frame);
+        emit(session, new AckFrame("ack", id, response.getStatus().getCode(),
+                response.getBody().orElse(null), response.getHeaders().get(HttpHeaders.RETRY_AFTER), null));
     }
 
     private static void ack(WebSocketSession session, UUID id, Object body) {
-        emit(session, Map.of("type", "ack", "requestId", id, "status", 200, "body", body));
+        emit(session, new AckFrame("ack", id, 200, body, null, null));
     }
 
-    private static void emit(WebSocketSession session, Map<String, Object> frame) {
+    private static void emit(WebSocketSession session, Object frame) {
         if (!session.isOpen()) return;
         if (!session.isWritable()) {
             session.close(CloseReason.INTERNAL_ERROR);
@@ -338,10 +355,20 @@ class ChatWebSocket {
         });
     }
 
-    enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
+    @Serdeable
+    record ReadyFrame(String type, long revision) {}
 
     @Serdeable
-    record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record RevisionFrame(String type, long revision, boolean invalidateHistory,
+                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record AckFrame(String type, UUID requestId, int status, @Nullable Object body,
+                    @Nullable String retryAfter, @Nullable String problem) {}
+
+    enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
 
     @Serdeable
     record Command(UUID requestId, Operation operation, @Nullable UUID conversationId,
@@ -357,13 +384,14 @@ class ChatWebSocket {
 class MessagingRedisSignals {
     private static final String CHANNEL = "sadafm:messaging:revision:v1";
     private static final String NOTICE_CHANNEL = "sadafm:messaging:notice:v1";
+    private static final String TYPING_CHANNEL = "sadafm:messaging:typing:v1";
     private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
-    private final UserSignals<MessagingNotice> notices = new UserSignals<>("notice");
-    private final RedisPubSubPublisher publisher;
+    private final UserSignals<Ephemeral> ephemeral = new UserSignals<>("ephemeral");
+    private final MessagingBroker publisher;
     private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
-    MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
+    MessagingRedisSignals(MessagingBroker publisher, ObjectMapper mapper, MeterRegistry metrics) {
         this.mapper = mapper;
         this.metrics = metrics;
         this.publisher = publisher;
@@ -374,7 +402,7 @@ class MessagingRedisSignals {
             String suffix = event.invalidateHistory() ? "!" : event.conversationId() == null ? "" : ":" + event.conversationId();
             return event.userId() + ":" + event.revision() + suffix;
         }).collect(Collectors.joining("\n"));
-        publish("revision", CHANNEL, payload);
+        publish("revision", () -> publisher.revisions(payload));
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
@@ -383,16 +411,17 @@ class MessagingRedisSignals {
 
     void publishNotice(UUID userId, MessagingNotice notice) {
         try {
-            publish("notice", NOTICE_CHANNEL, userId + ":" + mapper.writeValueAsString(notice));
+            var payload = userId + ":" + mapper.writeValueAsString(notice);
+            publish("notice", () -> publisher.notice(payload));
         } catch (IOException failure) {
             record("notice", "encode_failed");
             throw new UncheckedIOException(failure);
         }
     }
 
-    private void publish(String kind, String channel, String payload) {
+    private void publish(String kind, LongSupplier send) {
         try {
-            if (publisher.publishOnConnection(null, channel, Argument.STRING, MediaType.TEXT_PLAIN_TYPE, payload) == 0) record(kind, "no_redis_subscriber");
+            if (send.getAsLong() == 0) record(kind, "no_redis_subscriber");
         } catch (RuntimeException failure) {
             record(kind, "publish_failed");
             throw failure;
@@ -430,18 +459,34 @@ class MessagingRedisSignals {
     @Consumes(MediaType.TEXT_PLAIN)
     @MessageChannel(NOTICE_CHANNEL)
     void receiveNotice(@MessageBody String payload) {
-        if (payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
+        if (payload == null || payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
         try {
             var userId = UUID.fromString(payload.substring(0, 36));
             var notice = mapper.readValue(payload.substring(37), MessagingNotice.class);
-            if (notice != null) notices.emit(userId, notice);
+            if (notice != null) ephemeral.emit(userId, new Notice(notice));
         } catch (IOException | IllegalArgumentException ignored) {
             // Non-durable interruption hints are safe to drop.
         }
     }
 
-    Flux<MessagingNotice> liveNotices(UUID userId) {
-        return notices.stream(userId);
+    sealed interface Ephemeral permits Notice, Typing {}
+    record Notice(MessagingNotice value) implements Ephemeral {}
+    @Serdeable
+    record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) implements Ephemeral {}
+
+    void publishTyping(Typing event) {
+        publisher.typing(event);
+    }
+
+    @MessageChannel(TYPING_CHANNEL)
+    void receiveTyping(@MessageBody Typing event) {
+        if (event == null || event.recipientId() == null || event.senderId() == null || event.conversationId() == null
+                || event.expiresAt() <= Instant.now().getEpochSecond()) return;
+        ephemeral.emit(event.recipientId(), event);
+    }
+
+    Flux<Ephemeral> liveEphemeral(UUID userId) {
+        return ephemeral.stream(userId);
     }
 
     private void observe(String kind, Sinks.EmitResult result) {
@@ -490,4 +535,20 @@ class MessagingRedisSignals {
         // Accessed only inside ConcurrentHashMap.compute for the account.
         private int subscribers;
     }
+}
+
+@RedisPubSubClient
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+interface MessagingBroker {
+    @MessageChannel("sadafm:messaging:revision:v1")
+    @Produces(MediaType.TEXT_PLAIN)
+    long revisions(String payload);
+
+    @MessageChannel("sadafm:messaging:notice:v1")
+    @Produces(MediaType.TEXT_PLAIN)
+    long notice(String payload);
+
+    @MessageChannel("sadafm:messaging:typing:v1")
+    @Produces(MediaType.APPLICATION_JSON)
+    void typing(MessagingRedisSignals.Typing event);
 }

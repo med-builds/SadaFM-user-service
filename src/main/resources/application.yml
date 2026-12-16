@@ -1,4 +1,8 @@
 micronaut:
+  caches:
+    klipy-gifs:
+      maximum-size: 256
+      expire-after-write: 5m
   metrics:
     enabled: true
     binders:

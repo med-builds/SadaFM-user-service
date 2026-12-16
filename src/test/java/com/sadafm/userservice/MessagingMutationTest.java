@@ -1,9 +1,10 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -12,11 +13,17 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.Map;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingMutationTest extends ApiTestBase {
     private static final String BASE = "/api/v1/conversations";
@@ -84,7 +91,7 @@ class MessagingMutationTest extends ApiTestBase {
         assertEquals("Hello", conversations.history(id("alex"), conversation, 20, null).messages().getFirst().text());
 
         var voice = conversations.sendMedia(id("alex"), conversation, UUID.randomUUID(),
-                new MessagePayload("VOICE", null, "immutable-audio", null, null, null, 2_000, "audio/webm"),
+                new MessagePayload(MessageKind.VOICE, null, "immutable-audio", null, null, null, 2_000, "audio/webm"),
                 new byte[]{1, 2, 3}).message();
         var voicePath = path(conversation, voice.id());
         assertEquals(HttpStatus.OK, send(HttpRequest.GET(voicePath + "/voice"), "sam").getStatus());
@@ -137,7 +144,7 @@ class MessagingMutationTest extends ApiTestBase {
         return ((Number) get(BASE + "/unread-summary", who).get("unreadMessages")).intValue();
     }
 
-    private static void assertStatus(HttpStatus status, org.junit.jupiter.api.function.Executable action) {
+    private static void assertStatus(HttpStatus status, Executable action) {
         assertEquals(status, assertThrows(HttpClientResponseException.class, action).getStatus());
     }
 

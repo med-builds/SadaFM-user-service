@@ -1,25 +1,23 @@
 package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
-import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
-import io.micronaut.core.annotation.Nullable;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
-import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.Conversation;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxRow;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationRow;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
 import io.micronaut.data.repository.GenericRepository;
+import io.micronaut.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -28,6 +26,68 @@ import java.util.UUID;
 
 @JdbcRepository(dialect = Dialect.POSTGRES)
 public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
+
+    @Query(value = """
+            SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED') AS invalidate_history,
+                   CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END AS conversation_id
+            FROM user_service.messaging_event_outbox
+            WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT :limit
+            """, nativeQuery = true)
+    List<MessagingOutboxPublisher.Pending> pendingPublications(int limit);
+
+    @Query(value = """
+            DELETE FROM user_service.messaging_event_outbox event
+            USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
+                   WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                   ORDER BY published_at LIMIT 10000) expired
+            WHERE event.user_id = expired.user_id AND event.revision = expired.revision
+            """, nativeQuery = true)
+    int deleteOldPublications();
+
+    @Transactional
+    @Query(value = """
+            WITH next_job AS (
+                SELECT message_id FROM user_service.messaging_interruption_outbox
+                WHERE finished_at IS NULL AND (claimed_until IS NULL OR claimed_until < CURRENT_TIMESTAMP)
+                  AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                ORDER BY created_at, message_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            ), claimed AS (
+                UPDATE user_service.messaging_interruption_outbox j
+                SET claim_id = :claimId, claimed_until = CURRENT_TIMESTAMP + INTERVAL '30 seconds'
+                FROM next_job WHERE j.message_id = next_job.message_id
+                RETURNING j.message_id, j.user_id, j.kind, j.claim_id,
+                    j.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 seconds' AS push_ready,
+                    CAST(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - j.created_at)) * 1000 AS bigint) AS age_ms
+            )
+            SELECT message_id, user_id, kind, claim_id, push_ready, age_ms FROM claimed
+            """, nativeQuery = true)
+    Optional<MessagingNoticePublisher.Job> claimNotice(UUID claimId);
+
+    @Query(value = """
+            UPDATE user_service.messaging_interruption_outbox
+            SET claimed_until = created_at + INTERVAL '2 seconds'
+            WHERE message_id = :messageId AND claim_id = :claimId AND finished_at IS NULL
+            """, nativeQuery = true)
+    int postponeNotice(UUID messageId, UUID claimId);
+
+    @Query(value = """
+            UPDATE user_service.messaging_interruption_outbox SET finished_at = CURRENT_TIMESTAMP
+            WHERE message_id = :messageId AND claim_id = :claimId AND finished_at IS NULL
+            """, nativeQuery = true)
+    int finishNotice(UUID messageId, UUID claimId);
+
+    @Query(value = """
+            DELETE FROM user_service.messaging_interruption_outbox
+            WHERE message_id IN (
+                SELECT message_id FROM user_service.messaging_interruption_outbox
+                WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                ORDER BY created_at LIMIT 10000
+            )
+            """, nativeQuery = true)
+    int deleteOldNotices();
+
+    @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
+    long revision(UUID userId);
 
     @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
             nativeQuery = true)
@@ -122,7 +182,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
     @Query(value = """
             WITH pair AS (
                 SELECT thread.status, CASE WHEN thread.user_low = :senderId
-                    THEN thread.user_high ELSE thread.user_low END AS recipient_id
+                    THEN thread.user_high ELSE thread.user_low END AS recipient_id,
+                       member.last_read_sequence, member.muted_until, member.muted_indefinitely
                 FROM user_service.conversation thread
                 JOIN user_service.conversation_member member ON member.conversation_id = thread.id
                 WHERE thread.id = :conversationId AND member.user_id = :senderId
@@ -133,15 +194,20 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                    EXISTS (SELECT 1 FROM user_service.social_block_pairs block
                            WHERE (block.blocker_id = :senderId AND block.blocked_id = pair.recipient_id)
                               OR (block.blocker_id = pair.recipient_id AND block.blocked_id = :senderId)) AS blocked,
+                   (EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                            WHERE f.follower_id = :senderId AND f.following_id = pair.recipient_id)
+                    AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                            WHERE f.follower_id = pair.recipient_id AND f.following_id = :senderId)) AS mutual,
                    EXISTS (SELECT 1 FROM user_service.message message
                            WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
-                       AS retry_candidate
+                       AS retry_candidate,
+                   pair.last_read_sequence, pair.muted_until, pair.muted_indefinitely
             FROM pair
             LEFT JOIN user_service.users sender ON sender.id = :senderId
             LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id
             LEFT JOIN user_service.messaging_account_policy policy ON policy.user_id = pair.recipient_id
             """, nativeQuery = true)
-    Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId);
+    Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, @Nullable UUID clientMessageId);
 
     @Query(value = """
             INSERT INTO user_service.conversation_member (conversation_id, user_id, last_activity_at)
@@ -226,7 +292,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             SET muted_until = :mutedUntil, muted_indefinitely = :mutedIndefinitely
             WHERE conversation_id = :conversationId AND user_id = :userId
             """, nativeQuery = true)
-    int updateMuteRow(UUID conversationId, UUID userId, @Nullable Instant mutedUntil, boolean mutedIndefinitely);
+    int updateMute(UUID conversationId, UUID userId, @Nullable Instant mutedUntil, boolean mutedIndefinitely);
 
     @Query(value = PENDING_SELECT + """
               AND request.conversation_id = :conversationId
@@ -239,7 +305,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             WHERE conversation_id = :conversationId AND recipient_id = :recipientId AND seen_at IS NULL
               AND status = 'PENDING' AND expires_at > :now
             """, nativeQuery = true)
-    int markRequestSeenRow(UUID recipientId, UUID conversationId, Instant now);
+    int markRequestSeen(UUID recipientId, UUID conversationId, Instant now);
 
     String PENDING_ORDER = " ORDER BY request.expires_at, request.conversation_id LIMIT :limit";
 
@@ -302,14 +368,6 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
         if (insertMembers(conversationId, userLow, userHigh, createdAt) != 2) {
             throw new IllegalStateException("Expected exactly two new conversation members");
         }
-    }
-
-    default boolean markRequestSeen(UUID recipientId, UUID conversationId, Instant now) {
-        return markRequestSeenRow(recipientId, conversationId, now) == 1;
-    }
-
-    default boolean updateMute(UUID conversationId, UUID userId, @Nullable Instant until, boolean indefinitely) {
-        return updateMuteRow(conversationId, userId, until, indefinitely) == 1;
     }
 
     default List<ConversationInboxRow> inbox(UUID userId, @Nullable Instant beforeActivityAt,

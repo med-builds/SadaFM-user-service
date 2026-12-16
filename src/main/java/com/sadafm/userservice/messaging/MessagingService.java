@@ -1,7 +1,5 @@
 package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.ConversationRepository;
-import com.sadafm.userservice.messaging.MessageRepository;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
@@ -21,6 +19,7 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
@@ -40,13 +39,14 @@ import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
+import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
 import com.sadafm.userservice.messaging.MessagingService.MessagingNoticeEligibility;
-import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.messaging.MessagingService.PreparedSend;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
@@ -65,16 +65,20 @@ import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.micronaut.cache.CacheManager;
+import io.micronaut.cache.SyncCache;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.context.event.ApplicationEventPublisher;
+import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.json.tree.JsonNode;
 import io.micronaut.runtime.event.annotation.EventListener;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
@@ -86,25 +90,34 @@ import io.micronaut.transaction.annotation.TransactionalEventListener;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.ObjectWriteContext;
+import tools.jackson.core.json.JsonFactory;
+
 import java.io.IOException;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandlers;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -122,14 +135,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import reactor.core.publisher.Flux;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonToken;
-import tools.jackson.core.ObjectReadContext;
-import tools.jackson.core.ObjectWriteContext;
-import tools.jackson.core.json.JsonFactory;
+import java.util.stream.IntStream;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
@@ -203,13 +209,9 @@ public class MessagingService {
 
     @Transactional
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
-        var preflight = store.findSendPreflight(conversationId, senderId, clientMessageId)
-                .orElseThrow(MessagingService::conversationNotFound);
+        var preflight = access(conversationId, senderId, clientMessageId);
         UUID recipientId = preflight.recipientId();
-        requireActive(preflight.senderActive());
-        requireActive(preflight.recipientActive());
-        requireCanReceive(senderId, recipientId, preflight.contactPolicy());
-        rejectBlock(preflight.blocked());
+        requireSendAuthorization(preflight, preflight.contactPolicy());
 
         ConversationStatus status = preflight.status();
         requireMediaConversation(status, body);
@@ -238,7 +240,7 @@ public class MessagingService {
     @Transactional
     public ConversationMessageResponse sendMedia(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                  MessagePayload body, @Nullable byte[] bytes) {
-        if (!"GIF".equals(body.kind()) && !"VOICE".equals(body.kind())) {
+        if (body.kind() == MessageKind.TEXT) {
             throw ProblemType.INVALID_INPUT.because("Unsupported media");
         }
         return sendToMember(senderId, conversationId, clientMessageId, body, bytes);
@@ -246,25 +248,17 @@ public class MessagingService {
 
     @Transactional
     public VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId) {
-        requireActiveUsers(actorId);
-        ConversationRow conversation = findMember(conversationId, actorId);
-        UUID peer = conversation.otherParticipant(actorId);
-        conversation = lockMember(conversationId, actorId, peer);
-        requireActiveUsers(actorId, peer);
-        requireNotBlocked(actorId, peer);
-        if (conversation.status() != ConversationStatus.ACTIVE
-                || !messages.isMessageVisible(conversationId, actorId, messageId)) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
-        }
-        return writes.readVoice(messageId)
+        var state = lockedAccess(actorId, conversationId);
+        if (state.status() != ConversationStatus.ACTIVE) throw notFound();
+        return messages.findVisibleVoice(conversationId, actorId, messageId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
     private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                       MessagePayload body, @Nullable byte[] bytes) {
-        requireActiveUsers(senderId);
-        var before = findMember(conversationId, senderId);
-        UUID recipientId = before.otherParticipant(senderId);
+        var before = access(conversationId, senderId, null);
+        requireActive(before.senderActive());
+        UUID recipientId = before.recipientId();
         pairGuard.lockWithinTransaction(senderId, recipientId);
 
         // Lock the recipient's policy before taking the authoritative send snapshot.
@@ -272,11 +266,9 @@ public class MessagingService {
         var current = store.findSendPreflight(conversationId, senderId, clientMessageId)
                 .filter(state -> recipientId.equals(state.recipientId()))
                 .orElseThrow(MessagingService::conversationNotFound);
-        requireActive(current.senderActive());
-        requireActive(current.recipientActive());
-        requireCanReceive(senderId, recipientId, policy);
-        rejectBlock(current.blocked());
-        var conversation = new ConversationRow(before.id(), before.userLow(), before.userHigh(), current.status());
+        requireSendAuthorization(current, policy);
+        var pair = UserPair.of(senderId, recipientId);
+        var conversation = new ConversationRow(conversationId, pair.low(), pair.high(), current.status());
         requireMediaConversation(current.status(), body);
         if (current.retryCandidate()) {
             var retry = findRetriedSend(senderId, conversation, clientMessageId, body);
@@ -298,7 +290,7 @@ public class MessagingService {
     }
 
     private static void requireMediaConversation(ConversationStatus status, MessagePayload body) {
-        if (!"TEXT".equals(body.kind()) && status != ConversationStatus.ACTIVE) {
+        if (body.kind() != MessageKind.TEXT && status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
     }
@@ -314,44 +306,37 @@ public class MessagingService {
 
     /** Typing is ephemeral, but obeys the same membership, block and contact-policy rules as sends. */
     public UUID typingRecipient(UUID userId, UUID conversationId) {
-        UUID peer = store.findActivePeer(conversationId, userId).orElseThrow(MessagingService::conversationNotFound);
-        requireCanReceive(userId, peer, false);
-        return peer;
+        var state = access(conversationId, userId, null);
+        if (state.status() != ConversationStatus.ACTIVE || !Boolean.TRUE.equals(state.senderActive())
+                || !Boolean.TRUE.equals(state.recipientActive()) || state.blocked()) throw conversationNotFound();
+        requireCanReceive(state, state.contactPolicy());
+        return state.recipientId();
     }
 
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
-        return details(userId, findMember(conversationId, userId));
+        var state = visibleAccess(userId, conversationId);
+        var summary = profiles.getSummaries(List.of(state.recipientId())).stream().findFirst()
+                .orElseThrow(MessagingService::conversationNotFound);
+        return new ConversationDetailsResponse(conversationId, state.status(), summary,
+                state.status() == ConversationStatus.ACTIVE && state.canReceive(state.contactPolicy()),
+                state.lastReadSequence(), activeMuteExpiry(state.mutedUntil(), clock.instant()),
+                state.mutedIndefinitely());
     }
 
     public ConversationDetailsResponse withRecipient(UUID userId, UUID recipientId) {
         if (userId.equals(recipientId)) throw conversationNotFound();
         UserPair pair = UserPair.of(userId, recipientId);
-        ConversationRow canonical = store.findByPair(pair.low(), pair.high()).orElseThrow(
-                MessagingService::conversationNotFound);
-        return details(userId, canonical.id());
+        return details(userId, store.findByPair(pair.low(), pair.high())
+                .orElseThrow(MessagingService::conversationNotFound).id());
     }
 
-    private ConversationDetailsResponse details(UUID userId, ConversationRow conversation) {
-        UUID peer = requireVisibleConversation(userId, conversation);
-        var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
-                MessagingService::conversationNotFound);
-        var member = store.findMemberState(conversation.id(), userId).orElseThrow(MessagingService::conversationNotFound);
-        return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
-                conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
-                        store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
-                member.lastReadSequence(), activeMuteExpiry(member.mutedUntil(), clock.instant()),
-                member.mutedIndefinitely());
-    }
-
-    private UUID requireVisibleConversation(UUID userId, ConversationRow conversation) {
-        UUID peer = conversation.otherParticipant(userId);
-        if (conversation.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
-        var active = profiles.activeStatusesFromDatabase(List.of(userId, peer));
-        if (!Boolean.TRUE.equals(active.get(userId)) || !Boolean.TRUE.equals(active.get(peer))
-                || relationships.blockedBetween(userId, peer)) {
-            throw conversationNotFound();
-        }
-        return peer;
+    // Discovery and mute intentionally mask restricted/missing accounts as not found.
+    private SendPreflight visibleAccess(UUID userId, UUID conversationId) {
+        return store.findSendPreflight(conversationId, userId, null)
+                .filter(state -> state.status() != ConversationStatus.RESTRICTED
+                        && Boolean.TRUE.equals(state.senderActive()) && Boolean.TRUE.equals(state.recipientActive())
+                        && !state.blocked())
+                .orElseThrow(MessagingService::conversationNotFound);
     }
 
     public ConversationUnreadSummaryResponse unreadSummary(UUID userId) {
@@ -362,9 +347,8 @@ public class MessagingService {
     @Transactional
     public ConversationMuteResponse updateMute(UUID userId, UUID conversationId, UpdateConversationMuteRequest request) {
         UUID peer = findMember(conversationId, userId).otherParticipant(userId);
-        var conversation = lockMember(conversationId, userId, peer);
-        requireVisibleConversation(userId, conversation);
-        if (conversation.status() != ConversationStatus.ACTIVE) throw conversationNotFound();
+        pairGuard.lockWithinTransaction(userId, peer);
+        if (visibleAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) throw conversationNotFound();
 
         Instant now = clock.instant();
         Instant until = switch (request.duration()) {
@@ -374,7 +358,7 @@ public class MessagingService {
             case INDEFINITE, OFF -> null;
         };
         boolean indefinitely = request.duration() == UpdateConversationMuteRequest.Duration.INDEFINITE;
-        if (!store.updateMute(conversationId, userId, until, indefinitely)) throw conversationNotFound();
+        if (store.updateMute(conversationId, userId, until, indefinitely) != 1) throw conversationNotFound();
         // Refresh this member’s other sessions only. This is sync, not a notification candidate.
         sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
         return new ConversationMuteResponse(until, indefinitely);
@@ -439,22 +423,54 @@ public class MessagingService {
         return new ChatMessageUpdatesResponse(messageResponses(userId, conversationId, page), rows.size() > size);
     }
 
+    /** A single indexed snapshot for membership, active accounts and block state.
+     * The fallback preserves inactive/missing-account errors when membership is absent.
+     */
+    private SendPreflight access(UUID conversationId, UUID userId, @Nullable UUID clientMessageId) {
+        return store.findSendPreflight(conversationId, userId, clientMessageId).orElseThrow(() -> {
+            requireActiveUsers(userId);
+            return conversationNotFound();
+        });
+    }
+
     private void requireHistoryAccess(UUID userId, UUID conversationId) {
-        requireActiveUsers(userId);
-        var conversation = findMember(conversationId, userId);
-        UUID peer = conversation.otherParticipant(userId);
-        requireActiveUsers(peer);
-        requireNotBlocked(userId, peer);
-        if (conversation.status() == ConversationStatus.RESTRICTED) {
-            throw conversationNotFound();
+        requireVisibleAccess(access(conversationId, userId, null));
+    }
+
+    private SendPreflight lockedAccess(UUID userId, UUID conversationId) {
+        var before = access(conversationId, userId, null);
+        requireActive(before.senderActive());
+        pairGuard.lockWithinTransaction(userId, before.recipientId());
+        var current = access(conversationId, userId, null);
+        requireVisibleAccess(current);
+        return current;
+    }
+
+    private static void requireVisibleAccess(SendPreflight state) {
+        requireActive(state.senderActive());
+        requireActive(state.recipientActive());
+        rejectBlock(state.blocked());
+        if (state.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
+    }
+
+    private static void requireSendAuthorization(SendPreflight state, @Nullable MessagingContactPolicy policy) {
+        requireActive(state.senderActive());
+        requireActive(state.recipientActive());
+        requireCanReceive(state, policy);
+        rejectBlock(state.blocked());
+    }
+
+    private static void requireCanReceive(SendPreflight state, @Nullable MessagingContactPolicy policy) {
+        if (!state.canReceive(policy)) {
+            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
     }
 
     public ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID anchorMessageId) {
-        requireVisibleConversation(userId, findMember(conversationId, userId));
+        visibleAccess(userId, conversationId);
         int eachSide = 8;
         var rows = messages.context(conversationId, userId, anchorMessageId, eachSide + 1);
-        var anchorIndex = java.util.stream.IntStream.range(0, rows.size())
+        var anchorIndex = IntStream.range(0, rows.size())
                 .filter(index -> rows.get(index).id().equals(anchorMessageId)).findFirst()
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         boolean earlier = anchorIndex > eachSide;
@@ -502,7 +518,7 @@ public class MessagingService {
         Instant now = clock.instant();
         var pending = store.findVisiblePendingRequest(recipientId, conversationId, now)
                 .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
-        if (pending.seenAt() == null && store.markRequestSeen(recipientId, conversationId, now)) {
+        if (pending.seenAt() == null && store.markRequestSeen(recipientId, conversationId, now) == 1) {
             sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId);
         }
     }
@@ -564,24 +580,15 @@ public class MessagingService {
     public void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request) {
         requireActiveUsers(reporterId);
         // Recipients can explicitly report a received message even after blocking its sender.
-        if (!writes.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
+        if (!messages.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
     }
 
     @Transactional
     public ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
-        requireActiveUsers(userId);
-        ConversationRow before = findMember(conversationId, userId);
-        UUID peer = before.otherParticipant(userId);
-        pairGuard.lockWithinTransaction(userId, peer);
-        ConversationRow current = findMember(conversationId, userId);
-        requireActiveUsers(userId, peer);
-        requireNotBlocked(userId, peer);
-        if (current.status() != ConversationStatus.ACTIVE) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
-        }
-        var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
+        if (lockedAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) throw conversationNotFound();
+        var advance = messages.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(MessagingService::conversationNotFound);
         if (advance.moved()) sync.revisionPersisted();
         return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
@@ -604,7 +611,7 @@ public class MessagingService {
 
         // Under the pair lock, the visible quote also validates the target for this write.
         MessageQuoteRow quote = body.replyToMessageId() == null ? null
-                : messages.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
+                : messages.findQuote(conversation.id(), senderId, body.replyToMessageId())
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
@@ -614,7 +621,7 @@ public class MessagingService {
                         ? conversationNotFound()
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         var message = appended.message();
-        if (bytes != null) writes.saveVoice(message.id(), bytes, body.mediaType());
+        if (bytes != null) requireOneRow(messages.insertVoice(message.id(), bytes, body.mediaType()));
         sync.messagePersisted();
         var inboxUpdate = status == ConversationStatus.ACTIVE
                 ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), appended.senderUnread()) : null;
@@ -644,7 +651,7 @@ public class MessagingService {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
         boolean exactText = message.editedAt() == null
-                ? java.util.Objects.equals(body.text(), message.text())
+                ? Objects.equals(body.text(), message.text())
                 : body.text() != null && messages.matchesOriginalText(message.id(), body.text());
         if (!body.matches(message, waveformCodec.parse(message.waveformJson()), exactText)) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
@@ -777,20 +784,15 @@ public class MessagingService {
         requireNotBlocked(senderId, recipientId);
     }
 
-    private void requireCanReceive(UUID senderId, UUID recipientId) {
-        requireCanReceive(senderId, recipientId, true);
-    }
-
     private void requireCanReceive(UUID senderId, UUID recipientId, boolean locked) {
-        // Only the final command locks the recipient policy, serializing it with changes to that policy.
-        var current = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
-        requireCanReceive(senderId, recipientId, current.map(MessagingAccountPolicy::contactPolicy).orElse(null));
-    }
-
-    private void requireCanReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
-        if (!canReceive(senderId, recipientId, policy)) {
+        if (!canReceive(senderId, recipientId, locked)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
+    }
+
+    private boolean canReceive(UUID senderId, UUID recipientId, boolean locked) {
+        var policy = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
+        return canReceive(senderId, recipientId, policy.map(MessagingAccountPolicy::contactPolicy).orElse(null));
     }
 
     private boolean canReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
@@ -815,12 +817,23 @@ public class MessagingService {
     }
 
     private List<ChatMessageResponse> messageResponses(UUID viewerId, UUID conversationId, List<ChatMessageRow> rows) {
-        var ids = rows.stream().map(ChatMessageRow::replyToMessageId).filter(java.util.Objects::nonNull).distinct().toList();
+        if (rows.isEmpty()) return List.of();
+        var ids = rows.stream().filter(row -> row.deletedAt() == null).map(ChatMessageRow::id).toList();
         var quotes = new HashMap<UUID, MessageQuoteRow>();
-        messages.quotes(conversationId, viewerId, ids).forEach(quote -> quotes.put(quote.messageId(), quote));
-        var visibleMessages = rows.stream().filter(message -> message.deletedAt() == null).map(ChatMessageRow::id).toList();
-        var reactions = writes.summaries(visibleMessages, viewerId);
-        return rows.stream().map(message -> messageResponse(message, quotes.get(message.replyToMessageId()),
+        var reactions = new HashMap<UUID, List<MessageReactionSummary>>();
+        if (!ids.isEmpty()) {
+            for (var item : messages.enrich(conversationId, viewerId, ids)) {
+                if (item.quoteId() != null) {
+                    quotes.putIfAbsent(item.messageId(), new MessageQuoteRow(item.quoteId(),
+                            item.quoteSenderId(), item.quoteKind(), item.quoteText()));
+                }
+                if (item.emoji() != null) {
+                    reactions.computeIfAbsent(item.messageId(), ignored -> new ArrayList<>())
+                            .add(new MessageReactionSummary(item.emoji(), item.reactionCount(), item.reactedByMe()));
+                }
+            }
+        }
+        return rows.stream().map(message -> messageResponse(message, quotes.get(message.id()),
                 reactions.getOrDefault(message.id(), List.of()))).toList();
     }
 
@@ -853,7 +866,7 @@ public class MessagingService {
         var target = findTarget(actor, conversation, message);
         if (target.hidden()) throw notFound();
         boolean own = actor.equals(target.senderId());
-        return new ChatMessageActionsResponse(own && canEdit(target, clock.instant()) && canEditSend(actor, peer, false),
+        return new ChatMessageActionsResponse(own && canEdit(target, clock.instant()) && canReceive(actor, peer, false),
                 true, own && !target.deleted(), target.editedAt());
     }
 
@@ -863,7 +876,7 @@ public class MessagingService {
         var target = findTarget(actor, conversation, message);
         if (!actor.equals(target.senderId()) || target.hidden() || target.deleted()) throw notFound();
         Instant now = clock.instant();
-        if (!canEdit(target, now) || !canEditSend(actor, peer, true)) {
+        if (!canEdit(target, now) || !canReceive(actor, peer, true)) {
             throw ProblemType.MESSAGE_EDIT_NOT_ALLOWED.because("This message can no longer be edited");
         }
         if (!Objects.equals(target.editedAt(), request.expectedEditedAt())) {
@@ -876,7 +889,7 @@ public class MessagingService {
         if (target.editedAt() != null && !editedAt.isAfter(target.editedAt())) {
             editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
         }
-        if (!messages.updateMessageText(conversation, message, actor, request.text(), editedAt)) throw notFound();
+        if (messages.updateMessageText(conversation, message, actor, request.text(), editedAt) != 1) throw notFound();
         sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
         return new EditChatMessageResponse(editedAt);
     }
@@ -912,13 +925,6 @@ public class MessagingService {
         return store.findActivePeer(conversation, actor).orElseThrow(MessagingService::notFound);
     }
 
-    private boolean canEditSend(UUID actor, UUID peer, boolean locked) {
-        var accountPolicy = locked ? store.lockRecipientPolicy(peer) : store.findPolicy(peer);
-        var policy = accountPolicy.map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
-        return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
-                (policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(actor, peer));
-    }
-
     private MessageMutationTarget findTarget(UUID actor, UUID conversation, UUID message) {
         return messages.findMutationTarget(conversation, message, actor).orElseThrow(MessagingService::notFound);
     }
@@ -936,14 +942,14 @@ public class MessagingService {
     public MessageReactionsResponse putReaction(UUID actorId, UUID conversationId, UUID messageId, String emoji) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                writes.putReaction(conversationId, messageId, actorId, emoji));
+                messages.upsertReaction(conversationId, messageId, actorId, emoji) == 1);
     }
 
     @Transactional
     public MessageReactionsResponse removeReaction(UUID actorId, UUID conversationId, UUID messageId) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                writes.removeReaction(conversationId, messageId, actorId));
+                messages.deleteReaction(conversationId, messageId, actorId) == 1);
     }
 
     private UUID authorizeReaction(UUID actor, UUID conversation, UUID message) {
@@ -961,8 +967,7 @@ public class MessagingService {
                 sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
             }
         }
-        return new MessageReactionsResponse(writes.summaries(List.of(messageId), actorId)
-                .getOrDefault(messageId, List.of()));
+        return new MessageReactionsResponse(messages.reactionSummaries(messageId, actorId));
     }
 
     public Optional<MessagingNotificationPreviewResponse> notificationPreview(
@@ -970,7 +975,7 @@ public class MessagingService {
         return eligibility.eligible(userId, messageId)
                 .filter(MessagingNotice::previewAllowed)
                 .filter(notice -> conversationId.equals(notice.conversationId()))
-                .flatMap(notice -> writes.findNotificationPreview(userId, conversationId, messageId));
+                .flatMap(notice -> messages.findNotificationPreview(userId, conversationId, messageId));
     }
 
     @Singleton
@@ -979,16 +984,16 @@ public class MessagingService {
         public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {}
         public enum Kind { MESSAGE_CREATED, MESSAGE_CHANGED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
         private final JdbcOperations jdbc;
+        private final ConversationRepository store;
 
         private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
-        private final MessagingRedisSignals signals;
         private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
 
-        MessagingSync(JdbcOperations jdbc, ApplicationEventPublisher<MessagingOutboxWake> publisher,
-                          MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
+        MessagingSync(JdbcOperations jdbc, ConversationRepository store, ApplicationEventPublisher<MessagingOutboxWake> publisher,
+                          ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
             this.jdbc = jdbc;
+            this.store = store;
             this.publisher = publisher;
-            this.signals = signals;
             this.noticePublisher = noticePublisher;
         }
 
@@ -1011,7 +1016,7 @@ public class MessagingService {
                 try (var statement = connection.prepareStatement("WITH " + REVISION_WRITE)) {
                     statement.setArray(1, ids);
                     statement.setString(2, kind.name());
-                    statement.setNull(3, java.sql.Types.OTHER);
+                    statement.setNull(3, Types.OTHER);
                     return statement.executeUpdate();
                 } finally {
                     ids.free();
@@ -1031,25 +1036,10 @@ public class MessagingService {
             noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
         }
 
-        public Flux<LiveRevision> liveRevisions(UUID userId) {
-            return signals.liveRevisions(userId);
-        }
-
         public long revision(UUID userId) {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement(
-                        "SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = ?")) {
-                    statement.setObject(1, userId);
-                    try (var rows = statement.executeQuery()) {
-                        return rows.next() ? rows.getLong(1) : 0L;
-                    }
-                }
-            });
+            return store.revision(userId);
         }
 
-        public Flux<MessagingNotice> liveNotices(UUID userId) {
-            return signals.liveNotices(userId);
-        }
     }
 
     @Singleton
@@ -1360,16 +1350,15 @@ class KlipyLookup {
     private static final Pattern PICKER_SLUG_SUFFIX = Pattern.compile("[A-Za-z0-9]{1,32}");
     private static final int MAX_RESPONSE_BYTES = 131_072;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(4);
-    private static final int CACHE_CAPACITY = 256;
-    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
-    private record Cached(MessagePayload payload, long expiresAt) {}
-
-    private final Map<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
-    private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final SyncCache<?> cache;
+    private final HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(2))
+            .build();
     private final ObjectMapper json;
     private final String key;
 
-    KlipyLookup(ObjectMapper json, @Value("${sadafm.messaging.klipy.key:}") String key) {
+    KlipyLookup(ObjectMapper json, CacheManager<?> caches, @Value("${sadafm.messaging.klipy.key:}") String key) {
+        this.cache = caches.getCache("klipy-gifs");
         this.json = json;
         this.key = key;
     }
@@ -1380,37 +1369,32 @@ class KlipyLookup {
 
     Optional<MessagePayload> resolve(String slug) throws IOException, InterruptedException {
         if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
-        synchronized (cache) {
-            var hit = cache.get(slug);
-            if (hit != null) {
-                if (hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
-                cache.remove(slug);
-            }
-        }
+        var cached = cache.get(slug, MessagePayload.class);
+        if (cached.isPresent()) return cached;
         var result = lookup(slug);
-        result.ifPresent(payload -> {
-            synchronized (cache) {
-                cache.put(slug, new Cached(payload, System.nanoTime() + CACHE_TTL_NANOS));
-                if (cache.size() > CACHE_CAPACITY) cache.remove(cache.keySet().iterator().next());
-            }
-        });
+        result.ifPresent(payload -> cache.put(slug, payload));
         return result;
     }
 
     private Optional<MessagePayload> lookup(String slug) throws IOException, InterruptedException {
-        var request = java.net.http.HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
-                .timeout(REQUEST_TIMEOUT).header("Accept", "application/json").GET().build();
+        var uri = URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug);
+        var request = HttpRequest.newBuilder(uri)
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
         var response = fetchBounded(http, request, REQUEST_TIMEOUT);
         if (response.statusCode() != 200) throw new IOException("Provider unavailable");
-        return parseResponse(slug, json.readValue(response.body(), Map.class));
+        return parseResponse(slug, json.readValue(response.body(), JsonNode.class));
     }
 
-    static java.net.http.HttpResponse<byte[]> fetchBounded(java.net.http.HttpClient client, java.net.http.HttpRequest request, Duration timeout)
-            throws IOException, InterruptedException {
+    // java.net.http.HttpResponse is qualified to distinguish it from the controller response type.
+    static java.net.http.HttpResponse<byte[]> fetchBounded(
+            HttpClient client, HttpRequest request, Duration timeout) throws IOException, InterruptedException {
         var pending = client.sendAsync(request,
-                java.net.http.HttpResponse.BodyHandlers.limiting(java.net.http.HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+                BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
         try {
-            // java.net.http.HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
+            // HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
             return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException slowBody) {
             pending.cancel(true);
@@ -1424,21 +1408,24 @@ class KlipyLookup {
         }
     }
 
-    static Optional<MessagePayload> parseResponse(String slug, Map<?, ?> result) {
-        if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
-        Object rawData = result.get("data");
-        Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
-        if (!(items instanceof List<?> list)) return Optional.empty();
-        for (Object candidate : list) {
-            if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
-                    || !(item.get("file") instanceof Map<?, ?> formats)) continue;
+    static Optional<MessagePayload> parseResponse(String slug, @Nullable JsonNode result) {
+        var success = field(result, "result");
+        if (success == null || !success.isBoolean() || !success.getBooleanValue()) return Optional.empty();
+        var data = field(result, "data");
+        var items = data != null && data.isObject() ? data.get("data") : data;
+        if (items == null || !items.isArray()) return Optional.empty();
+        for (var item : items.values()) {
+            if (!matchesRequestedSlug(slug, stringValue(field(item, "slug")))) continue;
+            var formats = field(item, "file");
+            if (formats == null || !formats.isObject()) continue;
             Rendition gif = rendition(formats, "md", "gif");
             if (gif == null) gif = rendition(formats, "sm", "gif");
             if (gif == null) continue;
             Rendition preview = rendition(formats, "xs", "jpg");
-            String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
-            return Optional.of(new MessagePayload("GIF", null, slug, gif.url(), preview == null ? null : preview.url(),
-                    title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
+            String title = stringValue(field(item, "title"));
+            if (title != null && title.length() > 200) title = null;
+            return Optional.of(MessagePayload.gif(slug, gif.url(), preview == null ? null : preview.url(),
+                    title, gif.dimensions(), preview == null ? null : preview.dimensions()));
         }
         return Optional.empty();
     }
@@ -1454,10 +1441,10 @@ class KlipyLookup {
                 && PICKER_SLUG_SUFFIX.matcher(requested.substring(separator + 2)).matches();
     }
 
-    private static Rendition rendition(Map<?, ?> formats, String size, String extension) {
-        if (!(formats.get(size) instanceof Map<?, ?> variant)
-                || !(variant.get(extension) instanceof Map<?, ?> file)
-                || !(file.get("url") instanceof String url) || url.length() > 1024) return null;
+    private static Rendition rendition(JsonNode formats, String size, String extension) {
+        var file = field(field(formats, size), extension);
+        String url = stringValue(field(file, "url"));
+        if (url == null || url.length() > 1024) return null;
         final URI uri;
         try {
             uri = URI.create(url);
@@ -1468,15 +1455,23 @@ class KlipyLookup {
                 || uri.getPort() != -1 || uri.getUserInfo() != null || !uri.getPath().endsWith("." + extension)) {
             return null;
         }
-        int width = boundedDimension(file.get("width"));
-        int height = boundedDimension(file.get("height"));
+        int width = boundedDimension(field(file, "width"));
+        int height = boundedDimension(field(file, "height"));
         var dimensions = width == 0 || height == 0 ? null : new MessagePayload.GifSize(width, height);
         return new Rendition(url, dimensions);
     }
 
-    private static int boundedDimension(Object value) {
-        if (!(value instanceof Number number)) return 0;
-        double dimension = number.doubleValue();
+    private static @Nullable JsonNode field(@Nullable JsonNode node, String name) {
+        return node == null ? null : node.get(name);
+    }
+
+    private static @Nullable String stringValue(@Nullable JsonNode value) {
+        return value != null && value.isString() ? value.getStringValue() : null;
+    }
+
+    private static int boundedDimension(@Nullable JsonNode value) {
+        if (value == null || !value.isNumber()) return 0;
+        double dimension = value.getDoubleValue();
         return dimension >= 1 && dimension <= MessagePayload.GifSize.MAX_DIMENSION
                 && dimension == Math.rint(dimension) ? (int) dimension : 0;
     }
@@ -1680,7 +1675,7 @@ class MessageRequestExpiry {
     @Transactional
     void reconcile() {
         var now = clock.instant().atOffset(ZoneOffset.UTC);
-        var recipients = jdbc.execute(connection -> {
+        int changed = jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH candidates AS (
                         SELECT request.conversation_id
@@ -1704,21 +1699,23 @@ class MessageRequestExpiry {
                         SET status = 'CLOSED', updated_at = ?
                         FROM expired WHERE conversation.id = expired.conversation_id AND conversation.status = 'PENDING'
                         RETURNING expired.requester_id, expired.recipient_id
+                    ), recipients AS (
+                        SELECT requester_id AS user_id FROM closed
+                        UNION SELECT recipient_id FROM closed
+                    ), revisions AS (
+                        INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
+                        SELECT user_id, 1 FROM recipients ORDER BY user_id
+                        ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
+                        RETURNING user_id, revision
                     )
-                    SELECT requester_id, recipient_id FROM closed
+                    INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind)
+                    SELECT user_id, revision, 'REQUEST_CHANGED' FROM revisions
                     """)) {
                 for (int index = 1; index <= 4; index++) statement.setObject(index, now);
-                try (var rows = statement.executeQuery()) {
-                    var ids = new LinkedHashSet<UUID>();
-                    while (rows.next()) {
-                        ids.add(rows.getObject(1, UUID.class));
-                        ids.add(rows.getObject(2, UUID.class));
-                    }
-                    return ids;
-                }
+                return statement.executeUpdate();
             }
         });
-        if (!recipients.isEmpty()) sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipients.toArray(UUID[]::new));
+        if (changed > 0) sync.revisionPersisted();
     }
 }
 
@@ -1743,29 +1740,27 @@ class MessagingOutboxPublisher {
     private static final long FIRST_RETRY_MS = 250;
     private static final long MAX_RETRY_MS = 2_000;
 
-    private final JdbcOperations jdbc;
+    private final ConversationRepository store;
     private final Operations operations;
     private final Executor executor;
     private final DelayedExecutor delayed;
     private final MeterRegistry metrics;
 
-    private final Object wakeup = new Object();
-    // All four fields are owned by the wakeup monitor. The monitor never guards I/O.
-    private boolean running;
-    private boolean requested;
-    private boolean retryScheduled;
+    // A single ownership flag covers queued, running and delayed retry work.
+    private final AtomicBoolean active = new AtomicBoolean();
+    private final AtomicBoolean requested = new AtomicBoolean();
     private long nextRetryMs = FIRST_RETRY_MS;
 
     @Inject
-    MessagingOutboxPublisher(JdbcOperations jdbc, MessagingRedisSignals signals,
+    MessagingOutboxPublisher(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals,
                              @Named(TaskExecutors.VIRTUAL) ExecutorService executor,
                              TaskScheduler scheduler, MeterRegistry metrics) {
-        this(jdbc, new DurableOperations(jdbc, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
+        this(store, new DurableOperations(jdbc, store, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
     }
 
-    MessagingOutboxPublisher(JdbcOperations jdbc, Operations operations, Executor executor,
+    MessagingOutboxPublisher(ConversationRepository store, Operations operations, Executor executor,
                              DelayedExecutor delayed, MeterRegistry metrics) {
-        this.jdbc = jdbc;
+        this.store = store;
         this.operations = operations;
         this.executor = executor;
         this.delayed = delayed;
@@ -1779,81 +1774,45 @@ class MessagingOutboxPublisher {
 
     @Scheduled(fixedDelay = "${sadafm.messaging.outbox.recovery-interval:5s}")
     void scheduleDrain() {
-        synchronized (wakeup) {
-            requested = true;
-        }
+        requested.set(true);
         submitIfRequested();
     }
 
     private void submitIfRequested() {
-        synchronized (wakeup) {
-            if (running || retryScheduled || !requested) return;
-            running = true;
-        }
+        if (requested.get() && active.compareAndSet(false, true)) submit();
+    }
+
+    private void submit() {
         try {
-            // AFTER_COMMIT still carries the caller's context (including its pool connection).
-            // A detached worker must not reuse it, and holds no connection during Redis publication.
             executor.execute(PropagatedContext.empty().wrap(this::runDrain));
         } catch (RejectedExecutionException shuttingDown) {
-            synchronized (wakeup) {
-                running = false;
-            }
+            active.set(false);
         }
     }
 
     private void runDrain() {
-        boolean failed = true;
         try {
             for (int batch = 0; batch < MAX_BATCHES_PER_TASK; batch++) {
-                synchronized (wakeup) {
-                    requested = false;
-                }
-                boolean more = drainBatch();
-                synchronized (wakeup) {
-                    requested |= more;
-                    if (!requested) break;
-                }
+                requested.set(false);
+                if (drainBatch()) requested.set(true);
+                if (!requested.get()) break;
             }
-            failed = false;
+            nextRetryMs = FIRST_RETRY_MS;
         } catch (RuntimeException deferred) {
-            // Stage diagnostics above are sanitized; do not let an executor print the raw exception.
-        } finally {
-            // Check the request again after making the worker idle, so a commit between the last
-            // empty SELECT and worker release cannot disappear. A full batch yields after a finite run.
-            completeRun(failed);
-        }
-    }
-
-    private void completeRun(boolean failed) {
-        Duration retry = null;
-        synchronized (wakeup) {
-            running = false;
-            if (failed) {
-                requested = true;
-                retryScheduled = true;
-                retry = Duration.ofMillis(nextRetryMs);
-                nextRetryMs = Math.min(nextRetryMs * 2, MAX_RETRY_MS);
-            } else {
-                nextRetryMs = FIRST_RETRY_MS;
+            // Keep ownership during backoff: commits coalesce instead of bypassing the retry.
+            requested.set(true);
+            var delay = Duration.ofMillis(nextRetryMs);
+            nextRetryMs = Math.min(nextRetryMs * 2, MAX_RETRY_MS);
+            try {
+                delayed.execute(delay, this::submit);
+                return;
+            } catch (RejectedExecutionException shuttingDown) {
+                active.set(false);
+                return;
             }
         }
-        if (retry == null) {
-            submitIfRequested();
-            return;
-        }
-        try {
-            delayed.execute(retry, this::retry);
-        } catch (RejectedExecutionException shuttingDown) {
-            synchronized (wakeup) {
-                retryScheduled = false;
-            }
-        }
-    }
-
-    private void retry() {
-        synchronized (wakeup) {
-            retryScheduled = false;
-        }
+        active.set(false);
+        // A commit between the last empty read and releasing ownership cannot be lost.
         submitIfRequested();
     }
 
@@ -1920,22 +1879,13 @@ class MessagingOutboxPublisher {
 
     @Scheduled(fixedDelay = "1h")
     void removeOldPublications() {
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    DELETE FROM user_service.messaging_event_outbox event
-                    USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
-                           WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                           ORDER BY published_at LIMIT 10000) expired
-                    WHERE event.user_id = expired.user_id AND event.revision = expired.revision
-                    """)) {
-                return statement.executeUpdate();
-            }
-        });
+        store.deleteOldPublications();
     }
 
+    @Introspected
     record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
 
-    private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
+    private record DurableOperations(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals) implements Operations {
         @Override
         public void publish(List<Pending> events) {
             signals.publishRevisions(events);
@@ -1943,42 +1893,32 @@ class MessagingOutboxPublisher {
 
         @Override
         public void acknowledge(List<Pending> events) {
-            // Only the number of placeholders varies; keys are always JDBC parameters.
-            var keys = String.join(", ", Collections.nCopies(events.size(), "(?, ?)"));
             jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        UPDATE user_service.messaging_event_outbox SET published_at = CURRENT_TIMESTAMP
-                        WHERE published_at IS NULL AND (user_id, revision) IN (%s)
-                        """.formatted(keys))) {
-                    int parameter = 1;
-                    for (var event : events) {
-                        statement.setObject(parameter++, event.userId());
-                        statement.setLong(parameter++, event.revision());
+                var users = connection.createArrayOf("uuid", events.stream().map(Pending::userId).toArray(UUID[]::new));
+                try {
+                    var revisions = connection.createArrayOf("bigint", events.stream().map(Pending::revision).toArray(Long[]::new));
+                    try (var statement = connection.prepareStatement("""
+                            UPDATE user_service.messaging_event_outbox event
+                            SET published_at = CURRENT_TIMESTAMP
+                            FROM unnest(?::uuid[], ?::bigint[]) AS keys(user_id, revision)
+                            WHERE event.published_at IS NULL AND event.user_id = keys.user_id
+                              AND event.revision = keys.revision
+                            """)) {
+                        statement.setArray(1, users);
+                        statement.setArray(2, revisions);
+                        return statement.executeUpdate();
+                    } finally {
+                        revisions.free();
                     }
-                    return statement.executeUpdate();
+                } finally {
+                    users.free();
                 }
             });
         }
 
         @Override
         public List<Pending> pending() {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED'),
-                               CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END
-                        FROM user_service.messaging_event_outbox
-                        WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT %d
-                        """.formatted(BATCH_SIZE))) {
-                    try (var rows = statement.executeQuery()) {
-                        var events = new ArrayList<Pending>();
-                        while (rows.next()) {
-                            events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3),
-                                    rows.getObject(4, UUID.class)));
-                        }
-                        return events;
-                    }
-                }
-            });
+            return store.pendingPublications(BATCH_SIZE);
         }
     }
 }
@@ -1987,22 +1927,7 @@ class MessagingOutboxPublisher {
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @Slf4j
 class MessagingNoticePublisher {
-    private static final String CLAIM = """
-            WITH next_job AS (
-                SELECT message_id FROM user_service.messaging_interruption_outbox
-                 WHERE finished_at IS NULL AND (claimed_until IS NULL OR claimed_until < CURRENT_TIMESTAMP)
-                   AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
-                 ORDER BY created_at, message_id LIMIT 1 FOR UPDATE SKIP LOCKED
-            )
-            UPDATE user_service.messaging_interruption_outbox j
-               SET claim_id = ?, claimed_until = CURRENT_TIMESTAMP + INTERVAL '30 seconds'
-              FROM next_job WHERE j.message_id = next_job.message_id
-             RETURNING j.message_id, j.user_id, j.kind,
-                       j.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 seconds' AS push_ready,
-                       (EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - j.created_at)) * 1000)::bigint AS age_ms
-            """;
-
-    private final JdbcOperations jdbc;
+    private final ConversationRepository store;
     private final MessagingActivity activity;
     private final MessagingNoticeEligibility eligibility;
     private final MessagingRedisSignals signals;
@@ -2014,10 +1939,10 @@ class MessagingNoticePublisher {
     private final AtomicBoolean graceScheduled = new AtomicBoolean();
     private final ExecutorService executor;
 
-    MessagingNoticePublisher(JdbcOperations jdbc, MessagingActivity activity, MessagingNoticeEligibility eligibility,
+    MessagingNoticePublisher(ConversationRepository store, MessagingActivity activity, MessagingNoticeEligibility eligibility,
                             MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
                             MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
-        this.jdbc = jdbc;
+        this.store = store;
         this.activity = activity;
         this.eligibility = eligibility;
         this.signals = signals;
@@ -2111,17 +2036,7 @@ class MessagingNoticePublisher {
     }
 
     private void postponeForPushGrace(Job job) {
-        jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    UPDATE user_service.messaging_interruption_outbox
-                       SET claimed_until = created_at + INTERVAL '2 seconds'
-                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
-                    """)) {
-                stmt.setObject(1, job.messageId());
-                stmt.setObject(2, job.claimId());
-                return stmt.executeUpdate();
-            }
-        });
+        if (store.postponeNotice(job.messageId(), job.claimId()) != 1) return;
         if (graceScheduled.compareAndSet(false, true)) {
             try {
                 scheduler.schedule(Duration.ofSeconds(2), (Runnable) () -> {
@@ -2136,48 +2051,19 @@ class MessagingNoticePublisher {
 
     @Scheduled(fixedDelay = "1h")
     void retain() {
-        jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    DELETE FROM user_service.messaging_interruption_outbox
-                    WHERE message_id IN (
-                        SELECT message_id FROM user_service.messaging_interruption_outbox
-                        WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                        ORDER BY created_at LIMIT 10000
-                    )
-                    """)) {
-                return stmt.executeUpdate();
-            }
-        });
+        store.deleteOldNotices();
     }
 
     private Optional<Job> claim() {
-        UUID claimId = UUID.randomUUID();
-        return jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement(CLAIM)) {
-                stmt.setObject(1, claimId);
-                try (var rows = stmt.executeQuery()) {
-                    if (!rows.next()) return Optional.empty();
-                    return Optional.of(new Job(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class),
-                            MessagingNotice.Kind.valueOf(rows.getString(3)), claimId, rows.getBoolean(4), rows.getLong(5)));
-                }
-            }
-        });
+        return store.claimNotice(UUID.randomUUID());
     }
 
     private boolean finish(Job job) {
-        return jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    UPDATE user_service.messaging_interruption_outbox SET finished_at = CURRENT_TIMESTAMP
-                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
-                    """)) {
-                stmt.setObject(1, job.messageId());
-                stmt.setObject(2, job.claimId());
-                return stmt.executeUpdate() == 1;
-            }
-        });
+        return store.finishNotice(job.messageId(), job.claimId()) == 1;
     }
 
-    private record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
+    @Introspected
+    record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
 }
 
 record MessagingOutboxWake() {}

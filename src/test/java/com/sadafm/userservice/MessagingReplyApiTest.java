@@ -1,5 +1,6 @@
 package com.sadafm.userservice;
 
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingService;
@@ -10,12 +11,18 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingReplyApiTest extends ApiTestBase {
     private static final String CHAT = "/api/v1/conversations";
@@ -158,8 +165,7 @@ class MessagingReplyApiTest extends ApiTestBase {
         assertTrue(conversations.acceptRequest(sam, chat));
         var target = first.message().id();
         var clientId = UUID.randomUUID();
-        var resolved = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "GIF", null, "example", "https://static.klipy.com/example.gif", null, null, null, null)
+        var resolved = MessagePayload.gif("example", "https://static.klipy.com/example.gif", null, null, null, null)
                 .replyingTo(target);
         var original = conversations.sendMedia(sam, chat, clientId, resolved, null).message();
         var gifPath = CHAT + "/" + chat + "/messages/gif";
@@ -177,7 +183,7 @@ class MessagingReplyApiTest extends ApiTestBase {
                 Map.of("contactPolicy", "ALLOW_REQUESTS")), name).getStatus());
     }
 
-    private static void assertStatus(HttpStatus status, org.junit.jupiter.api.function.Executable action) {
+    private static void assertStatus(HttpStatus status, Executable action) {
         assertEquals(status, assertThrows(HttpClientResponseException.class, action).getStatus());
     }
 

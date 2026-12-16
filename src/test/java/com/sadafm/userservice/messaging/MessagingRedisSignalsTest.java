@@ -4,18 +4,37 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.serde.ObjectMapper;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class MessagingRedisSignalsTest {
     private static final String METRIC = "sadafm.messaging.redis.hint.outcomes";
+
+    @Test
+    void typedSocketFramesPreserveOptionalFieldOmissionAndEmptyAcknowledgementBody() throws IOException {
+        var mapper = ObjectMapper.getDefault();
+        var requestId = UUID.randomUUID();
+        var ack = new ChatWebSocket.AckFrame("ack", requestId, 200, Map.of(), null, null);
+        var body = mapper.readValue(mapper.writeValueAsBytes(ack), Map.class);
+        assertEquals(Map.of("type", "ack", "requestId", requestId.toString(), "status", 200, "body", Map.of()), body);
+
+        var error = new ChatWebSocket.AckFrame("ack", requestId, 429, null, "5", null);
+        var errorBody = mapper.readValue(mapper.writeValueAsBytes(error), Map.class);
+        assertEquals(Map.of("type", "ack", "requestId", requestId.toString(), "status", 429, "retryAfter", "5"), errorBody);
+
+        var revision = new ChatWebSocket.RevisionFrame("revision", 7, true, null, null);
+        var revisionBody = mapper.readValue(mapper.writeValueAsBytes(revision), Map.class);
+        assertEquals(Map.of("type", "revision", "revision", 7, "invalidateHistory", true), revisionBody);
+    }
 
     @Test
     void partialRevisionDropIsMeasuredAndDoesNotAffectOtherTabsOrAccounts() {
@@ -116,7 +135,8 @@ class MessagingRedisSignalsTest {
         var signals = new MessagingRedisSignals(null, mapper, metrics);
         var user = UUID.randomUUID();
         var slow = new LimitedSubscriber<MessagingNotice>();
-        signals.liveNotices(user).subscribe(slow);
+        signals.liveEphemeral(user).ofType(MessagingRedisSignals.Notice.class)
+                .map(MessagingRedisSignals.Notice::value).subscribe(slow);
         var notice = new MessagingNotice(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 MessagingNotice.Kind.MESSAGE, MessagingNotice.MediaType.TEXT, false, false);
         var payload = user + ":" + mapper.writeValueAsString(notice);
@@ -124,10 +144,40 @@ class MessagingRedisSignalsTest {
         signals.receiveNotice(payload);
         assertEquals(1, slow.received.size());
         assertEquals(notice, slow.received.getFirst());
-        assertEquals(1, count(metrics, "notice", "backpressure"));
+        assertEquals(1, count(metrics, "ephemeral", "backpressure"));
         assertEquals(List.of("kind", "result"), metrics.getMeters().getFirst().getId().getTags()
                 .stream().map(tag -> tag.getKey()).toList());
         slow.dispose();
+    }
+
+    @Test
+    void typingUsesOnlyRecipientSessionsAndDropsExpiredEvents() {
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
+        var recipient = UUID.randomUUID();
+        var sender = UUID.randomUUID();
+        var conversation = UUID.randomUUID();
+        var first = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var second = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var excluded = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var one = signals.liveEphemeral(recipient).subscribe(first::add);
+        var two = signals.liveEphemeral(recipient).subscribe(second::add);
+        var other = signals.liveEphemeral(sender).subscribe(excluded::add);
+        try {
+            var event = new MessagingRedisSignals.Typing(recipient, sender, conversation, Long.MAX_VALUE);
+            signals.receiveTyping(event);
+            signals.receiveTyping(new MessagingRedisSignals.Typing(recipient, sender, conversation, 0));
+            assertEquals(List.of(event), first);
+            assertEquals(List.of(event), second);
+            assertEquals(List.of(), excluded);
+            one.dispose();
+            signals.receiveTyping(event);
+            assertEquals(1, first.size());
+            assertEquals(2, second.size());
+        } finally {
+            one.dispose();
+            two.dispose();
+            other.dispose();
+        }
     }
 
     private static double count(SimpleMeterRegistry metrics, String kind, String result) {
