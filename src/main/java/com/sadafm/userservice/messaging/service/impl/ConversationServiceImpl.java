@@ -1,5 +1,8 @@
 package com.sadafm.userservice.messaging.service.impl;
 
+import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
+import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.ConversationInboxRow;
@@ -224,6 +227,19 @@ class ConversationServiceImpl implements ConversationService {
     }
 
     private ConversationDetailsResponse details(UUID userId, ConversationRow conversation) {
+        UUID peer = requireVisibleConversation(userId, conversation);
+        var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
+                ConversationServiceImpl::conversationNotFound);
+        var mute = store.findMute(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound);
+        Instant expires = mute.mutedUntil();
+        return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
+                conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
+                        store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
+                store.readSequence(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound),
+                expires != null && expires.isAfter(clock.instant()) ? expires : null, mute.mutedIndefinitely());
+    }
+
+    private UUID requireVisibleConversation(UUID userId, ConversationRow conversation) {
         UUID peer = conversation.otherParticipant(userId);
         if (conversation.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
         var active = profiles.activeStatusesFromDatabase(List.of(userId, peer));
@@ -231,12 +247,33 @@ class ConversationServiceImpl implements ConversationService {
                 || relationships.blockedBetween(userId, peer)) {
             throw conversationNotFound();
         }
-        var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
-                ConversationServiceImpl::conversationNotFound);
-        return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
-                conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
-                        store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
-                store.readSequence(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound));
+        return peer;
+    }
+
+    @Override
+    public ConversationUnreadSummaryResponse unreadSummary(UUID userId) {
+        requireActiveUsers(userId);
+        return store.unreadSummary(userId, clock.instant());
+    }
+
+    @Override
+    @Transactional
+    public ConversationMuteResponse updateMute(UUID userId, UUID conversationId, UpdateConversationMuteRequest request) {
+        UUID peer = findMember(conversationId, userId).otherParticipant(userId);
+        var conversation = lockMember(conversationId, userId, peer);
+        requireVisibleConversation(userId, conversation);
+        if (conversation.status() != ConversationStatus.ACTIVE) throw conversationNotFound();
+
+        Instant now = clock.instant();
+        Instant until = switch (request.duration()) {
+            case ONE_HOUR -> now.plusSeconds(3_600);
+            case EIGHT_HOURS -> now.plusSeconds(28_800);
+            case TWENTY_FOUR_HOURS -> now.plusSeconds(86_400);
+            case INDEFINITE, OFF -> null;
+        };
+        boolean indefinitely = request.duration() == UpdateConversationMuteRequest.Duration.INDEFINITE;
+        if (!store.updateMute(conversationId, userId, until, indefinitely)) throw conversationNotFound();
+        return new ConversationMuteResponse(until, indefinitely);
     }
 
     private static RuntimeException conversationNotFound() {
@@ -320,6 +357,26 @@ class ConversationServiceImpl implements ConversationService {
         PendingMessageRequestRow last = rows.size() > size ? page.getLast() : null;
         return new PendingMessageRequestsPage(page.stream().map(ConversationServiceImpl::pendingRequestResponse).toList(),
                 last == null ? null : last.expiresAt(), last == null ? null : last.conversationId());
+    }
+
+    @Override
+    public PendingMessageRequestResponse pendingRequest(UUID recipientId, UUID conversationId) {
+        requireActiveUsers(recipientId);
+        return store.findVisiblePendingRequest(recipientId, conversationId, clock.instant())
+                .map(ConversationServiceImpl::pendingRequestResponse)
+                .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
+    }
+
+    @Override
+    @Transactional
+    public void markRequestSeen(UUID recipientId, UUID conversationId) {
+        lockIncomingRequest(recipientId, conversationId);
+        Instant now = clock.instant();
+        var pending = store.findVisiblePendingRequest(recipientId, conversationId, now)
+                .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
+        if (pending.seenAt() == null && store.markRequestSeen(recipientId, conversationId, now)) {
+            sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId);
+        }
     }
 
     @Override
@@ -433,8 +490,8 @@ class ConversationServiceImpl implements ConversationService {
                 status == ConversationStatus.ACTIVE) != 2) {
             throw new IllegalStateException("Expected exactly two conversation members");
         }
-        sync.changed(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
-                : MessagingSync.Kind.MESSAGE_CREATED, senderId, recipientId);
+        sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
+                : MessagingSync.Kind.MESSAGE_CREATED, message.id(), senderId, recipientId);
         return response(status, message);
     }
 
@@ -638,8 +695,10 @@ class ConversationServiceImpl implements ConversationService {
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {
         ChatMessageResponse message = new ChatMessageResponse(request.messageId(), request.conversationId(), request.sequence(),
                 request.requesterId(), request.clientMessageId(), request.text(), request.createdAt(), null, null, "TEXT", null, null);
-        return new PendingMessageRequestResponse(request.conversationId(), request.requesterId(), request.expiresAt(), message);
+        return new PendingMessageRequestResponse(request.conversationId(), request.requesterId(), request.expiresAt(),
+                request.seenAt(), message);
     }
 
 }
+
 

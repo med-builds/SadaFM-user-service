@@ -58,8 +58,17 @@ class UserPreferencesServiceImpl implements UserPreferencesService, Notification
             case COMMENT_MENTION -> "commentMentions";
             case NEW_FOLLOWER -> "newFollower";
             case COMMENT_REPLY -> "commentReply";
+            case PRIVATE_MESSAGE -> "privateMessages";
+            case MESSAGE_REQUEST -> "messageRequests";
         };
         return store.allowedRecipients(recipients, flag, kind == Kind.ROOM_DIRECT_INVITE, actorId);
+    }
+
+    @Override
+    public MessageAppearance messageAppearance(UUID recipient) {
+        var settings = store.find(recipient).notifications();
+        return new MessageAppearance(Boolean.TRUE.equals(settings.messagePreviews()),
+                Boolean.TRUE.equals(settings.messageSounds()));
     }
 
     @Override

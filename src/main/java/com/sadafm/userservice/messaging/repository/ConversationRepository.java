@@ -1,5 +1,8 @@
 package com.sadafm.userservice.messaging.repository;
 
+import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
+import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
@@ -120,7 +123,7 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
     String PENDING_SELECT = """
             SELECT request.conversation_id AS conversation_id, request.requester_id AS requester_id,
-                   request.expires_at AS expires_at, message.id AS message_id, message.sequence,
+                   request.expires_at AS expires_at, request.seen_at AS seen_at, message.id AS message_id, message.sequence,
                    message.client_message_id AS client_message_id, message.content ->> 'text' AS text,
                    message.created_at AS created_at
             FROM user_service.message_request request
@@ -140,6 +143,59 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
               AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility hidden
                               WHERE hidden.message_id = message.id AND hidden.user_id = :recipientId)
             """;
+
+    @Query(value = """
+            WITH unread AS (
+                SELECT COALESCE(SUM(member.unread_count), 0)::bigint AS unread_messages,
+                       COUNT(*) AS unread_conversations
+                FROM user_service.conversation_member member
+                JOIN user_service.conversation conversation ON conversation.id = member.conversation_id
+                JOIN user_service.users peer ON peer.id = CASE WHEN conversation.user_low = member.user_id
+                                                           THEN conversation.user_high ELSE conversation.user_low END
+                WHERE member.user_id = :recipientId AND member.unread_count > 0
+                  AND conversation.status = 'ACTIVE' AND peer.status = 'ACTIVE'
+                  AND NOT EXISTS (SELECT 1 FROM user_service.blocks block
+                                  WHERE (block.blocker_id = :recipientId AND block.blocked_id = peer.id)
+                                     OR (block.blocked_id = :recipientId AND block.blocker_id = peer.id))
+            ), pending AS (
+            """ + PENDING_SELECT + """
+            )
+            SELECT unread.unread_messages, unread.unread_conversations,
+                   attention.pending_requests, attention.unseen_requests
+            FROM unread
+            CROSS JOIN (
+                SELECT COUNT(*) AS pending_requests, COUNT(*) FILTER (WHERE seen_at IS NULL) AS unseen_requests
+                FROM pending
+            ) attention
+            """, nativeQuery = true)
+    ConversationUnreadSummaryResponse unreadSummary(UUID recipientId, Instant now);
+
+    @Query(value = """
+            SELECT muted_until, muted_indefinitely
+            FROM user_service.conversation_member
+            WHERE conversation_id = :conversationId AND user_id = :userId
+            """, nativeQuery = true)
+    Optional<ConversationMuteResponse> findMute(UUID conversationId, UUID userId);
+
+    @Query(value = """
+            UPDATE user_service.conversation_member
+            SET muted_until = :mutedUntil, muted_indefinitely = :mutedIndefinitely
+            WHERE conversation_id = :conversationId AND user_id = :userId
+            """, nativeQuery = true)
+    int updateMute(UUID conversationId, UUID userId, @Nullable Instant mutedUntil, boolean mutedIndefinitely);
+
+    @Query(value = PENDING_SELECT + """
+              AND request.conversation_id = :conversationId
+            """, nativeQuery = true)
+    Optional<PendingMessageRequestRow> findVisiblePendingRequest(UUID recipientId, UUID conversationId, Instant now);
+
+    @Query(value = """
+            UPDATE user_service.message_request
+            SET seen_at = :now
+            WHERE conversation_id = :conversationId AND recipient_id = :recipientId AND seen_at IS NULL
+              AND status = 'PENDING' AND expires_at > :now
+            """, nativeQuery = true)
+    int markRequestSeen(UUID recipientId, UUID conversationId, Instant now);
 
     String PENDING_ORDER = " ORDER BY request.expires_at, request.conversation_id LIMIT :limit";
 
@@ -250,3 +306,4 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             """, nativeQuery = true)
     Optional<Long> findLastReadSequence(UUID conversationId, UUID userId);
 }
+

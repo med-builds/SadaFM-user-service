@@ -1,5 +1,8 @@
 package com.sadafm.userservice.messaging.web;
 
+import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
+import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
@@ -61,6 +64,17 @@ class ConversationController {
             @Nullable @QueryValue @Size(max = 80) String query) {
         return HttpResponse.ok(conversations.inbox(userId, size, beforeActivityAt,
                 beforeConversationId, unreadOnly, query == null ? "" : query));
+    }
+
+    @Get("/unread-summary")
+    HttpResponse<ConversationUnreadSummaryResponse> unreadSummary(@CurrentUser UUID userId) {
+        return HttpResponse.ok(conversations.unreadSummary(userId));
+    }
+
+    @Put("/{conversationId}/mute")
+    HttpResponse<ConversationMuteResponse> updateMute(@CurrentUser UUID userId, @PathVariable UUID conversationId,
+                                                      @Body @Valid UpdateConversationMuteRequest request) {
+        return HttpResponse.ok(conversations.updateMute(userId, conversationId, request));
     }
 
     @Get("/{conversationId}")
@@ -130,4 +144,5 @@ class ConversationController {
                 conversations.advanceRead(userId, conversationId, request)));
     }
 }
+
 

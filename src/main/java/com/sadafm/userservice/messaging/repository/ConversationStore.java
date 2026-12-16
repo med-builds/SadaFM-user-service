@@ -1,5 +1,7 @@
 package com.sadafm.userservice.messaging.repository;
 
+import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
@@ -62,6 +64,15 @@ public class ConversationStore {
 
     public Optional<MessageRequestRow> findRequest(UUID conversationId, UUID recipientId) {
         return conversations.findRequestForRecipient(conversationId, recipientId);
+    }
+
+    public Optional<PendingMessageRequestRow> findVisiblePendingRequest(UUID recipientId, UUID conversationId,
+                                                                       Instant now) {
+        return conversations.findVisiblePendingRequest(recipientId, conversationId, now);
+    }
+
+    public boolean markRequestSeen(UUID recipientId, UUID conversationId, Instant now) {
+        return conversations.markRequestSeen(recipientId, conversationId, now) == 1;
     }
 
     public List<PendingMessageRequestRow> pendingRequests(UUID recipientId, Instant now, int limit) {
@@ -142,6 +153,18 @@ public class ConversationStore {
         return writes.report(reporterId, conversationId, messageId, reason, createdAt);
     }
 
+    public ConversationUnreadSummaryResponse unreadSummary(UUID userId, Instant now) {
+        return conversations.unreadSummary(userId, now);
+    }
+
+    public Optional<ConversationMuteResponse> findMute(UUID conversationId, UUID userId) {
+        return conversations.findMute(conversationId, userId);
+    }
+
+    public boolean updateMute(UUID conversationId, UUID userId, @Nullable Instant until, boolean indefinitely) {
+        return conversations.updateMute(conversationId, userId, until, indefinitely) == 1;
+    }
+
     public Optional<Long> readSequence(UUID conversationId, UUID userId) {
         return conversations.findLastReadSequence(conversationId, userId);
     }
@@ -152,3 +175,4 @@ public class ConversationStore {
         return writes.advanceRead(conversationId, userId, throughSequence);
     }
 }
+

@@ -5,6 +5,8 @@ import com.google.auth.oauth2.GoogleCredentials;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
+import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
+import java.util.function.BooleanSupplier;
 import com.sadafm.userservice.notification.repository.NotificationStore;
 import com.sadafm.userservice.notification.service.PushService;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
@@ -137,12 +139,40 @@ class FcmPushServiceImpl implements PushService {
 
     private void deliverAll(List<PushDeviceToken> targets, Map<UUID, NotificationResponse> notificationsByRecipient,
                             String accessToken) {
+        deliverAll(targets.stream().filter(target -> notificationsByRecipient.containsKey(target.userId())).toList(),
+                accessToken, target -> buildFcmMessage(target.token(), notificationsByRecipient.get(target.userId())),
+                () -> true);
+    }
+
+    @Override
+    public void sendMessagingNotice(MessagingPushNotice notice, BooleanSupplier stillEligible) {
+        if (projectId == null || tokenProvider == null) return;
+        final String accessToken;
+        try {
+            accessToken = tokenProvider.accessToken();
+        } catch (IOException failure) {
+            metrics.fcmFailure("auth");
+            return;
+        }
+        if (accessToken == null || accessToken.isBlank()) return;
+        var targets = store.findDeviceTokens(Set.of(notice.accountId())).stream()
+                .filter(target -> notice.accountId().equals(target.userId())).toList();
+        if (targets.isEmpty()) return;
+        blockingExecutor.execute(() -> deliverAll(targets, accessToken,
+                target -> buildMessagingFcmMessage(target.token(), notice), stillEligible));
+    }
+
+    @FunctionalInterface
+    private interface BodyFactory {
+        byte[] create(PushDeviceToken device) throws IOException;
+    }
+
+    private void deliverAll(List<PushDeviceToken> targets, String accessToken, BodyFactory body,
+                            BooleanSupplier stillEligible) {
         Set<String> staleTokens = ConcurrentHashMap.newKeySet();
         CompletableFuture<?>[] futures = targets.stream()
-                .filter(deviceToken -> notificationsByRecipient.containsKey(deviceToken.userId()))
                 .map(deviceToken -> CompletableFuture.runAsync(
-                        () -> deliverSingle(deviceToken, notificationsByRecipient.get(deviceToken.userId()),
-                                staleTokens, accessToken),
+                        () -> deliverSingle(deviceToken, body, stillEligible, staleTokens, accessToken),
                         blockingExecutor))
                 .toArray(CompletableFuture[]::new);
         if (futures.length > 0) {
@@ -158,14 +188,15 @@ class FcmPushServiceImpl implements PushService {
         }
     }
 
-    private void deliverSingle(PushDeviceToken deviceToken, NotificationResponse notification,
+    private void deliverSingle(PushDeviceToken deviceToken, BodyFactory payload, BooleanSupplier stillEligible,
                                Set<String> staleTokens, String accessToken) {
         boolean acquired = false;
         try {
             concurrencyLimiter.acquire();
             acquired = true;
 
-            byte[] body = buildFcmMessage(deviceToken.token(), notification);
+            if (!stillEligible.getAsBoolean()) return;
+            byte[] body = payload.create(deviceToken);
             SendResult result = transport.send(projectId, accessToken, deviceToken.token(), body);
             if (result.status() == 404 || "UNREGISTERED".equals(result.errorStatus())) {
                 metrics.fcmFailure("unregistered");
@@ -217,6 +248,16 @@ class FcmPushServiceImpl implements PushService {
         message.put("webpush", Map.of("fcm_options", Map.of("link", deepLink)));
 
         return objectMapper.writeValueAsBytes(Map.of("message", message));
+    }
+
+    byte[] buildMessagingFcmMessage(String token, MessagingPushNotice notice) throws IOException {
+        var data = Map.of("type", "MESSAGING_NOTICE", "eventId", notice.eventId().toString(),
+                "accountId", notice.accountId().toString(), "conversationId", notice.conversationId().toString(),
+                "kind", notice.kind().name());
+        // Data-only: the account-aware worker validates its local session before displaying a generic cue.
+        return objectMapper.writeValueAsBytes(Map.of("message", Map.of(
+                "token", token, "data", data, "webpush", Map.of("headers", Map.of("TTL", "60")),
+                "android", Map.of("ttl", "60s"))));
     }
 
     private static String deepLinkFor(NotificationResponse notification) {

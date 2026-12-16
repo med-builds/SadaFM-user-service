@@ -19,12 +19,14 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
 
     private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
     private final MessagingRedisSignals signals;
+    private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
 
     MessagingSyncImpl(JdbcOperations jdbc, ApplicationEventPublisher<MessagingOutboxWake> publisher,
-                      MessagingRedisSignals signals) {
+                      MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
         this.jdbc = jdbc;
         this.publisher = publisher;
         this.signals = signals;
+        this.noticePublisher = noticePublisher;
     }
 
     @Override
@@ -51,6 +53,25 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
             }
         });
         publisher.publishEvent(new MessagingOutboxWake());
+    }
+
+    @Override
+    @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+    public void messageCreated(Kind kind, UUID messageId, UUID senderId, UUID recipientId) {
+        jdbc.execute(connection -> {
+            try (var stmt = connection.prepareStatement("""
+                    INSERT INTO user_service.messaging_interruption_outbox (message_id, user_id, kind)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (message_id) DO NOTHING
+                    """)) {
+                stmt.setObject(1, messageId);
+                stmt.setObject(2, recipientId);
+                stmt.setString(3, kind == Kind.REQUEST_CREATED ? "REQUEST" : "MESSAGE");
+                return stmt.executeUpdate();
+            }
+        });
+        changed(kind, senderId, recipientId);
+        noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
     }
 
     @Override

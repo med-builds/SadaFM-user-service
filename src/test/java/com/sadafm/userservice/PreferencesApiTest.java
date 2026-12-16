@@ -102,6 +102,29 @@ class PreferencesApiTest extends ApiTestBase {
     }
 
     @Test
+    void messagingNotificationPreferencesUseTheAccountMergePatchAndKeepQuietHours() {
+        register("alice");
+        var defaults = (Map<?, ?>) get(PATH, "alice").get("notifications");
+        assertEquals(true, defaults.get("privateMessages"));
+        assertEquals(true, defaults.get("messageRequests"));
+        assertEquals(false, defaults.get("messagePreviews"));
+        assertEquals(false, defaults.get("messageSounds"));
+
+        patch(PATH, "alice", Map.of("notifications", Map.of(
+                "privateMessages", false, "quietHours",
+                Map.of("start", "22:00", "end", "07:00", "timezone", "UTC"))));
+        patch(PATH, "alice", Map.of("notifications", Map.of("messageRequests", false,
+                "messagePreviews", true, "messageSounds", true)));
+
+        var updated = (Map<?, ?>) get(PATH, "alice").get("notifications");
+        assertEquals(false, updated.get("privateMessages"));
+        assertEquals(false, updated.get("messageRequests"));
+        assertEquals(true, updated.get("messagePreviews"));
+        assertEquals(true, updated.get("messageSounds"));
+        assertEquals("UTC", ((Map<?, ?>) updated.get("quietHours")).get("timezone"));
+    }
+
+    @Test
     void patchesAndResetsAccountPreferences() {
         register("alice");
         register("bobby");

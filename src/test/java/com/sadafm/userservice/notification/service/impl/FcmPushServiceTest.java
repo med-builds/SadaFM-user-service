@@ -6,6 +6,7 @@ import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
 import com.sadafm.userservice.notification.repository.TestNotificationStore;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
+import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.serde.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -191,6 +192,63 @@ class FcmPushServiceTest {
             assertEquals("/room/" + roomId, child(child(liveJson, "message"), "data").get("url"));
             assertEquals("/room/" + roomId,
                     child(child(child(liveJson, "message"), "webpush"), "fcm_options").get("link"));
+        }
+    }
+
+    @Test
+    void privatePushIsDataOnlyScopedAndRecheckedBeforeTransport() {
+        var account = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var notice = new MessagingPushNotice(UUID.randomUUID(), account, UUID.randomUUID(),
+                MessagingPushNotice.Kind.REQUEST);
+        var now = Instant.now();
+        var repo = new TestNotificationStore() {
+            @Override
+            public List<PushDeviceToken> findDeviceTokens(Collection<UUID> userIds) {
+                assertEquals(List.of(account), List.copyOf(userIds));
+                return List.of(new PushDeviceToken(UUID.randomUUID(), account, "owner-token", "web", now, now),
+                        new PushDeviceToken(UUID.randomUUID(), other, "other-token", "web", now, now));
+            }
+        };
+        var deliveries = new CopyOnWriteArrayList<String>();
+        var decisions = new AtomicInteger();
+        var suppressed = new java.util.concurrent.CountDownLatch(1);
+        var delivered = new java.util.concurrent.CountDownLatch(1);
+        var props = new NotificationProperties("sec", null,
+                16, Duration.ofMinutes(30), Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
+                Duration.ofSeconds(25), 14, 30);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var service = new FcmPushServiceImpl(repo, props, ObjectMapper.getDefault(), pool,
+                    (project, access, token, body) -> {
+                        var message = child(readJson(body), "message");
+                        assertNull(message.get("notification"));
+                        assertEquals(Map.of("type", "MESSAGING_NOTICE", "eventId", notice.eventId().toString(),
+                                "accountId", account.toString(), "conversationId", notice.conversationId().toString(),
+                                "kind", "REQUEST"), child(message, "data"));
+                        deliveries.add(token);
+                        delivered.countDown();
+                        return new FcmPushServiceImpl.SendResult(200, null);
+                    }, new BusinessMetrics(new SimpleMeterRegistry()), "sadafm-push", () -> "test-access-token");
+            service.sendMessagingNotice(notice, () -> {
+                decisions.incrementAndGet();
+                suppressed.countDown();
+                return false;
+            });
+            assertTrue(await(suppressed), "Eligibility must be rechecked at the transport");
+            assertEquals(1, decisions.get());
+            assertTrue(deliveries.isEmpty());
+            service.sendMessagingNotice(notice, () -> true);
+            assertTrue(await(delivered));
+        }
+        assertEquals(List.of("owner-token"), deliveries);
+    }
+
+    private static boolean await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            return latch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

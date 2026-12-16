@@ -1,5 +1,8 @@
 package com.sadafm.userservice.messaging.service;
 
+import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
+import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
+import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
@@ -39,6 +42,9 @@ public interface ConversationService {
     ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request);
     ConversationDetailsResponse details(UUID userId, UUID conversationId);
 
+    ConversationUnreadSummaryResponse unreadSummary(UUID userId);
+    ConversationMuteResponse updateMute(UUID userId, UUID conversationId, UpdateConversationMuteRequest request);
+
     ConversationDetailsResponse withRecipient(UUID userId, UUID recipientId);
 
     ConversationInboxResponse inbox(UUID userId, int size, @Nullable Instant beforeActivityAt,
@@ -50,9 +56,12 @@ public interface ConversationService {
     List<PendingMessageRequestResponse> pendingRequests(UUID recipientId);
     PendingMessageRequestsPage pendingRequestsPage(UUID recipientId, int size,
                                                    @Nullable Instant afterExpiresAt, @Nullable UUID afterConversationId);
+    PendingMessageRequestResponse pendingRequest(UUID recipientId, UUID conversationId);
+    void markRequestSeen(UUID recipientId, UUID conversationId);
     boolean acceptRequest(UUID recipientId, UUID conversationId);
     void declineRequest(UUID recipientId, UUID conversationId);
     void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request);
     long advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request);
 }
+
 

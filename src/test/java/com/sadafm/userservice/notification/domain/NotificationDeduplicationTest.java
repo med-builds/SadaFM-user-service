@@ -42,16 +42,16 @@ class NotificationDeduplicationTest {
     @Test
     void commentReplyPreferenceInheritsOldCombinedToggle() {
         var mentionsOff = new UserPreferences.Notifications(
-                null, null, false, null, null, null, null, null);
+                null, null, false, null, null, null, null, null, null, null, null, null);
         assertFalse(mentionsOff.commentReply());
 
         var defaults = new UserPreferences.Notifications(
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null);
         assertTrue(defaults.commentMentions());
         assertTrue(defaults.commentReply());
 
         var explicit = new UserPreferences.Notifications(
-                null, null, false, true, null, null, null, null);
+                null, null, false, true, null, null, null, null, null, null, null, null);
         assertFalse(explicit.commentMentions());
         assertTrue(explicit.commentReply());
     }

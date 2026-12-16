@@ -69,7 +69,7 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule preferences_boundary = onlyContractsCross("preferences", NotificationPreferences.class,
-            NotificationPreferences.Kind.class, PresencePreferences.class);
+            NotificationPreferences.Kind.class, NotificationPreferences.MessageAppearance.class, PresencePreferences.class);
 
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")

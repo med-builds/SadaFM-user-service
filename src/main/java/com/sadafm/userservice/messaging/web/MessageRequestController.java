@@ -17,6 +17,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.Put;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.security.annotation.Secured;
@@ -49,6 +50,18 @@ class MessageRequestController {
                 conversations.pendingRequestsPage(recipientId, size, afterExpiresAt, afterConversationId));
     }
 
+    @Get("/{conversationId}")
+    HttpResponse<PendingMessageRequestResponse> request(
+            @CurrentUser UUID recipientId, @PathVariable UUID conversationId) {
+        return HttpResponse.ok(conversations.pendingRequest(recipientId, conversationId));
+    }
+
+    @Put("/{conversationId}/seen")
+    HttpResponse<?> markSeen(@CurrentUser UUID recipientId, @PathVariable UUID conversationId) {
+        conversations.markRequestSeen(recipientId, conversationId);
+        return HttpResponse.noContent();
+    }
+
     @Post("/{conversationId}/accept")
     HttpResponse<?> accept(@CurrentUser UUID recipientId, @PathVariable UUID conversationId) {
         if (!conversations.acceptRequest(recipientId, conversationId)) {
@@ -64,3 +77,4 @@ class MessageRequestController {
     }
 
 }
+

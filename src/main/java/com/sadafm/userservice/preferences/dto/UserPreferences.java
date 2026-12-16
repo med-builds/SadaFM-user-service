@@ -30,7 +30,7 @@ public record UserPreferences(
         theme = theme == null ? Theme.LIGHT : theme;
         uiLanguage = uiLanguage == null ? Language.en : uiLanguage;
         roomLanguages = roomLanguages == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(roomLanguages));
-        notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null, null) : notifications;
+        notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null, null, null, null, null, null) : notifications;
         privacy = privacy == null ? new Privacy(null, null) : privacy;
         engagement = engagement == null ? new Engagement(null, null) : engagement;
     }
@@ -53,6 +53,10 @@ public record UserPreferences(
             @Nullable Boolean newFollower,
             @Nullable Boolean stageHandRaiseSound,
             @Nullable Boolean stageHandRaiseVibration,
+            @Nullable Boolean privateMessages,
+            @Nullable Boolean messageRequests,
+            @Nullable Boolean messagePreviews,
+            @Nullable Boolean messageSounds,
             @Nullable @Valid QuietHours quietHours) {
         public Notifications {
             hostWentLive = hostWentLive == null || hostWentLive;
@@ -64,6 +68,10 @@ public record UserPreferences(
             newFollower = newFollower == null || newFollower;
             stageHandRaiseSound = stageHandRaiseSound == null || stageHandRaiseSound;
             stageHandRaiseVibration = stageHandRaiseVibration != null && stageHandRaiseVibration;
+            privateMessages = privateMessages == null || privateMessages;
+            messageRequests = messageRequests == null || messageRequests;
+            messagePreviews = messagePreviews != null && messagePreviews;
+            messageSounds = messageSounds != null && messageSounds;
         }
     }
 

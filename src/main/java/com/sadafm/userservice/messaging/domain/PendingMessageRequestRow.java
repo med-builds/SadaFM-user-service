@@ -11,6 +11,7 @@ public record PendingMessageRequestRow(
         UUID conversationId,
         UUID requesterId,
         Instant expiresAt,
+        @Nullable Instant seenAt,
         UUID messageId,
         long sequence,
         UUID clientMessageId,

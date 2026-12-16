@@ -5,6 +5,10 @@ import java.util.UUID;
 public interface MessagingSync {
     enum Kind { MESSAGE_CREATED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
 
+    default void messageCreated(Kind kind, UUID messageId, UUID senderId, UUID recipientId) {
+        changed(kind, senderId, recipientId);
+    }
+
     /** Called inside the transaction that changed these users' messaging state. */
     void changed(Kind kind, UUID... recipients);
 }

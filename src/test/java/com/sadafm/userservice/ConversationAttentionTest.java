@@ -1,0 +1,153 @@
+package com.sadafm.userservice;
+
+import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.support.ApiTestBase;
+import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ConversationAttentionTest extends ApiTestBase {
+    private static final String CONVERSATIONS = "/api/v1/conversations";
+    @Inject ConversationService conversations;
+    @Inject JdbcOperations jdbc;
+
+    @Override
+    public Map<String, String> getProperties() {
+        var properties = super.getProperties();
+        properties.put("sadafm.messaging.enabled", "true");
+        return properties;
+    }
+
+    @Test
+    void unreadSummaryCountsVisibleActiveMessagesAndOnlyUnexpiredIncomingRequests() {
+        registerPeople();
+        register("taylor");
+        follow("alex", "sam");
+        follow("sam", "alex");
+        var active = start("alex");
+        var pending = start("taylor");
+        assertSummary("sam", 1, 1, 1);
+        assertSummary("taylor", 0, 0, 0);
+
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE user_service.message_request SET expires_at = CURRENT_TIMESTAMP - interval '1 minute'
+                    WHERE conversation_id = ?
+                    """)) {
+                statement.setObject(1, pending);
+                return statement.executeUpdate();
+            }
+        });
+        assertSummary("sam", 1, 1, 0);
+
+        send(HttpRequest.PUT(CONVERSATIONS + "/" + active + "/read", Map.of("throughSequence", 1)), "sam");
+        assertSummary("sam", 0, 0, 0);
+        conversations.send(id("alex"), active,
+                new com.sadafm.userservice.messaging.dto.SendMessageRequest(UUID.randomUUID(), "Again"));
+        assertSummary("sam", 1, 1, 0);
+        block("sam", "alex");
+        assertSummary("sam", 0, 0, 0);
+    }
+
+    @Test
+    void muteBelongsToTheCurrentMemberAndKeepsUnreadCounts() {
+        registerPeople();
+        register("taylor");
+        follow("alex", "sam");
+        follow("sam", "alex");
+        var conversation = CONVERSATIONS + "/" + start("alex");
+
+        assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
+                Map.of("duration", "INDEFINITE")), "sam").getStatus());
+        assertEquals(true, get(conversation, "sam").get("mutedIndefinitely"));
+        assertNull(get(conversation, "sam").get("mutedUntil"));
+        assertEquals(false, get(conversation, "alex").get("mutedIndefinitely"));
+        assertSummary("sam", 1, 1, 0);
+
+        assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
+                Map.of("duration", "EIGHT_HOURS")), "sam").getStatus());
+        var timed = get(conversation, "sam");
+        assertEquals(false, timed.get("mutedIndefinitely"));
+        assertTrue(Instant.parse((String) timed.get("mutedUntil")).isAfter(Instant.now()));
+
+        assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
+                Map.of("duration", "OFF")), "sam").getStatus());
+        assertNull(get(conversation, "sam").get("mutedUntil"));
+
+        var denied = assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.PUT(conversation + "/mute", Map.of("duration", "INDEFINITE")), "taylor"));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatus());
+    }
+
+    @Test
+    void viewingRequestIsRecipientOwnedIdempotentAndDoesNotDecideOrReadIt() {
+        registerPeople();
+        var conversationId = start("alex");
+        var seenPath = "/api/v1/message-requests/" + conversationId + "/seen";
+        var before = get(CONVERSATIONS + "/unread-summary", "sam");
+        assertEquals(1, ((Number) before.get("unseenRequests")).intValue());
+        assertNull(getList("/api/v1/message-requests", "sam").getFirst().get("seenAt"));
+
+        var denied = assertThrows(HttpClientResponseException.class,
+                () -> send(HttpRequest.PUT(seenPath, ""), "alex"));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatus());
+
+        long beforeSeen = revision("sam");
+        long senderBeforeSeen = revision("alex");
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(seenPath, ""), "sam").getStatus());
+        var firstSeen = getList("/api/v1/message-requests", "sam").getFirst().get("seenAt");
+        assertNotNull(firstSeen);
+        assertEquals(beforeSeen + 1, revision("sam"));
+        assertEquals(senderBeforeSeen, revision("alex"));
+
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(seenPath, ""), "sam").getStatus());
+        assertEquals(firstSeen, getList("/api/v1/message-requests", "sam").getFirst().get("seenAt"));
+        assertEquals(beforeSeen + 1, revision("sam"));
+        assertSummary("sam", 0, 0, 1);
+        assertEquals(0, ((Number) get(CONVERSATIONS + "/unread-summary", "sam").get("unseenRequests")).intValue());
+        var details = get(CONVERSATIONS + "/" + conversationId, "sam");
+        assertEquals("PENDING", details.get("status"));
+        assertEquals(0, ((Number) details.get("lastReadSequence")).intValue());
+    }
+
+    private long revision(String viewer) {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = ?
+                    """)) {
+                statement.setObject(1, id(viewer));
+                try (var row = statement.executeQuery()) {
+                    return row.next() ? row.getLong(1) : 0L;
+                }
+            }
+        });
+    }
+
+    private void registerPeople() {
+        register("alex");
+        register("sam");
+        send(HttpRequest.PUT(CONVERSATIONS + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam");
+    }
+
+    private UUID start(String sender) {
+        return conversations.start(id(sender),
+                new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello")).conversationId();
+    }
+
+    private void assertSummary(String who, int messages, int conversations, int requests) {
+        var summary = get(CONVERSATIONS + "/unread-summary", who);
+        assertEquals(messages, ((Number) summary.get("unreadMessages")).intValue());
+        assertEquals(conversations, ((Number) summary.get("unreadConversations")).intValue());
+        assertEquals(requests, ((Number) summary.get("pendingRequests")).intValue());
+    }
+}

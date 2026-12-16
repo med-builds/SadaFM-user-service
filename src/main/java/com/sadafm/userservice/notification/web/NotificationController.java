@@ -11,6 +11,7 @@ import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.shared.realtime.UserStreamNotice;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.http.HttpStatus;
@@ -63,17 +64,20 @@ class NotificationController {
     private final NotificationProperties properties;
     private final Scheduler blockingScheduler;
     private final List<UserStreamRefresh> refreshSources;
+    private final List<UserStreamNotice> noticeSources;
 
     NotificationController(
             NotificationService notifications,
             NotificationStreamRegistry streamRegistry,
             NotificationProperties properties,
             List<UserStreamRefresh> refreshSources,
+            List<UserStreamNotice> noticeSources,
             @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor) {
         this.notifications = notifications;
         this.streamRegistry = streamRegistry;
         this.properties = properties;
         this.refreshSources = List.copyOf(refreshSources);
+        this.noticeSources = List.copyOf(noticeSources);
         this.blockingScheduler = Schedulers.fromExecutor(blockingExecutor);
     }
 
@@ -168,7 +172,8 @@ class NotificationController {
                             .<Event<?>>map(revision -> Event.of(Long.toString(revision)).name(source.eventName())));
 
             // The hint deliberately carries no notification cursor or message content.
-            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats, refresh)
+            Flux<Event<?>> notices = Flux.fromIterable(noticeSources).flatMap(source -> source.liveNotices(userId));
+            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats, refresh, notices)
                     .startWith(Event.of("").comment("connected"))
                     .doFinally(_ -> streamRegistry.unregister(userId, sink));
         }).onBackpressureBuffer(SSE_BUFFER_LIMIT);
