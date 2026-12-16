@@ -3,6 +3,7 @@ package com.sadafm.userservice;
 import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.repository.MessageWriteStore;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -23,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MessagingWriteStoreTest extends ApiTestBase {
     @Inject
     ConversationStore conversations;
+
+    @Inject MessageWriteStore writes;
 
     @Inject
     SynchronousTransactionManager<Connection> transactions;
@@ -57,7 +60,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
         });
 
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
-            var rolledBack = conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+            var rolledBack = writes.appendMessage(conversationId, sender, recipient,
                     clientMessageId, MessagePayload.text("Rolled back"), at, true).orElseThrow();
             assertEquals(1L, rolledBack.message().sequence());
             assertEquals(0L, rolledBack.senderUnread());
@@ -66,16 +69,15 @@ class MessagingWriteStoreTest extends ApiTestBase {
         assertTrue(conversations.findMessage(sender, clientMessageId).isEmpty());
 
         transactions.executeWrite(status -> {
-            var messageId = UUID.randomUUID();
-            var inserted = conversations.appendMessage(messageId, conversationId, sender, recipient,
+            var inserted = writes.appendMessage(conversationId, sender, recipient,
                     clientMessageId, MessagePayload.text("Hello"), at, true).orElseThrow();
             assertEquals(1L, inserted.message().sequence(), "rollback also restores sequence allocation");
-            assertEquals(messageId, inserted.message().id());
+            assertEquals(expectedIdVersion(), inserted.message().id().version());
             assertEquals("Hello", inserted.message().text());
             assertEquals(0L, inserted.senderUnread());
-            assertTrue(conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+            assertTrue(writes.appendMessage(conversationId, sender, recipient,
                     clientMessageId, MessagePayload.text("Different"), at, true).isEmpty());
-            var following = conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+            var following = writes.appendMessage(conversationId, sender, recipient,
                     UUID.randomUUID(), MessagePayload.text("Following"), at, true).orElseThrow();
             assertEquals(2L, following.message().sequence(), "a client ID collision does not consume a sequence");
             return null;
@@ -105,8 +107,8 @@ class MessagingWriteStoreTest extends ApiTestBase {
                 UUID clientId = i < 2 ? duplicate : UUID.randomUUID();
                 sends.add(executor.submit(() -> {
                     assertTrue(ready.await(5, TimeUnit.SECONDS));
-                    return transactions.executeWrite(status -> conversations.appendMessage(
-                            UUID.randomUUID(), thread, sender, recipient, clientId, MessagePayload.text("Concurrent"), at, true)
+                    return transactions.executeWrite(status -> writes.appendMessage(
+                            thread, sender, recipient, clientId, MessagePayload.text("Concurrent"), at, true)
                             .map(result -> result.message().sequence()));
                 }));
             }
@@ -117,5 +119,15 @@ class MessagingWriteStoreTest extends ApiTestBase {
                     allocated.stream().sorted().toList());
         }
         assertEquals(unique, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
+    }
+
+    private int expectedIdVersion() {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("SELECT current_setting('server_version_num')::integer");
+                 var rows = statement.executeQuery()) {
+                rows.next();
+                return rows.getInt(1) >= 180000 ? 7 : 4;
+            }
+        });
     }
 }

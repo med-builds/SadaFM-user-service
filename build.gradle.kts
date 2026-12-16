@@ -37,6 +37,8 @@ dependencies {
     implementation("io.micronaut.sql:micronaut-jdbc-hikari")
     // Redis: the profile cache and the follow graph (the database stays the source of truth)
     implementation("io.micronaut.redis:micronaut-redis-lettuce")
+    implementation("io.micronaut.redis:micronaut-redis-lettuce-pubsub")
+    implementation("io.micronaut:micronaut-websocket")
     implementation("io.micronaut.validation:micronaut-validation")
     implementation("jakarta.validation:jakarta.validation-api")
     implementation("io.micronaut:micronaut-http-client")

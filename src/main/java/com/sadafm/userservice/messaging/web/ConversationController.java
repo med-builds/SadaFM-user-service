@@ -4,7 +4,6 @@ import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
-import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageUpdatesResponse;
@@ -104,9 +103,7 @@ class ConversationController {
     HttpResponse<ConversationMessageResponse> start(
             @CurrentUser UUID userId,
             @Body @Valid StartConversationRequest request) {
-        var prepared = conversations.prepareStart(userId, request);
-        return admission.send(userId, prepared, () -> true,
-                () -> HttpResponse.created(conversations.start(userId, request)));
+        return admission.startText(userId, request);
     }
 
     @Post("/{conversationId}/messages")
@@ -114,10 +111,7 @@ class ConversationController {
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
             @Body @Valid SendMessageRequest request) {
-        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
-        var prepared = conversations.prepareSend(userId, conversationId, request.clientMessageId(), body);
-        return admission.send(userId, prepared, () -> true,
-                () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
+        return admission.sendText(userId, conversationId, request);
     }
 
     @Get("/{conversationId}/messages")

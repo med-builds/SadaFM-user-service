@@ -1,6 +1,7 @@
 package com.sadafm.userservice.preferences.repository;
 
 import io.micronaut.data.annotation.Query;
+import com.sadafm.userservice.preferences.service.NotificationPreferences.MessageAppearance;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
 import io.micronaut.data.repository.CrudRepository;
@@ -58,6 +59,13 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
               )
             """, nativeQuery = true)
     List<UUID> hostLiveRecipients(UUID actorId, String flag);
+
+    @Query(value = """
+            SELECT COALESCE(CAST(p.preferences->'notifications'->>'messagePreviews' AS boolean), FALSE) AS previews,
+                   COALESCE(CAST(p.preferences->'notifications'->>'messageSounds' AS boolean), FALSE) AS sounds
+            FROM (SELECT CAST(:recipient AS uuid) AS id) candidate
+            """ + NOTIFICATION_ELIGIBILITY, nativeQuery = true)
+    Optional<MessageAppearance> allowedMessageAppearance(UUID recipient, String flag);
 
     @Query(value = """
             SELECT candidate.id

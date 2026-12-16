@@ -26,7 +26,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
-import java.util.function.Consumer;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
@@ -71,7 +70,7 @@ class MessagingOutboxPublisher {
         scheduleDrain();
     }
 
-    @Scheduled(fixedDelay = "2s")
+    @Scheduled(fixedDelay = "${sadafm.messaging.outbox.recovery-interval:5s}")
     void scheduleDrain() {
         synchronized (wakeup) {
             requested = true;
@@ -154,21 +153,16 @@ class MessagingOutboxPublisher {
     private boolean drainBatch() {
         var events = stage("read", operations::pending);
         if (events.isEmpty()) return false;
-        var published = new ArrayList<Pending>(events.size());
-        try {
-            stage("publish", () -> {
-                operations.publish(events, published::add);
-                return null;
-            });
-        } finally {
-            // Acknowledge only the confirmed prefix; later deliveries may be replayed safely.
-            if (!published.isEmpty()) {
-                stage("acknowledge", () -> {
-                    operations.acknowledge(published);
-                    return null;
-                });
-            }
-        }
+        stage("publish", () -> {
+            operations.publish(events);
+            return null;
+        });
+        // One Redis command covers this batch. Ambiguous publication or acknowledgement
+        // failures leave the entire batch replayable; revisions are idempotent hints.
+        stage("acknowledge", () -> {
+            operations.acknowledge(events);
+            return null;
+        });
         return events.size() == BATCH_SIZE;
     }
 
@@ -213,7 +207,7 @@ class MessagingOutboxPublisher {
 
     interface Operations {
         List<Pending> pending();
-        void publish(List<Pending> events, Consumer<Pending> confirmed);
+        void publish(List<Pending> events);
         void acknowledge(List<Pending> events);
     }
 
@@ -236,14 +230,8 @@ class MessagingOutboxPublisher {
 
     private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
         @Override
-        public void publish(List<Pending> events, Consumer<Pending> confirmed) {
-            var pending = events.stream().map(event -> signals.publishRevision(event.userId(), event.revision(),
-                    event.invalidateHistory(), event.conversationId())).toList();
-            // Lettuce sends the whole bounded batch without waiting for each network response.
-            for (int i = 0; i < pending.size(); i++) {
-                signals.awaitRevision(pending.get(i));
-                confirmed.accept(events.get(i));
-            }
+        public void publish(List<Pending> events) {
+            signals.publishRevisions(events);
         }
 
         @Override

@@ -1,17 +1,11 @@
 package com.sadafm.userservice.messaging.service.impl;
 
-import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.dto.MessagingNotice;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.service.MessagingNoticeEligibility;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
-import com.sadafm.userservice.profile.service.ProfileDirectory;
-import com.sadafm.userservice.social.service.SocialRelationships;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import jakarta.inject.Singleton;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,8 +17,21 @@ class MessagingNoticeEligibilityImpl implements MessagingNoticeEligibility {
               FROM user_service.message m
               JOIN user_service.conversation c ON c.id = m.conversation_id
               JOIN user_service.conversation_member me ON me.conversation_id = c.id AND me.user_id = ?
+              JOIN user_service.users sender ON sender.id = m.sender_id AND sender.status = 'ACTIVE'
+              JOIN user_service.users recipient ON recipient.id = me.user_id AND recipient.status = 'ACTIVE'
+              JOIN user_service.messaging_account_policy policy ON policy.user_id = me.user_id
              WHERE m.id = ?
                AND m.sender_id <> me.user_id
+               AND NOT EXISTS (
+                 SELECT 1 FROM user_service.social_block_pairs block
+                 WHERE (block.blocker_id = me.user_id AND block.blocked_id = m.sender_id)
+                    OR (block.blocked_id = me.user_id AND block.blocker_id = m.sender_id)
+               )
+               AND (policy.contact_policy = 'ALLOW_REQUESTS' OR (policy.contact_policy = 'MUTUALS'
+                 AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                             WHERE f.follower_id = me.user_id AND f.following_id = m.sender_id)
+                 AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                             WHERE f.follower_id = m.sender_id AND f.following_id = me.user_id)))
                AND m.type IN ('TEXT', 'GIF', 'VOICE')
                AND m.deleted_at IS NULL
                AND m.created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
@@ -45,17 +52,10 @@ class MessagingNoticeEligibilityImpl implements MessagingNoticeEligibility {
             """;
 
     private final JdbcOperations jdbc;
-    private final ProfileDirectory profiles;
-    private final SocialRelationships relationships;
-    private final ConversationStore conversations;
     private final NotificationPreferences notificationPreferences;
 
-    MessagingNoticeEligibilityImpl(JdbcOperations jdbc, ProfileDirectory profiles, SocialRelationships relationships,
-                                   ConversationStore conversations, NotificationPreferences notificationPreferences) {
+    MessagingNoticeEligibilityImpl(JdbcOperations jdbc, NotificationPreferences notificationPreferences) {
         this.jdbc = jdbc;
-        this.profiles = profiles;
-        this.relationships = relationships;
-        this.conversations = conversations;
         this.notificationPreferences = notificationPreferences;
     }
 
@@ -63,25 +63,11 @@ class MessagingNoticeEligibilityImpl implements MessagingNoticeEligibility {
     public Optional<MessagingNotice> eligible(UUID recipientId, UUID messageId) {
         return candidate(recipientId, messageId).flatMap(candidate -> {
             var senderId = candidate.senderId();
-            var active = profiles.activeStatusesFromDatabase(List.of(recipientId, senderId));
-            if (!Boolean.TRUE.equals(active.get(recipientId)) || !Boolean.TRUE.equals(active.get(senderId))
-                    || relationships.blockedBetween(recipientId, senderId)) {
-                return Optional.empty();
-            }
-            var policy = conversations.findPolicy(recipientId)
-                    .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
-            if (policy == MessagingContactPolicy.OFF
-                    || (policy == MessagingContactPolicy.MUTUALS && !relationships.followsBoth(recipientId, senderId))) {
-                return Optional.empty();
-            }
             var flag = candidate.kind() == MessagingNotice.Kind.REQUEST
                     ? NotificationPreferences.Kind.MESSAGE_REQUEST : NotificationPreferences.Kind.PRIVATE_MESSAGE;
-            if (notificationPreferences.filterAllowedRecipients(List.of(recipientId), flag, senderId).isEmpty()) {
-                return Optional.empty();
-            }
-            var notificationSettings = notificationPreferences.messageAppearance(recipientId);
-            return Optional.of(new MessagingNotice(messageId, candidate.conversationId(), messageId, candidate.kind(),
-                    candidate.mediaType(), notificationSettings.previews(), notificationSettings.sounds()));
+            return notificationPreferences.allowedMessageAppearance(recipientId, flag, senderId)
+                    .map(settings -> new MessagingNotice(messageId, candidate.conversationId(), messageId,
+                            candidate.kind(), candidate.mediaType(), settings.previews(), settings.sounds()));
         });
     }
 

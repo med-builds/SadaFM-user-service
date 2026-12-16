@@ -8,26 +8,26 @@ import io.micronaut.http.sse.Event;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import io.lettuce.core.LettuceFutures;
-import io.lettuce.core.RedisFuture;
-import io.lettuce.core.api.StatefulRedisConnection;
-import io.lettuce.core.pubsub.RedisPubSubAdapter;
-import io.lettuce.core.pubsub.StatefulRedisPubSubConnection;
+import io.micronaut.configuration.lettuce.pubsub.RedisPubSubPublisher;
+import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
+import io.micronaut.configuration.lettuce.pubsub.annotation.MessageChannel;
+import io.micronaut.messaging.annotation.MessageBody;
+import io.micronaut.http.annotation.Consumes;
+import io.micronaut.http.MediaType;
+import io.micronaut.core.type.Argument;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
-import jakarta.inject.Singleton;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
-@Singleton
+@RedisListener
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 class MessagingRedisSignals implements UserStreamNotice {
     private static final String CHANNEL = "sadafm:messaging:revision:v1";
@@ -36,62 +36,20 @@ class MessagingRedisSignals implements UserStreamNotice {
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
     private final UserSignals<MessagingNotice> notices = new UserSignals<>("notice");
-    private final StatefulRedisConnection<String, String> commands;
-    private final StatefulRedisPubSubConnection<String, String> subscriber;
+    private final RedisPubSubPublisher publisher;
     private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
-    private final RedisPubSubAdapter<String, String> listener = new RedisPubSubAdapter<>() {
-        @Override
-        public void message(String channel, String message) {
-            if (NOTICE_CHANNEL.equals(channel)) {
-                receiveNotice(message);
-                return;
-            }
-            if (CHANNEL.equals(channel)) receiveRevision(message);
-        }
-    };
-
-    MessagingRedisSignals(StatefulRedisConnection<String, String> commands,
-                          StatefulRedisPubSubConnection<String, String> subscriber, ObjectMapper mapper,
-                          MeterRegistry metrics) {
+    MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
         this.mapper = mapper;
         this.metrics = metrics;
-        this.commands = commands;
-        this.subscriber = subscriber;
+        this.publisher = publisher;
     }
 
-    @PostConstruct
-    void subscribe() {
-        subscriber.addListener(listener);
-        subscriber.async().subscribe(CHANNEL, NOTICE_CHANNEL).whenComplete((unused, failure) -> {
-            if (failure != null) record("broker", "subscribe_failed");
-        });
-    }
-
-    @PreDestroy
-    void removeListener() {
-        subscriber.removeListener(listener);
-        subscriber.async().unsubscribe(CHANNEL, NOTICE_CHANNEL);
-    }
-
-    RedisFuture<Long> publishRevision(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
-        String suffix = invalidateHistory ? "!" : conversationId == null ? "" : ":" + conversationId;
-        try {
-            return commands.async().publish(CHANNEL, userId + ":" + revision + suffix);
-        } catch (RuntimeException failure) {
-            record("revision", "publish_failed");
-            throw failure;
-        }
-    }
-
-    void awaitRevision(RedisFuture<Long> publication) {
-        try {
-            if (LettuceFutures.awaitOrCancel(publication, commands.getTimeout().toNanos(), TimeUnit.NANOSECONDS) == 0) {
-                record("revision", "no_redis_subscriber");
-            }
-        } catch (RuntimeException failure) {
-            record("revision", "publish_failed");
-            throw failure;
-        }
+    void publishRevisions(List<MessagingOutboxPublisher.Pending> events) {
+        String payload = events.stream().map(event -> {
+            String suffix = event.invalidateHistory() ? "!" : event.conversationId() == null ? "" : ":" + event.conversationId();
+            return event.userId() + ":" + event.revision() + suffix;
+        }).collect(Collectors.joining("\n"));
+        publish("revision", CHANNEL, payload);
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
@@ -109,14 +67,24 @@ class MessagingRedisSignals implements UserStreamNotice {
 
     private void publish(String kind, String channel, String payload) {
         try {
-            if (commands.sync().publish(channel, payload) == 0) record(kind, "no_redis_subscriber");
+            if (publisher.publishOnConnection(null, channel, Argument.STRING, MediaType.TEXT_PLAIN_TYPE, payload) == 0) record(kind, "no_redis_subscriber");
         } catch (RuntimeException failure) {
             record(kind, "publish_failed");
             throw failure;
         }
     }
 
-    void receiveRevision(String payload) {
+    @Consumes(MediaType.TEXT_PLAIN)
+    @MessageChannel(CHANNEL)
+    void receiveRevision(@MessageBody String payload) {
+        if (payload == null || payload.length() > 64 * 94) return;
+        // The same channel accepts the old single-hint wire format and new bounded batches.
+        var frames = payload.split("\\n", -1);
+        if (frames.length > 64) return;
+        for (String frame : frames) receiveRevisionFrame(frame);
+    }
+
+    private void receiveRevisionFrame(String payload) {
         if (payload.length() < 38 || payload.length() > 93 || payload.charAt(36) != ':') return;
         try {
             UUID userId = UUID.fromString(payload.substring(0, 36));
@@ -134,7 +102,9 @@ class MessagingRedisSignals implements UserStreamNotice {
         }
     }
 
-    void receiveNotice(String payload) {
+    @Consumes(MediaType.TEXT_PLAIN)
+    @MessageChannel(NOTICE_CHANNEL)
+    void receiveNotice(@MessageBody String payload) {
         if (payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
         try {
             var userId = UUID.fromString(payload.substring(0, 36));
@@ -180,7 +150,14 @@ class MessagingRedisSignals implements UserStreamNotice {
 
         void emit(UUID userId, T value) {
             var group = groups.get(userId);
-            observe(kind, group == null ? Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER : group.sink.tryEmitNext(value));
+            if (group == null) {
+                observe(kind, Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER);
+                return;
+            }
+            // Native listeners can execute concurrently. Serialize emissions only for this account.
+            synchronized (group) {
+                observe(kind, group.sink.tryEmitNext(value));
+            }
         }
     }
 

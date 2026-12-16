@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.repository.MessageWriteStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
 import com.sadafm.userservice.messaging.service.MessagingSync;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MessagingInvariantsTest extends ApiTestBase {
     @Inject ConversationService conversations;
     @Inject ConversationStore store;
+    @Inject MessageWriteStore writes;
     @Inject MessagingAdmissionLimiter admission;
     @Inject MessagingSync sync;
     @Inject SynchronousTransactionManager<Connection> transactions;
@@ -156,7 +158,7 @@ class MessagingInvariantsTest extends ApiTestBase {
                 return statement.executeUpdate();
             }
         });
-        assertTrue(store.readVoice(message.id()).isEmpty());
+        assertTrue(writes.readVoice(message.id()).isEmpty());
         UUID fallbackId = UUID.randomUUID();
         var oldClient = io.micronaut.http.client.multipart.MultipartBody.builder()
                 .addPart("clientMessageId", fallbackId.toString()).addPart("durationMs", "2000")

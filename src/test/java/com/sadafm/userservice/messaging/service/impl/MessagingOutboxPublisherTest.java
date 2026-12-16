@@ -13,7 +13,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.LongStream;
-import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,14 +62,14 @@ class MessagingOutboxPublisherTest {
     }
 
     @Test
-    void publicationFailureAcknowledgesOnlyPublishedPrefixAndRetriesWithoutAnotherWake() {
+    void publicationFailureKeepsEntireBatchReplayableWithoutAnotherWake() {
         var fixture = new Fixture();
         fixture.add(1, 3);
         fixture.failPublish = 2L;
         fixture.wake();
         fixture.run();
-        assertEquals(List.of(1L), fixture.published);
-        assertEquals(List.of(2L, 3L), fixture.rows.stream().map(Pending::revision).toList());
+        assertTrue(fixture.published.isEmpty());
+        assertEquals(List.of(1L, 2L, 3L), fixture.rows.stream().map(Pending::revision).toList());
         assertEquals(List.of(Duration.ofMillis(250)), fixture.delays);
         assertEquals(1.0, fixture.failureCount("publish"));
         fixture.wake(); // An arriving commit coalesces while the database/Redis circuit waits.
@@ -153,12 +152,11 @@ class MessagingOutboxPublisherTest {
         }
 
         @Override
-        public void publish(List<Pending> events, Consumer<Pending> confirmed) {
-            for (var event : events) {
-                if (event.revision() == failPublish) throw new IllegalStateException("nonpublic connection detail");
-                published.add(event.revision());
-                confirmed.accept(event);
+        public void publish(List<Pending> events) {
+            if (events.stream().anyMatch(event -> event.revision() == failPublish)) {
+                throw new IllegalStateException("nonpublic connection detail");
             }
+            events.stream().map(Pending::revision).forEach(published::add);
         }
 
         @Override
