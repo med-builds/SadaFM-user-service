@@ -5,9 +5,15 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
 COPY src src
+# Quick native compatibility validation first; production releases retain -O2.
+ARG NATIVE_BUILD_OPTIONS="-Ob -J-Xmx6g -J-XX:ActiveProcessorCount=2 --parallelism=2"
 RUN --mount=type=cache,target=/root/.gradle \
     native-image --version && \
-    NATIVE_IMAGE_OPTIONS='-J-Xmx5g --parallelism=2' ./gradlew --no-daemon --console=plain nativeOptimizedCompile && \
+    echo "Native build options: $NATIVE_BUILD_OPTIONS" && \
+    (cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max 2>/dev/null || true) && \
+    NATIVE_IMAGE_OPTIONS="$NATIVE_BUILD_OPTIONS" ./gradlew --no-daemon --console=plain --build-cache --max-workers=2 \
+        -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8" \
+        nativeOptimizedCompile && \
     mkdir -p /native && \
     find build/native/nativeOptimizedCompile -maxdepth 1 -type f -executable -exec cp {} /native/ \; && \
     test "$(find /native -maxdepth 1 -type f | wc -l)" -eq 1 && \
