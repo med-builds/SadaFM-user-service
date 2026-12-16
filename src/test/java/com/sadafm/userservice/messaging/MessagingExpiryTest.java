@@ -54,7 +54,14 @@ class MessagingExpiryTest extends ApiTestBase {
             }
         });
         assertTrue(conversations.pendingRequests(recipient).isEmpty());
+        long senderRevision = store.revision(sender);
+        long recipientRevision = store.revision(recipient);
         expiry.reconcile();
+        assertEquals(senderRevision + 1, store.revision(sender));
+        assertEquals(recipientRevision + 1, store.revision(recipient));
+        expiry.reconcile();
+        assertEquals(senderRevision + 1, store.revision(sender));
+        assertEquals(recipientRevision + 1, store.revision(recipient));
         assertEquals(ConversationStatus.CLOSED, store.findForMember(initial.conversationId(), sender).orElseThrow().status());
         assertEquals(MessageRequestStatus.EXPIRED, store.findRequest(initial.conversationId(), recipient).orElseThrow().status());
         send(HttpRequest.POST("/api/v1/users/" + recipient + "/follow", Map.of()), "alex");
