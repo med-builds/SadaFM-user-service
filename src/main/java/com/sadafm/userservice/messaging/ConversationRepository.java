@@ -29,6 +29,9 @@ import java.util.UUID;
 @JdbcRepository(dialect = Dialect.POSTGRES)
 public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
+    @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
+    long revision(UUID userId);
+
     @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
             nativeQuery = true)
     Optional<MessagingAccountPolicy> findPolicy(UUID userId);

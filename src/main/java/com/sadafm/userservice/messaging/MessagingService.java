@@ -102,7 +102,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -993,14 +992,16 @@ public class MessagingService {
         public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {}
         public enum Kind { MESSAGE_CREATED, MESSAGE_CHANGED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
         private final JdbcOperations jdbc;
+        private final ConversationRepository store;
 
         private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
         private final MessagingRedisSignals signals;
         private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
 
-        MessagingSync(JdbcOperations jdbc, ApplicationEventPublisher<MessagingOutboxWake> publisher,
+        MessagingSync(JdbcOperations jdbc, ConversationRepository store, ApplicationEventPublisher<MessagingOutboxWake> publisher,
                           MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
             this.jdbc = jdbc;
+            this.store = store;
             this.publisher = publisher;
             this.signals = signals;
             this.noticePublisher = noticePublisher;
@@ -1050,15 +1051,7 @@ public class MessagingService {
         }
 
         public long revision(UUID userId) {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement(
-                        "SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = ?")) {
-                    statement.setObject(1, userId);
-                    try (var rows = statement.executeQuery()) {
-                        return rows.next() ? rows.getLong(1) : 0L;
-                    }
-                }
-            });
+            return store.revision(userId);
         }
 
         public Flux<MessagingNotice> liveNotices(UUID userId) {
@@ -1763,11 +1756,9 @@ class MessagingOutboxPublisher {
     private final DelayedExecutor delayed;
     private final MeterRegistry metrics;
 
-    private final Object wakeup = new Object();
-    // All four fields are owned by the wakeup monitor. The monitor never guards I/O.
-    private boolean running;
-    private boolean requested;
-    private boolean retryScheduled;
+    // A single ownership flag covers queued, running and delayed retry work.
+    private final AtomicBoolean active = new AtomicBoolean();
+    private final AtomicBoolean requested = new AtomicBoolean();
     private long nextRetryMs = FIRST_RETRY_MS;
 
     @Inject
@@ -1793,81 +1784,45 @@ class MessagingOutboxPublisher {
 
     @Scheduled(fixedDelay = "${sadafm.messaging.outbox.recovery-interval:5s}")
     void scheduleDrain() {
-        synchronized (wakeup) {
-            requested = true;
-        }
+        requested.set(true);
         submitIfRequested();
     }
 
     private void submitIfRequested() {
-        synchronized (wakeup) {
-            if (running || retryScheduled || !requested) return;
-            running = true;
-        }
+        if (requested.get() && active.compareAndSet(false, true)) submit();
+    }
+
+    private void submit() {
         try {
-            // AFTER_COMMIT still carries the caller's context (including its pool connection).
-            // A detached worker must not reuse it, and holds no connection during Redis publication.
             executor.execute(PropagatedContext.empty().wrap(this::runDrain));
         } catch (RejectedExecutionException shuttingDown) {
-            synchronized (wakeup) {
-                running = false;
-            }
+            active.set(false);
         }
     }
 
     private void runDrain() {
-        boolean failed = true;
         try {
             for (int batch = 0; batch < MAX_BATCHES_PER_TASK; batch++) {
-                synchronized (wakeup) {
-                    requested = false;
-                }
-                boolean more = drainBatch();
-                synchronized (wakeup) {
-                    requested |= more;
-                    if (!requested) break;
-                }
+                requested.set(false);
+                if (drainBatch()) requested.set(true);
+                if (!requested.get()) break;
             }
-            failed = false;
+            nextRetryMs = FIRST_RETRY_MS;
         } catch (RuntimeException deferred) {
-            // Stage diagnostics above are sanitized; do not let an executor print the raw exception.
-        } finally {
-            // Check the request again after making the worker idle, so a commit between the last
-            // empty SELECT and worker release cannot disappear. A full batch yields after a finite run.
-            completeRun(failed);
-        }
-    }
-
-    private void completeRun(boolean failed) {
-        Duration retry = null;
-        synchronized (wakeup) {
-            running = false;
-            if (failed) {
-                requested = true;
-                retryScheduled = true;
-                retry = Duration.ofMillis(nextRetryMs);
-                nextRetryMs = Math.min(nextRetryMs * 2, MAX_RETRY_MS);
-            } else {
-                nextRetryMs = FIRST_RETRY_MS;
+            // Keep ownership during backoff: commits coalesce instead of bypassing the retry.
+            requested.set(true);
+            var delay = Duration.ofMillis(nextRetryMs);
+            nextRetryMs = Math.min(nextRetryMs * 2, MAX_RETRY_MS);
+            try {
+                delayed.execute(delay, this::submit);
+                return;
+            } catch (RejectedExecutionException shuttingDown) {
+                active.set(false);
+                return;
             }
         }
-        if (retry == null) {
-            submitIfRequested();
-            return;
-        }
-        try {
-            delayed.execute(retry, this::retry);
-        } catch (RejectedExecutionException shuttingDown) {
-            synchronized (wakeup) {
-                retryScheduled = false;
-            }
-        }
-    }
-
-    private void retry() {
-        synchronized (wakeup) {
-            retryScheduled = false;
-        }
+        active.set(false);
+        // A commit between the last empty read and releasing ownership cannot be lost.
         submitIfRequested();
     }
 
@@ -1957,19 +1912,25 @@ class MessagingOutboxPublisher {
 
         @Override
         public void acknowledge(List<Pending> events) {
-            // Only the number of placeholders varies; keys are always JDBC parameters.
-            var keys = String.join(", ", Collections.nCopies(events.size(), "(?, ?)"));
             jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        UPDATE user_service.messaging_event_outbox SET published_at = CURRENT_TIMESTAMP
-                        WHERE published_at IS NULL AND (user_id, revision) IN (%s)
-                        """.formatted(keys))) {
-                    int parameter = 1;
-                    for (var event : events) {
-                        statement.setObject(parameter++, event.userId());
-                        statement.setLong(parameter++, event.revision());
+                var users = connection.createArrayOf("uuid", events.stream().map(Pending::userId).toArray(UUID[]::new));
+                try {
+                    var revisions = connection.createArrayOf("bigint", events.stream().map(Pending::revision).toArray(Long[]::new));
+                    try (var statement = connection.prepareStatement("""
+                            UPDATE user_service.messaging_event_outbox event
+                            SET published_at = CURRENT_TIMESTAMP
+                            FROM unnest(?::uuid[], ?::bigint[]) AS keys(user_id, revision)
+                            WHERE event.published_at IS NULL AND event.user_id = keys.user_id
+                              AND event.revision = keys.revision
+                            """)) {
+                        statement.setArray(1, users);
+                        statement.setArray(2, revisions);
+                        return statement.executeUpdate();
+                    } finally {
+                        revisions.free();
                     }
-                    return statement.executeUpdate();
+                } finally {
+                    users.free();
                 }
             });
         }
