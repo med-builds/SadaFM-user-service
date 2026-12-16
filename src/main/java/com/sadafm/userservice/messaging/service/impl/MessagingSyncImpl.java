@@ -1,7 +1,7 @@
 package com.sadafm.userservice.messaging.service.impl;
 
 import com.sadafm.userservice.messaging.service.MessagingSync;
-import com.sadafm.userservice.messaging.dto.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import reactor.core.publisher.Flux;

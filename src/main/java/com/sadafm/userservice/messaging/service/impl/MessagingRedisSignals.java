@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.service.impl;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.service.MessagingSync.LiveRevision;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.serde.ObjectMapper;

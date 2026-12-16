@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.repository;
 
-import com.sadafm.userservice.messaging.dto.MessageReactionSummary;
+import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;

@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.service.impl;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.service.MessagingNoticeEligibility;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import io.micronaut.context.annotation.Requires;

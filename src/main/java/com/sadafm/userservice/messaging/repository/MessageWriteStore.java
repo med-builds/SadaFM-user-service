@@ -1,9 +1,9 @@
 package com.sadafm.userservice.messaging.repository;
 
-import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
-import com.sadafm.userservice.messaging.domain.MessagePayload;
-import com.sadafm.userservice.messaging.domain.VoiceMedia;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import jakarta.inject.Singleton;
 

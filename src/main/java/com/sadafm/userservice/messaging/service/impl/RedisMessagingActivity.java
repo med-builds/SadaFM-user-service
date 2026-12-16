@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.service.impl;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotificationActivity;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.service.MessagingActivity;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
