@@ -3,6 +3,7 @@ package com.sadafm.userservice.messaging;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
@@ -255,7 +256,9 @@ class ChatWebSocket {
         }
         if (authorized(session, authentication)) {
             emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
-                    revision.conversationId(), includedUpdates, inboxState, revision.readConversationId(), mutation));
+                    revision.conversationId(), includedUpdates, inboxState, revision.readConversationId(),
+                    mutation == null ? null : new MutationFrame(mutation.conversationId(), mutation.messageId(),
+                            mutation.message() == null, mutation.message())));
         }
     }
 
@@ -369,14 +372,20 @@ class ChatWebSocket {
     }
 
     @Serdeable
-    record ReadyFrame(String type, long revision) {}
+    record ReadyFrame(String type, long revision, boolean mutationUpdates) {
+        ReadyFrame(String type, long revision) { this(type, revision, true); }
+    }
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record MutationFrame(UUID conversationId, UUID messageId, boolean hidden, @Nullable ChatMessageResponse message) {}
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record RevisionFrame(String type, long revision, boolean invalidateHistory,
                          @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates,
                          @Nullable MessagingService.LiveInboxState inboxState, @Nullable UUID readConversationId,
-                         @Nullable MessagingService.LiveMutation mutation) {
+                         @Nullable MutationFrame mutation) {
         RevisionFrame(String type, long revision, boolean invalidateHistory,
                       @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {
             this(type, revision, invalidateHistory, conversationId, updates, null, null, null);
