@@ -25,6 +25,7 @@ import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingWriteStoreTest extends ApiTestBase {
@@ -73,6 +74,16 @@ class MessagingWriteStoreTest extends ApiTestBase {
             assertEquals(1L, inserted.message().sequence(), "rollback also restores sequence allocation");
             assertEquals(expectedIdVersion(), inserted.message().id().version());
             assertEquals("Hello", inserted.message().text());
+            assertEquals(conversationId, inserted.message().conversationId());
+            assertEquals(sender, inserted.message().senderId());
+            assertEquals(clientMessageId, inserted.message().clientMessageId());
+            assertEquals(at, inserted.message().createdAt());
+            assertEquals("TEXT", inserted.message().kind());
+            assertNull(inserted.message().editedAt());
+            assertNull(inserted.message().deletedAt());
+            assertNull(inserted.message().durationMs());
+            assertNull(inserted.message().replyToMessageId());
+            assertEquals(inserted.message(), messages.findMessage(sender, clientMessageId).orElseThrow());
             assertEquals(0L, inserted.senderUnread());
             assertTrue(writes.appendMessage(conversationId, sender, recipient,
                     clientMessageId, MessagePayload.text("Different"), at, true).isEmpty());
