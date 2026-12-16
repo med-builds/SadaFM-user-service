@@ -1,5 +1,7 @@
-package com.sadafm.userservice.messaging.service;
+package com.sadafm.userservice.messaging;
 
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessageRepository;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
@@ -29,6 +31,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
@@ -40,31 +43,69 @@ import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
+import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
+import com.sadafm.userservice.messaging.MessagingService.PreparedSend;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
-import com.sadafm.userservice.messaging.domain.VoiceWaveform;
-import com.sadafm.userservice.messaging.ConversationRepository;
-import com.sadafm.userservice.messaging.MessageRepository;
+import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.model.UserPair;
+import com.sadafm.userservice.shared.redis.RedisRepository;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import com.sadafm.userservice.social.service.SocialRelationships;
+import io.lettuce.core.RedisException;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.api.StatefulRedisConnection;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Value;
+import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.http.HttpHeaders;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.serde.ObjectMapper;
+import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
+import java.io.IOException;
+import java.io.StringWriter;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import reactor.core.publisher.Flux;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.ObjectWriteContext;
+import tools.jackson.core.json.JsonFactory;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
@@ -906,5 +947,699 @@ public class MessagingService {
                 .filter(MessagingNotice::previewAllowed)
                 .filter(notice -> conversationId.equals(notice.conversationId()))
                 .flatMap(notice -> writes.findNotificationPreview(userId, conversationId, messageId));
+    }
+
+    @Singleton
+    @Requires(property = "sadafm.messaging.enabled", value = "true")
+    public static class MessagingSync {
+        public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {}
+        public enum Kind { MESSAGE_CREATED, MESSAGE_CHANGED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
+        private final JdbcOperations jdbc;
+
+        private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
+        private final MessagingRedisSignals signals;
+        private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
+
+        MessagingSync(JdbcOperations jdbc, ApplicationEventPublisher<MessagingOutboxWake> publisher,
+                          MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
+            this.jdbc = jdbc;
+            this.publisher = publisher;
+            this.signals = signals;
+            this.noticePublisher = noticePublisher;
+        }
+
+        private static final String REVISION_WRITE = """
+                changed AS (
+                    INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
+                    SELECT DISTINCT recipient, 1 FROM unnest(?::uuid[]) AS ids(recipient) ORDER BY recipient
+                    ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
+                    RETURNING user_id, revision
+                )
+                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
+                SELECT user_id, revision, ?, ? FROM changed
+                """;
+
+        @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+        public void changed(Kind kind, UUID... recipients) {
+            if (recipients.length == 0) return;
+            jdbc.execute(connection -> {
+                var ids = connection.createArrayOf("uuid", recipients);
+                try (var statement = connection.prepareStatement("WITH " + REVISION_WRITE)) {
+                    statement.setArray(1, ids);
+                    statement.setString(2, kind.name());
+                    statement.setNull(3, java.sql.Types.OTHER);
+                    return statement.executeUpdate();
+                } finally {
+                    ids.free();
+                }
+            });
+            revisionPersisted();
+        }
+
+        @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+        public void revisionPersisted() {
+            publisher.publishEvent(new MessagingOutboxWake());
+        }
+
+        @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+        public void messagePersisted() {
+            revisionPersisted();
+            noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
+        }
+
+        public Flux<LiveRevision> liveRevisions(UUID userId) {
+            return signals.liveRevisions(userId);
+        }
+
+        public long revision(UUID userId) {
+            return jdbc.execute(connection -> {
+                try (var statement = connection.prepareStatement(
+                        "SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = ?")) {
+                    statement.setObject(1, userId);
+                    try (var rows = statement.executeQuery()) {
+                        return rows.next() ? rows.getLong(1) : 0L;
+                    }
+                }
+            });
+        }
+
+        public Flux<MessagingNotice> liveNotices(UUID userId) {
+            return signals.liveNotices(userId);
+        }
+    }
+
+    @Singleton
+    @Requires(property = "sadafm.messaging.enabled", value = "true")
+    public static class MessagingActivity {
+        // All clients are bounded to one user-scoped key. Use the broker's clock on both update and read.
+        private static final String CLOCK_AND_PRUNE = """
+                local parts = redis.call('TIME')
+                local now = tonumber(parts[1]) * 1000 + math.floor(tonumber(parts[2]) / 1000)
+                redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+                """;
+        private static final String UPDATE = CLOCK_AND_PRUNE + """
+                for _, lease in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+                  if string.sub(lease, 1, 36) == ARGV[1] then redis.call('ZREM', KEYS[1], lease) end
+                end
+                if ARGV[2] ~= '' then
+                  redis.call('ZADD', KEYS[1], now + 30000, ARGV[2])
+                  redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -17)
+                  redis.call('PEXPIRE', KEYS[1], 30000)
+                end
+                return 1
+                """;
+        private static final String READ = CLOCK_AND_PRUNE + "return redis.call('ZRANGE', KEYS[1], 0, -1)";
+
+        private final StatefulRedisConnection<String, String> redis;
+
+        MessagingActivity(StatefulRedisConnection<String, String> redis) {
+            this.redis = redis;
+        }
+
+        public void update(UUID userId, MessagingNotificationActivity request) {
+            String lease = Boolean.TRUE.equals(request.foreground())
+                    ? request.clientId() + "|" + request.surface() + "|" + (request.conversationId() == null
+                    ? "" : request.conversationId()) + "|" + request.voice()
+                    : "";
+            redis.sync().eval(UPDATE, ScriptOutputType.INTEGER, keys(userId), request.clientId().toString(), lease);
+        }
+
+        Attention attention(UUID userId, UUID conversationId) {
+            List<String> leases = redis.sync().eval(READ, ScriptOutputType.MULTI, keys(userId));
+            boolean covered = !leases.isEmpty();
+            boolean voiceActive = false;
+            for (String lease : leases) {
+                String[] fields = lease.split("\\|", -1);
+                if (fields.length != 4) continue;
+                covered &= "INBOX".equals(fields[1]) || ("CHAT".equals(fields[1]) && conversationId.toString().equals(fields[2]));
+                voiceActive |= !"NONE".equals(fields[3]);
+            }
+            return new Attention(!leases.isEmpty(), covered, voiceActive);
+        }
+
+        private static String[] keys(UUID userId) {
+            return new String[]{"sadafm:messaging:foreground:v1:" + userId};
+        }
+
+        record Attention(boolean foreground, boolean alreadyCovered, boolean voiceActive) {}
+    }
+
+    @Singleton
+    @Requires(property = "sadafm.messaging.enabled", value = "true")
+    public static class MessagingNoticeEligibility {
+        private static final String CANDIDATE = """
+                SELECT c.id, m.sender_id, m.type, c.status
+                  FROM user_service.message m
+                  JOIN user_service.conversation c ON c.id = m.conversation_id
+                  JOIN user_service.conversation_member me ON me.conversation_id = c.id AND me.user_id = ?
+                  JOIN user_service.users sender ON sender.id = m.sender_id AND sender.status = 'ACTIVE'
+                  JOIN user_service.users recipient ON recipient.id = me.user_id AND recipient.status = 'ACTIVE'
+                  JOIN user_service.messaging_account_policy policy ON policy.user_id = me.user_id
+                 WHERE m.id = ?
+                   AND m.sender_id <> me.user_id
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_service.social_block_pairs block
+                     WHERE (block.blocker_id = me.user_id AND block.blocked_id = m.sender_id)
+                        OR (block.blocked_id = me.user_id AND block.blocker_id = m.sender_id)
+                   )
+                   AND (policy.contact_policy = 'ALLOW_REQUESTS' OR (policy.contact_policy = 'MUTUALS'
+                     AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                                 WHERE f.follower_id = me.user_id AND f.following_id = m.sender_id)
+                     AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                                 WHERE f.follower_id = m.sender_id AND f.following_id = me.user_id)))
+                   AND m.type IN ('TEXT', 'GIF', 'VOICE')
+                   AND m.deleted_at IS NULL
+                   AND m.created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                   AND m.sequence > GREATEST(me.last_read_sequence, me.cleared_before_sequence)
+                   AND NOT me.muted_indefinitely
+                   AND (me.muted_until IS NULL OR me.muted_until <= CURRENT_TIMESTAMP)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_service.message_visibility visibility
+                     WHERE visibility.message_id = m.id AND visibility.user_id = me.user_id
+                   )
+                   AND (c.status = 'ACTIVE' OR (c.status = 'PENDING' AND EXISTS (
+                     SELECT 1 FROM user_service.message_request r
+                     WHERE r.conversation_id = c.id AND r.requester_id = m.sender_id
+                       AND r.recipient_id = me.user_id AND r.status = 'PENDING'
+                       AND r.seen_at IS NULL
+                       AND r.expires_at > CURRENT_TIMESTAMP
+                   )))
+                """;
+
+        private final JdbcOperations jdbc;
+        private final NotificationPreferences notificationPreferences;
+
+        MessagingNoticeEligibility(JdbcOperations jdbc, NotificationPreferences notificationPreferences) {
+            this.jdbc = jdbc;
+            this.notificationPreferences = notificationPreferences;
+        }
+
+        public Optional<MessagingNotice> eligible(UUID recipientId, UUID messageId) {
+            return candidate(recipientId, messageId).flatMap(candidate -> {
+                var senderId = candidate.senderId();
+                var flag = candidate.kind() == MessagingNotice.Kind.REQUEST
+                        ? NotificationPreferences.Kind.MESSAGE_REQUEST : NotificationPreferences.Kind.PRIVATE_MESSAGE;
+                return notificationPreferences.allowedMessageAppearance(recipientId, flag, senderId)
+                        .map(settings -> new MessagingNotice(messageId, candidate.conversationId(), messageId,
+                                candidate.kind(), candidate.mediaType(), settings.previews(), settings.sounds()));
+            });
+        }
+
+        private Optional<Candidate> candidate(UUID userId, UUID messageId) {
+            return jdbc.execute(connection -> {
+                try (var stmt = connection.prepareStatement(CANDIDATE)) {
+                    stmt.setObject(1, userId);
+                    stmt.setObject(2, messageId);
+                    try (var rows = stmt.executeQuery()) {
+                        if (!rows.next()) return Optional.empty();
+                        return Optional.of(new Candidate(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class),
+                                MessagingNotice.MediaType.valueOf(rows.getString(3)),
+                                "PENDING".equals(rows.getString(4)) ? MessagingNotice.Kind.REQUEST : MessagingNotice.Kind.MESSAGE));
+                    }
+                }
+            });
+        }
+
+        private record Candidate(UUID conversationId, UUID senderId, MessagingNotice.MediaType mediaType,
+                                 MessagingNotice.Kind kind) {}
+
+        public Optional<MessagingNotice> eligible(UUID recipientId, UUID messageId, MessagingNotice.Kind kind) {
+            return eligible(recipientId, messageId).filter(notice -> notice.kind() == kind);
+        }
+    }
+
+    /** Admission control at the HTTP boundary, outside messaging database transactions. */
+    @Singleton
+    @Requires(property = "sadafm.messaging.enabled", value = "true")
+    public static final class MessagingAdmissionLimiter extends RedisRepository {
+        private static final String RESERVE = """
+                local key=KEYS[1]
+                local target=ARGV[1]
+                local total=tonumber(redis.call('HGET',key,'total') or '0')
+                local distinct=tonumber(redis.call('HGET',key,'distinct') or '0')
+                local count=tonumber(redis.call('HGET',key,target) or '0')
+                if total >= tonumber(ARGV[3]) or count >= tonumber(ARGV[4]) or
+                   (count == 0 and distinct >= tonumber(ARGV[5])) then
+                  return math.max(1,redis.call('PTTL',key))
+                end
+                redis.call('HINCRBY',key,'total',1)
+                redis.call('HINCRBY',key,target,1)
+                if count == 0 then redis.call('HINCRBY',key,'distinct',1) end
+                if total == 0 then redis.call('PEXPIRE',key,ARGV[2]) end
+                return 0
+                """;
+
+        private static final String RESERVE_INBOUND = """
+                local key=KEYS[1]
+                local total=tonumber(redis.call('GET',key) or '0')
+                if total >= tonumber(ARGV[2]) then return math.max(1,redis.call('PTTL',key)) end
+                if redis.call('INCR',key) == 1 then redis.call('PEXPIRE',key,ARGV[1]) end
+                return 0
+                """;
+
+        private final Duration window;
+        private final int senderLimit;
+        private final int pairLimit;
+        private final int distinctLimit;
+        private final int inboundLimit;
+
+        public MessagingAdmissionLimiter(StatefulRedisConnection<String, String> connection, MeterRegistry metrics,
+                                         @Value("${sadafm.messaging.admission.window:0s}") Duration window,
+                                         @Value("${sadafm.messaging.admission.sender-limit:0}") int senderLimit,
+                                         @Value("${sadafm.messaging.admission.pair-limit:0}") int pairLimit,
+                                         @Value("${sadafm.messaging.admission.distinct-limit:0}") int distinctLimit,
+                                         @Value("${sadafm.messaging.admission.inbound-limit:0}") int inboundLimit) {
+            super(connection, metrics, "messaging-admission");
+            this.window = window;
+            this.senderLimit = senderLimit;
+            this.pairLimit = pairLimit;
+            this.distinctLimit = distinctLimit;
+            this.inboundLimit = inboundLimit;
+        }
+
+        public boolean configured() {
+            return window.toMillis() > 0 && senderLimit > 0 && pairLimit > 0 && distinctLimit > 0 && inboundLimit > 0;
+        }
+
+        public Duration reserve(UUID sender, UUID recipient) {
+            if (!configured()) throw new IllegalStateException("Messaging admission limits are not configured");
+            String[] keys = {userKey("messaging-admission-v1", sender)};
+            Long milliseconds = redisCall(() -> connection.sync().eval(RESERVE, ScriptOutputType.INTEGER, keys,
+                    "target:" + recipient, Long.toString(window.toMillis()), Integer.toString(senderLimit),
+                    Integer.toString(pairLimit), Integer.toString(distinctLimit)));
+            if (milliseconds > 0) return Duration.ofMillis(milliseconds);
+            // No cross-slot Lua transaction: a saturated inbox still consumes the sender's attempt,
+            // but a sender already over budget cannot consume the recipient's remaining capacity.
+            String[] inbound = {userKey("messaging-inbound-v1", recipient)};
+            Long inboundDelay = redisCall(() -> connection.sync().eval(RESERVE_INBOUND, ScriptOutputType.INTEGER, inbound,
+                    Long.toString(window.toMillis()), Integer.toString(inboundLimit)));
+            return Duration.ofMillis(inboundDelay);
+        }
+    }
+
+    /** Bounded, presentation-only metadata. This does not validate recorded audio. */
+    @Singleton
+    public static final class VoiceWaveform {
+        public static final int MAX_SAMPLES = 32;
+        private static final int MAX_JSON_LENGTH = 1024;
+        private static final int MAX_NUMBER_LENGTH = 32;
+        private static final JsonFactory JSON = new JsonFactory();
+
+        public List<Double> parse(@Nullable String value) {
+            if (value == null) return List.of();
+            if (value.length() > MAX_JSON_LENGTH) throw invalid();
+
+            try (var parser = JSON.createParser(ObjectReadContext.empty(), value)) {
+                if (parser.nextToken() != JsonToken.START_ARRAY) throw invalid();
+
+                var samples = new ArrayList<Double>();
+                JsonToken token;
+                while ((token = parser.nextToken()) != JsonToken.END_ARRAY) {
+                    if (token == null || !token.isNumeric() || samples.size() >= MAX_SAMPLES
+                            || parser.getStringLength() > MAX_NUMBER_LENGTH) throw invalid();
+                    BigDecimal sample = parser.getDecimalValue();
+                    if (sample.signum() < 0 || sample.compareTo(BigDecimal.ONE) > 0) throw invalid();
+                    samples.add(Math.round(sample.doubleValue() * 10_000) / 10_000d);
+                }
+                if (parser.nextToken() != null) throw invalid();
+                return List.copyOf(samples);
+            } catch (JacksonException | NumberFormatException badJson) {
+                throw invalid();
+            }
+        }
+
+        /** Empty and omitted waveforms use the same JSONB representation. */
+        @Nullable
+        public String serialize(List<Double> samples) {
+            if (samples.isEmpty()) return null;
+
+            var buffer = new StringWriter();
+            try (var generator = JSON.createGenerator(ObjectWriteContext.empty(), buffer)) {
+                double[] values = samples.stream().mapToDouble(Double::doubleValue).toArray();
+                generator.writeArray(values, 0, values.length);
+            } catch (JacksonException invalidData) {
+                throw new IllegalStateException("Could not serialize voice waveform", invalidData);
+            }
+            return buffer.toString();
+        }
+
+        private static IllegalArgumentException invalid() {
+            return new IllegalArgumentException("Invalid voice waveform");
+        }
+    }
+}
+
+/** Apply the same admission rules to text, GIF and voice after service authorization. */
+@Singleton
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+final class MessageSendAdmission {
+    private final MessagingAdmissionLimiter limiter;
+    private final MessagingService conversations;
+
+    MessageSendAdmission(MessagingAdmissionLimiter limiter, MessagingService conversations) {
+        this.limiter = limiter;
+        this.conversations = conversations;
+    }
+
+    HttpResponse<ConversationMessageResponse> startText(UUID userId, StartConversationRequest request) {
+        return send(userId, conversations.prepareStart(userId, request), () -> true,
+                () -> HttpResponse.created(conversations.start(userId, request)));
+    }
+
+    HttpResponse<ConversationMessageResponse> sendText(UUID userId, UUID conversationId, SendMessageRequest request) {
+        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
+        return send(userId, conversations.prepareSend(userId, conversationId, request.clientMessageId(), body), () -> true,
+                () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
+    }
+
+    HttpResponse<ConversationMessageResponse> send(UUID senderId, PreparedSend prepared,
+            BooleanSupplier available, Supplier<HttpResponse<ConversationMessageResponse>> execute) {
+        if (prepared.committed().isPresent()) return HttpResponse.created(prepared.committed().get());
+        if (!available.getAsBoolean() || !limiter.configured()) {
+            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        Duration delay;
+        try {
+            delay = limiter.reserve(senderId, prepared.recipientId());
+        } catch (RedisException unavailable) {
+            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        if (delay.isZero()) return execute.get();
+        long retryAfter = Math.max(1, delay.getSeconds() + (delay.getNano() > 0 ? 1 : 0));
+        return HttpResponse.<ConversationMessageResponse>status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(retryAfter));
+    }
+}
+
+@Singleton
+class KlipyLookup {
+    private static final Pattern PICKER_SLUG_SUFFIX = Pattern.compile("[A-Za-z0-9]{1,32}");
+    private static final int MAX_RESPONSE_BYTES = 131_072;
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(4);
+    private static final int CACHE_CAPACITY = 256;
+    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
+    private record Cached(MessagePayload payload, long expiresAt) {}
+
+    private final Map<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
+    private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final ObjectMapper json;
+    private final String key;
+
+    KlipyLookup(ObjectMapper json, @Value("${sadafm.messaging.klipy.key:}") String key) {
+        this.json = json;
+        this.key = key;
+    }
+
+    boolean available() {
+        return key.matches("[A-Za-z0-9_-]{4,128}");
+    }
+
+    Optional<MessagePayload> resolve(String slug) throws IOException, InterruptedException {
+        if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
+        synchronized (cache) {
+            var hit = cache.get(slug);
+            if (hit != null) {
+                if (hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
+                cache.remove(slug);
+            }
+        }
+        var result = lookup(slug);
+        result.ifPresent(payload -> {
+            synchronized (cache) {
+                cache.put(slug, new Cached(payload, System.nanoTime() + CACHE_TTL_NANOS));
+                if (cache.size() > CACHE_CAPACITY) cache.remove(cache.keySet().iterator().next());
+            }
+        });
+        return result;
+    }
+
+    private Optional<MessagePayload> lookup(String slug) throws IOException, InterruptedException {
+        var request = java.net.http.HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
+                .timeout(REQUEST_TIMEOUT).header("Accept", "application/json").GET().build();
+        var response = fetchBounded(http, request, REQUEST_TIMEOUT);
+        if (response.statusCode() != 200) throw new IOException("Provider unavailable");
+        return parseResponse(slug, json.readValue(response.body(), Map.class));
+    }
+
+    static java.net.http.HttpResponse<byte[]> fetchBounded(java.net.http.HttpClient client, java.net.http.HttpRequest request, Duration timeout)
+            throws IOException, InterruptedException {
+        var pending = client.sendAsync(request,
+                java.net.http.HttpResponse.BodyHandlers.limiting(java.net.http.HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+        try {
+            // java.net.http.HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
+            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException slowBody) {
+            pending.cancel(true);
+            throw new HttpTimeoutException("Provider response exceeded deadline");
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof IOException io) throw io;
+            throw new IOException("Provider unavailable", failed.getCause());
+        }
+    }
+
+    static Optional<MessagePayload> parseResponse(String slug, Map<?, ?> result) {
+        if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
+        Object rawData = result.get("data");
+        Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
+        if (!(items instanceof List<?> list)) return Optional.empty();
+        for (Object candidate : list) {
+            if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
+                    || !(item.get("file") instanceof Map<?, ?> formats)) continue;
+            Rendition gif = rendition(formats, "md", "gif");
+            if (gif == null) gif = rendition(formats, "sm", "gif");
+            if (gif == null) continue;
+            Rendition preview = rendition(formats, "xs", "jpg");
+            String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
+            return Optional.of(new MessagePayload("GIF", null, slug, gif.url(), preview == null ? null : preview.url(),
+                    title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
+        }
+        return Optional.empty();
+    }
+
+    static boolean matchesRequestedSlug(String requested, Object returned) {
+        if (!(returned instanceof String canonical) || canonical.isEmpty()) return false;
+        if (requested.equals(canonical)) return true;
+
+        // Klipy's picker can append an opaque --token; the items API returns the canonical slug.
+        int separator = requested.lastIndexOf("--");
+        return separator == canonical.length()
+                && requested.startsWith(canonical)
+                && PICKER_SLUG_SUFFIX.matcher(requested.substring(separator + 2)).matches();
+    }
+
+    private static Rendition rendition(Map<?, ?> formats, String size, String extension) {
+        if (!(formats.get(size) instanceof Map<?, ?> variant)
+                || !(variant.get(extension) instanceof Map<?, ?> file)
+                || !(file.get("url") instanceof String url) || url.length() > 1024) return null;
+        final URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException unsafe) {
+            return null;
+        }
+        if (!"https".equals(uri.getScheme()) || !"static.klipy.com".equals(uri.getHost())
+                || uri.getPort() != -1 || uri.getUserInfo() != null || !uri.getPath().endsWith("." + extension)) {
+            return null;
+        }
+        int width = boundedDimension(file.get("width"));
+        int height = boundedDimension(file.get("height"));
+        var dimensions = width == 0 || height == 0 ? null : new MessagePayload.GifSize(width, height);
+        return new Rendition(url, dimensions);
+    }
+
+    private static int boundedDimension(Object value) {
+        if (!(value instanceof Number number)) return 0;
+        double dimension = number.doubleValue();
+        return dimension >= 1 && dimension <= MessagePayload.GifSize.MAX_DIMENSION
+                && dimension == Math.rint(dimension) ? (int) dimension : 0;
+    }
+
+    private record Rendition(String url, MessagePayload.GifSize dimensions) {}
+}
+
+/** Bounded, pipe-only inspection using administrator-configured FFmpeg executables. */
+final class VoiceAudioValidator {
+    static final int MAX_DURATION_MS = 60_000;
+    private static final int PCM_BYTES_PER_MS = 16; // Mono, 8 kHz, signed 16-bit PCM.
+    private static final int DURATION_TOLERANCE_MS = 500; // Encoder priming, padding, and client timer jitter.
+    private static final int TIMEOUT_SECONDS = 4;
+    private static final List<String> INPUT_OPTIONS = List.of("-v", "error", "-protocol_whitelist", "pipe",
+            "-probesize", "1048576", "-analyzeduration", "1000000", "-max_alloc", "16777216");
+
+    enum Result { VALID, INVALID, UNAVAILABLE, BUSY }
+
+    private final String probe;
+    private final String decoder;
+    private final boolean ready;
+    private final Semaphore permits = new Semaphore(2);
+
+    VoiceAudioValidator(boolean enabled, String probe, String decoder) {
+        this.probe = probe;
+        this.decoder = decoder;
+        this.ready = enabled && versionMatches(probe, "ffprobe") && versionMatches(decoder, "ffmpeg");
+    }
+
+    boolean available() {
+        return ready && executable(probe) && executable(decoder);
+    }
+
+    Result inspect(String mediaType, byte[] audio, int claimedMs) {
+        if (!available()) return Result.UNAVAILABLE;
+        var format = switch (mediaType) {
+            case "audio/webm" -> new Format("matroska", "opus");
+            case "audio/ogg" -> new Format("ogg", "opus");
+            case "audio/mp4" -> new Format("mov", "aac");
+            default -> null;
+        };
+        if (format == null || claimedMs <= 0 || claimedMs > MAX_DURATION_MS
+                || audio.length < 12 || audio.length > 1_048_576
+                || ("audio/webm".equals(mediaType) && !webmDocType(audio))) return Result.INVALID;
+        if (!permits.tryAcquire()) return Result.BUSY;
+
+        try {
+            var streams = run(command(probe, INPUT_OPTIONS, "-f", format.demuxer(),
+                    "-show_entries", "stream=codec_name,codec_type", "-of", "csv=p=0", "pipe:0"), audio, 256);
+            if (streams == null || !new String(streams, StandardCharsets.US_ASCII).strip()
+                    .equals(format.codec() + ",audio")) return Result.INVALID;
+
+            var pcm = run(command(decoder, INPUT_OPTIONS,
+                    "-nostdin", "-xerror", "-filter_threads", "1",
+                    "-threads", "1", "-f", format.demuxer(), "-c:a", format.codec(), "-i", "pipe:0",
+                    "-map", "0:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+                    "-ac", "1", "-af", "aresample=8000:async=1:first_pts=0",
+                    "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"),
+                    audio, MAX_DURATION_MS * PCM_BYTES_PER_MS);
+            return pcm != null && pcm.length > 0 && pcm.length % 2 == 0
+                    && Math.abs(pcm.length - claimedMs * PCM_BYTES_PER_MS)
+                        <= DURATION_TOLERANCE_MS * PCM_BYTES_PER_MS ? Result.VALID : Result.INVALID;
+        } catch (IOException unavailable) {
+            return Result.UNAVAILABLE;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return Result.UNAVAILABLE;
+        } finally {
+            permits.release();
+        }
+    }
+
+    private record Format(String demuxer, String codec) {}
+
+    // FFmpeg exposes WebM and Matroska through the same demuxer. Require the exact EBML DocType.
+    private static boolean webmDocType(byte[] bytes) {
+        int position = 4; // The controller verifies the EBML magic before calling this validator.
+        long size = vint(bytes, position, false);
+        if (size < 1 || size > 1_024) return false;
+        position += vintWidth(bytes[position]);
+        long end = position + size;
+        if (end > bytes.length) return false;
+        boolean found = false;
+        while (position < end) {
+            long id = vint(bytes, position, true);
+            if (id < 0) return false;
+            position += vintWidth(bytes[position]);
+            long length = vint(bytes, position, false);
+            if (length < 0) return false;
+            position += vintWidth(bytes[position]);
+            if (length > end - position) return false;
+            if (id == 0x4282) {
+                if (found || length != 4 || bytes[position] != 'w' || bytes[position + 1] != 'e'
+                        || bytes[position + 2] != 'b' || bytes[position + 3] != 'm') return false;
+                found = true;
+            }
+            position += (int) length;
+        }
+        return found;
+    }
+
+    private static int vintWidth(byte first) {
+        return Integer.numberOfLeadingZeros(Byte.toUnsignedInt(first)) - 23;
+    }
+
+    private static long vint(byte[] bytes, int position, boolean id) {
+        if (position >= bytes.length) return -1;
+        int width = vintWidth(bytes[position]);
+        if (width > (id ? 4 : 8) || position + width > bytes.length) return -1;
+        int marker = 0x80 >>> (width - 1);
+        long value = Byte.toUnsignedInt(bytes[position]) & (id ? 0xff : marker - 1);
+        for (int i = 1; i < width; i++) value = (value << 8) | Byte.toUnsignedInt(bytes[position + i]);
+        return !id && value == (1L << (7 * width)) - 1 ? -1 : value;
+    }
+
+    private static boolean executable(String executable) {
+        try {
+            var path = Path.of(executable);
+            return path.isAbsolute() && Files.isRegularFile(path) && Files.isExecutable(path);
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private static boolean versionMatches(String executable, String program) {
+        if (!executable(executable)) return false;
+        try {
+            var version = run(List.of(executable, "-version"), new byte[0], 16_384);
+            return version != null && new String(version, StandardCharsets.US_ASCII).startsWith(program + " version ");
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static List<String> command(String executable, List<String> options, String... tail) {
+        var args = new ArrayList<String>();
+        args.add(executable);
+        args.addAll(options);
+        args.addAll(List.of(tail));
+        return args;
+    }
+
+    private static byte[] run(List<String> args, byte[] audio, int maxOutput)
+            throws IOException, InterruptedException {
+        var builder = new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().clear(); // The decoder should not inherit application credentials or FFmpeg option env.
+        var process = builder.start();
+        try {
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+            // Drain output and supply input concurrently: neither pipe may block the deadline-owning thread.
+            var output = new FutureTask<byte[]>(() -> {
+                try (var stdout = process.getInputStream()) {
+                    byte[] data = stdout.readNBytes(maxOutput + 1);
+                    if (data.length > maxOutput) {
+                        process.destroyForcibly();
+                        return null;
+                    }
+                    return data;
+                }
+            });
+            Thread.startVirtualThread(output);
+            Thread.startVirtualThread(() -> {
+                try (var stdin = process.getOutputStream()) {
+                    stdin.write(audio);
+                } catch (IOException closed) {
+                    // A probe may close stdin after finding stream metadata. Trust the exit status and output.
+                }
+            });
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS) || process.exitValue() != 0) return null;
+            return output.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException | TimeoutException failure) {
+            return null;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+}
+
+@Factory
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+class MessagingClockFactory {
+    @Singleton
+    @Requires(missingBeans = Clock.class)
+    Clock utcClock() {
+        return Clock.systemUTC();
     }
 }
