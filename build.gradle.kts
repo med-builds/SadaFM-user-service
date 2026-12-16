@@ -109,13 +109,14 @@ micronaut {
     aot {
         // Please review carefully the optimizations enabled below
         // Check https://micronaut-projects.github.io/micronaut-aot/latest/guide/ for more details
-        convertYamlToJava = false
-        precomputeOperations = false
+        convertYamlToJava.set(providers.gradleProperty("nativeAotYaml").map(String::toBoolean).orElse(false))
+        precomputeOperations.set(providers.gradleProperty("nativeAotPrecompute").map(String::toBoolean).orElse(false))
+        optimizeServiceLoading.set(providers.gradleProperty("nativeAotServiceLoading").map(String::toBoolean).orElse(false))
         cacheEnvironment = false
         optimizeClassLoading = true
         deduceEnvironment = false
         optimizeNetty = true
-        replaceLogbackXml = true
+        replaceLogbackXml.set(providers.gradleProperty("nativeAotLogback").map(String::toBoolean).orElse(true))
         configurationProperties.put("micronaut.security.jwks.enabled","false")
     }
 
