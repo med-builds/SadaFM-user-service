@@ -1,22 +1,23 @@
 package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
-import io.micronaut.core.annotation.Nullable;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.Conversation;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxRow;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationRow;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
 import io.micronaut.data.repository.GenericRepository;
+import io.micronaut.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -43,7 +44,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             """, nativeQuery = true)
     int deleteOldPublications();
 
-    @io.micronaut.transaction.annotation.Transactional
+    @Transactional
     @Query(value = """
             WITH next_job AS (
                 SELECT message_id FROM user_service.messaging_interruption_outbox
