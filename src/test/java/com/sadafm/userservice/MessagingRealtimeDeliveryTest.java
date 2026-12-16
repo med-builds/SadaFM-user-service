@@ -49,6 +49,7 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
         var deliveryMillis = new ArrayList<Long>();
         try (var client = HttpClient.newHttpClient();
              var sender = connectSocket(client, SENDER);
+             var senderTab = connectSocket(client, SENDER);
              var recipient = connectSocket(client, RECIPIENT)) {
             long senderRevision = refresh.revision(id(SENDER));
             long recipientRevision = refresh.revision(id(RECIPIENT));
@@ -57,10 +58,11 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
                 var result = sender.command("SEND", conversation, "send",
                         Map.of("clientMessageId", UUID.randomUUID(), "text", "Local message " + i));
                 assertEquals(201, statusOf(result));
-                // The command acknowledgement may arrive after the sender's live revision;
-                // use the durable baseline to check the sender and recipient independently.
-                senderRevision++;
-                assertEquals(senderRevision, refresh.revision(id(SENDER)));
+                long senderExpected = ++senderRevision;
+                var senderEvent = senderTab.next(frame -> "revision".equals(frame.get("type"))
+                        && ((Number) frame.get("revision")).longValue() >= senderExpected);
+                assertEquals(senderExpected, ((Number) senderEvent.get("revision")).longValue());
+                assertEquals(conversation, senderEvent.get("conversationId"));
                 long expected = ++recipientRevision;
                 var received = recipient.next(frame -> "revision".equals(frame.get("type"))
                         && ((Number) frame.get("revision")).longValue() >= expected);
@@ -100,6 +102,22 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
             assertEquals(true, get(conversation, RECIPIENT).get("mutedIndefinitely"));
             assertEquals(false, get(conversation, SENDER).get("mutedIndefinitely"));
             assertEquals(peerRevision, refresh.revision(id(SENDER)));
+        }
+    }
+
+    @Test
+    void removedHttpCommandRoutesAreNotAvailable() {
+        register(SENDER);
+        var conversation = UUID.randomUUID();
+        for (var request : List.of(
+                HttpRequest.POST(CHAT, Map.of()),
+                HttpRequest.POST(CHAT + "/" + conversation + "/messages", Map.of()),
+                HttpRequest.PUT(CHAT + "/" + conversation + "/read", Map.of()),
+                HttpRequest.PUT(CHAT + "/notification-activity", Map.of()))) {
+            var failure = assertThrows(io.micronaut.http.client.exceptions.HttpClientResponseException.class,
+                    () -> send(request, SENDER));
+            assertTrue(failure.getStatus() == HttpStatus.NOT_FOUND
+                    || failure.getStatus() == HttpStatus.METHOD_NOT_ALLOWED);
         }
     }
 

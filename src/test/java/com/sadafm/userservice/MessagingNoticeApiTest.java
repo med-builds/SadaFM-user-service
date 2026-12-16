@@ -46,33 +46,33 @@ class MessagingNoticeApiTest extends ApiTestBase {
 
         try (var client = HttpClient.newHttpClient();
              var recipient = connectSocket(client, "notice_recipient")) {
-                var body = Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Secret text");
-                var started = startChat("notice_sender", body);
-                var message = (Map<?, ?>) started.get("message");
-                var messageId = UUID.fromString((String) message.get("id"));
-                var event = recipient.next(frame -> "notice".equals(frame.get("type")));
-                var data = (Map<?, ?>) event.get("body");
-                assertTrue(data.toString().contains(messageId.toString()));
-                assertTrue(data.toString().contains("REQUEST"));
-                assertFalse(data.toString().contains("Secret text"));
-                assertFalse(data.toString().contains("notice_sender"));
-                assertFalse(event.containsKey("revision"));
-                assertTrue(eligibility.eligible(id("notice_sender"), messageId).isEmpty());
-                assertEquals(initialAlerts, alertUnreadCount());
+            var body = Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Secret text");
+            var started = startChat("notice_sender", body);
+            var message = (Map<?, ?>) started.get("message");
+            var messageId = UUID.fromString((String) message.get("id"));
+            var event = recipient.next(frame -> "notice".equals(frame.get("type")));
+            var data = (Map<?, ?>) event.get("body");
+            assertTrue(data.toString().contains(messageId.toString()));
+            assertTrue(data.toString().contains("REQUEST"));
+            assertFalse(data.toString().contains("Secret text"));
+            assertFalse(data.toString().contains("notice_sender"));
+            assertFalse(event.containsKey("revision"));
+            assertTrue(eligibility.eligible(id("notice_sender"), messageId).isEmpty());
+            assertEquals(initialAlerts, alertUnreadCount());
 
-                // A retry preserves the event identity and leaves just one outbox row.
-                assertEquals(messageId.toString(), ((Map<?, ?>) startChat("notice_sender", body).get("message")).get("id"));
-                assertEquals(1L, jdbc.execute(c -> {
-                    try (var stmt = c.prepareStatement("""
-                            SELECT count(*) FROM user_service.messaging_interruption_outbox WHERE message_id = ?
-                            """)) {
-                        stmt.setObject(1, messageId);
-                        try (var rows = stmt.executeQuery()) {
-                            rows.next();
-                            return rows.getLong(1);
-                        }
+            // A retry preserves the event identity and leaves just one outbox row.
+            assertEquals(messageId.toString(), ((Map<?, ?>) startChat("notice_sender", body).get("message")).get("id"));
+            assertEquals(1L, jdbc.execute(c -> {
+                try (var stmt = c.prepareStatement("""
+                        SELECT count(*) FROM user_service.messaging_interruption_outbox WHERE message_id = ?
+                        """)) {
+                    stmt.setObject(1, messageId);
+                    try (var rows = stmt.executeQuery()) {
+                        rows.next();
+                        return rows.getLong(1);
                     }
-                }).longValue());
+                }
+            }).longValue());
         }
     }
 
@@ -82,7 +82,7 @@ class MessagingNoticeApiTest extends ApiTestBase {
         register("notice_recipient");
         assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
                 Map.of("contactPolicy", "ALLOW_REQUESTS")), "notice_recipient").getStatus());
-        var started = post(CHAT, "notice_sender",
+        var started = startChat("notice_sender",
                 Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var message = (Map<?, ?>) started.get("message");
         var messageId = UUID.fromString((String) message.get("id"));
