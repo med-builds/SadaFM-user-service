@@ -352,6 +352,11 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
     int refreshUnreadCount(UUID conversationId, UUID recipientId);
 
     @Query(value = INBOX_SELECT + """
+              AND member.conversation_id = :conversationId
+            """, nativeQuery = true)
+    Optional<ConversationInboxRow> findInboxItem(UUID userId, UUID conversationId, boolean unreadOnly, String query);
+
+    @Query(value = INBOX_SELECT + """
             ORDER BY member.last_activity_at DESC, member.conversation_id DESC
             LIMIT :limit
             """, nativeQuery = true)
