@@ -25,6 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class KlipyLookupTest {
     @Test
+    void resolvedGifUsesTypedInternalMessageKind() {
+        var payload = KlipyLookup.parseResponse("example", item(Map.of("md", Map.of("gif",
+                Map.of("url", "https://static.klipy.com/example.gif"))))).orElseThrow();
+        assertEquals(MessagingModels.MessageKind.GIF, payload.kind());
+    }
+
+    @Test
     void matchesCanonicalAndPickerSlugs() {
         assertTrue(KlipyLookup.matchesRequestedSlug("hello-123", "hello-123"));
         assertTrue(KlipyLookup.matchesRequestedSlug("hello-123--k1spf77Je", "hello-123"));
