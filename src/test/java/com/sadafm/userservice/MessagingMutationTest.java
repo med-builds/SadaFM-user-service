@@ -35,7 +35,30 @@ class MessagingMutationTest extends ApiTestBase {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
         properties.put("sadafm.messaging.voice.enabled", "true");
+        properties.put("sadafm.messaging.admission.window", "60s");
+        properties.put("sadafm.messaging.admission.sender-limit", "100");
+        properties.put("sadafm.messaging.admission.pair-limit", "100");
+        properties.put("sadafm.messaging.admission.distinct-limit", "100");
+        properties.put("sadafm.messaging.admission.inbound-limit", "100");
         return properties;
+    }
+
+    @Test
+    void textRecoveryReusesTheSameMessageAcrossTransports() {
+        prepareUsers();
+        var alex = id("alex");
+        var thread = conversations.start(alex,
+                new StartConversationRequest(id("sam"), UUID.randomUUID(), "Initial")).conversationId();
+        var clientId = UUID.randomUUID();
+        var payload = Map.of("clientMessageId", clientId, "text", "Recovery");
+        var socket = sendChat(thread, "alex", payload);
+        var recovered = post(BASE + "/" + thread + "/messages", "alex", payload);
+        assertEquals(socket.get("message"), recovered.get("message"));
+        assertEquals(1, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", clientId));
+        assertEquals(2, unread("sam"));
+        assertStatus(HttpStatus.CONFLICT, () -> post(BASE + "/" + thread + "/messages", "alex",
+                Map.of("clientMessageId", clientId, "text", "Different payload")));
+        assertStatus(HttpStatus.NOT_FOUND, () -> post(BASE + "/" + thread + "/messages", "outsider", payload));
     }
 
     @Test
