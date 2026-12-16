@@ -6,16 +6,18 @@ import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
 import com.sadafm.userservice.shared.realtime.MessagingPushDispatcher;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
 import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
-import jakarta.annotation.PreDestroy;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import java.time.Duration;
 import java.util.Optional;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.UUID;
@@ -49,11 +51,11 @@ class MessagingNoticePublisher {
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean pending = new AtomicBoolean();
     private final AtomicBoolean graceScheduled = new AtomicBoolean();
-    private final java.util.concurrent.ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService executor;
 
     MessagingNoticePublisher(JdbcOperations jdbc, RedisMessagingActivity activity, MessagingNoticeEligibility eligibility,
                             MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
-                            MeterRegistry metrics) {
+                            MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.jdbc = jdbc;
         this.activity = activity;
         this.eligibility = eligibility;
@@ -61,9 +63,10 @@ class MessagingNoticePublisher {
         this.push = push;
         this.scheduler = scheduler;
         this.metrics = metrics;
+        this.executor = executor;
     }
 
-    @TransactionalEventListener
+    @TransactionalEventListener(TransactionalEventListener.TransactionPhase.AFTER_COMMIT)
     void wake(MessagingNoticeOutboxWake ignored) {
         scheduleDrain();
     }
@@ -73,25 +76,23 @@ class MessagingNoticePublisher {
         pending.set(true);
         if (!running.compareAndSet(false, true)) return;
         try {
-            executor.submit(() -> {
-                try {
-                    pending.set(false);
-                    drain();
-                } catch (RuntimeException failure) {
-                    log.warn("Private message notice worker deferred ({})", failure.getClass().getSimpleName());
-                } finally {
-                    running.set(false);
-                    if (pending.get()) scheduleDrain();
-                }
-            });
+            // The committing request may still carry its JDBC context. The worker owns its own.
+            executor.execute(PropagatedContext.empty().wrap(this::runDrain));
         } catch (RejectedExecutionException shuttingDown) {
             running.set(false);
         }
     }
 
-    @PreDestroy
-    void stop() {
-        executor.shutdownNow();
+    private void runDrain() {
+        try {
+            pending.set(false);
+            drain();
+        } catch (RuntimeException failure) {
+            log.warn("Private message notice worker deferred ({})", failure.getClass().getSimpleName());
+        } finally {
+            running.set(false);
+            if (pending.get()) scheduleDrain();
+        }
     }
 
     private void drain() {

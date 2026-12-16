@@ -1,6 +1,7 @@
 package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ConversationMemberState;
+import com.sadafm.userservice.messaging.domain.SendPreflight;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
 import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
@@ -75,6 +76,10 @@ public class ConversationStore {
 
     public Optional<ConversationRow> findForMember(UUID conversationId, UUID userId) {
         return conversations.findForMember(conversationId, userId);
+    }
+
+    public Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId) {
+        return conversations.findSendPreflight(conversationId, senderId, clientMessageId);
     }
 
     public int createConversation(UUID id, UUID userLow, UUID userHigh, ConversationStatus status, Instant createdAt) {

@@ -131,11 +131,18 @@ class ConversationServiceImpl implements ConversationService {
     @Override
     @Transactional
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
-        ConversationRow conversation = findMember(conversationId, senderId);
+        var preflight = store.findSendPreflight(conversationId, senderId, clientMessageId)
+                .orElseThrow(ConversationServiceImpl::conversationNotFound);
+        ConversationRow conversation = preflight.conversation();
         UUID recipientId = conversation.otherParticipant(senderId);
-        requireSendAuthorization(senderId, recipientId, false);
+        if (!preflight.senderActive() || !preflight.recipientActive()) {
+            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this account");
+        }
+        if (!canReceive(preflight.contactPolicy(), preflight.mutual()) || preflight.blocked()) {
+            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
+        }
         requireMediaConversation(conversation, body);
-        if (store.findMessage(senderId, clientMessageId).isPresent()) {
+        if (preflight.retry()) {
             conversation = lockMember(conversationId, senderId, recipientId);
             requireSendAuthorization(senderId, recipientId, true);
             requireMediaConversation(conversation, body);
@@ -702,8 +709,11 @@ class ConversationServiceImpl implements ConversationService {
     }
 
     private boolean canReceive(UUID senderId, UUID recipientId, MessagingContactPolicy policy) {
-        return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
-                (policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(senderId, recipientId));
+        return canReceive(policy, policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(senderId, recipientId));
+    }
+
+    private static boolean canReceive(MessagingContactPolicy policy, boolean mutual) {
+        return policy == MessagingContactPolicy.ALLOW_REQUESTS || (policy == MessagingContactPolicy.MUTUALS && mutual);
     }
 
     private void requireNotBlocked(UUID firstUserId, UUID secondUserId) {
