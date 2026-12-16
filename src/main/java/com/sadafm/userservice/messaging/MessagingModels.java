@@ -48,16 +48,9 @@ public final class MessagingModels {
             ConversationStatus status,
             @Nullable Boolean senderActive,
             @Nullable Boolean recipientActive,
-            @Nullable MessagingContactPolicy contactPolicy,
             boolean blocked,
-            boolean mutual,
             boolean retryCandidate,
-            long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {
-        public boolean canReceive(MessagingContactPolicy policy) {
-            return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
-                    (policy == MessagingContactPolicy.MUTUALS && mutual);
-        }
-    }
+            long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
 
     public enum MessageKind { TEXT, GIF, VOICE }
 
@@ -234,9 +227,6 @@ public final class MessagingModels {
                                         @Nullable Instant editedAt, boolean deleted, boolean hidden) {}
 
     public enum MessagingContactPolicy { OFF, MUTUALS, ALLOW_REQUESTS }
-
-    @Introspected
-    public record MessagingAccountPolicy(MessagingContactPolicy contactPolicy) {}
 
     @Introspected
     public record ConversationMemberState(long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
