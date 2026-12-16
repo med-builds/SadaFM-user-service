@@ -25,6 +25,7 @@ dependencies {
     implementation("io.micronaut.micrometer:micronaut-micrometer-core")
     implementation("io.micronaut.micrometer:micronaut-micrometer-registry-otlp")
     implementation("io.micronaut.data:micronaut-data-jdbc")
+    implementation("io.micronaut.cache:micronaut-cache-caffeine")
     implementation("io.micronaut.flyway:micronaut-flyway")
     implementation("io.micronaut.problem:micronaut-problem-json")
     implementation("io.micronaut.security:micronaut-security")
