@@ -18,10 +18,7 @@ import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.data.model.query.builder.sql.Dialect;
 import io.micronaut.data.repository.GenericRepository;
 import jakarta.inject.Singleton;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -418,16 +415,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                         if (rows.getLong("updated_members") != 2) {
                             throw new IllegalStateException("Expected exactly two conversation members");
                         }
-                        var message = new ChatMessageRow(rows.getObject("id", UUID.class),
-                                rows.getObject("conversation_id", UUID.class), rows.getLong("sequence"),
-                                rows.getObject("sender_id", UUID.class), rows.getObject("client_message_id", UUID.class),
-                                rows.getString("text"), timestamp(rows, "created_at"), timestamp(rows, "edited_at"),
-                                timestamp(rows, "deleted_at"), rows.getString("kind"), rows.getString("media_reference"),
-                                rows.getString("media_url"), rows.getString("preview_url"), rows.getString("alt_text"),
-                                rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json"),
-                                rows.getObject("gif_width", Integer.class), rows.getObject("gif_height", Integer.class),
-                                rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class),
-                                rows.getObject("reply_to_message_id", UUID.class));
+                        var message = jdbc.readDTO("", rows, Conversation.class, ChatMessageRow.class);
                         return Optional.of(new AppendedMessage(message, rows.getLong("sender_unread")));
                     }
                 }
@@ -537,12 +525,6 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                 }
             });
         }
-
-        private static Instant timestamp(ResultSet rows, String column) throws SQLException {
-            OffsetDateTime value = rows.getObject(column, OffsetDateTime.class);
-            return value == null ? null : value.toInstant();
-        }
-
 
     }
 }
