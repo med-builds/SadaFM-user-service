@@ -240,9 +240,15 @@ class ChatWebSocket {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
+        MessagingService.LiveInboxState inboxState = null;
+        try {
+            inboxState = conversations.liveInboxState(user, revision.value(), revision.conversationId());
+        } catch (RuntimeException unavailable) {
+            // The durable revision still reaches the client; missing state uses normal recovery.
+        }
         if (authorized(session, authentication)) {
             emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
-                    revision.conversationId(), includedUpdates));
+                    revision.conversationId(), includedUpdates, inboxState));
         }
     }
 
@@ -361,7 +367,13 @@ class ChatWebSocket {
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record RevisionFrame(String type, long revision, boolean invalidateHistory,
-                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
+                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates,
+                         @Nullable MessagingService.LiveInboxState inboxState) {
+        RevisionFrame(String type, long revision, boolean invalidateHistory,
+                      @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {
+            this(type, revision, invalidateHistory, conversationId, updates, null);
+        }
+    }
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
