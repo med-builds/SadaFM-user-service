@@ -416,6 +416,14 @@ public class MessagingService {
     public record LiveInboxState(long revision, @Nullable ConversationInboxItem item,
                                  ConversationUnreadSummaryResponse unreadSummary, @Nullable Long lastReadSequence) {}
 
+    /** Read the initial badge and revision in one authorized database snapshot. */
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public LiveInboxState readyInboxState(UUID userId) {
+        requireActiveUsers(userId);
+        return new LiveInboxState(store.revision(userId), null,
+                store.unreadSummary(userId, clock.instant()), null);
+    }
+
     /** A hint can be stale by the time it is delivered. Never label newer state with an older revision. */
     @Nullable
     @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
