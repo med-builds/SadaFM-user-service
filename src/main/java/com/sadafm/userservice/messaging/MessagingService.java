@@ -104,7 +104,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1679,7 +1678,7 @@ class MessageRequestExpiry {
     @Transactional
     void reconcile() {
         var now = clock.instant().atOffset(ZoneOffset.UTC);
-        var recipients = jdbc.execute(connection -> {
+        int changed = jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH candidates AS (
                         SELECT request.conversation_id
@@ -1703,21 +1702,23 @@ class MessageRequestExpiry {
                         SET status = 'CLOSED', updated_at = ?
                         FROM expired WHERE conversation.id = expired.conversation_id AND conversation.status = 'PENDING'
                         RETURNING expired.requester_id, expired.recipient_id
+                    ), recipients AS (
+                        SELECT requester_id AS user_id FROM closed
+                        UNION SELECT recipient_id FROM closed
+                    ), revisions AS (
+                        INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
+                        SELECT user_id, 1 FROM recipients ORDER BY user_id
+                        ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
+                        RETURNING user_id, revision
                     )
-                    SELECT requester_id, recipient_id FROM closed
+                    INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind)
+                    SELECT user_id, revision, 'REQUEST_CHANGED' FROM revisions
                     """)) {
                 for (int index = 1; index <= 4; index++) statement.setObject(index, now);
-                try (var rows = statement.executeQuery()) {
-                    var ids = new LinkedHashSet<UUID>();
-                    while (rows.next()) {
-                        ids.add(rows.getObject(1, UUID.class));
-                        ids.add(rows.getObject(2, UUID.class));
-                    }
-                    return ids;
-                }
+                return statement.executeUpdate();
             }
         });
-        if (!recipients.isEmpty()) sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipients.toArray(UUID[]::new));
+        if (changed > 0) sync.revisionPersisted();
     }
 }
 
