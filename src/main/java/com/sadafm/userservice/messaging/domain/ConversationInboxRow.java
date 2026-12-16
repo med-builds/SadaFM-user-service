@@ -15,5 +15,7 @@ public record ConversationInboxRow(
         Instant lastActivityAt,
         long unreadCount,
         @Nullable String lastMessageKind,
-        @Nullable Integer lastMessageDurationMs) {
+        @Nullable Integer lastMessageDurationMs,
+        @Nullable Instant mutedUntil,
+        boolean mutedIndefinitely) {
 }

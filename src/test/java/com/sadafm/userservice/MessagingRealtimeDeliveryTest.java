@@ -91,6 +91,44 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
         }
     }
 
+    @Test
+    void mutePropagatesToBothAuthenticatedSessionsOfTheCurrentMember() throws Exception {
+        String peer = "mute_stream_peer";
+        String member = "mute_stream_member";
+        register(peer);
+        register(member);
+        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
+                Map.of("contactPolicy", "ALLOW_REQUESTS")), member).getStatus());
+        var started = post(CHAT, peer, Map.of("recipientId", id(member),
+                "clientMessageId", UUID.randomUUID(), "text", "Request"));
+        var conversationId = started.get("conversationId");
+        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.POST(
+                "/api/v1/message-requests/" + conversationId + "/accept", Map.of()), member).getStatus());
+        var conversation = CHAT + "/" + conversationId;
+        var refresh = refreshSources.stream()
+                .filter(source -> source.eventName().equals("messaging.refresh")).findFirst().orElseThrow();
+        long memberRevision = refresh.revision(id(member));
+        long peerRevision = refresh.revision(id(peer));
+
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor();
+             var firstClient = HttpClient.newHttpClient();
+             var secondClient = HttpClient.newHttpClient();
+             var first = connect(firstClient, member);
+             var second = connect(secondClient, member)) {
+            long firstBaseline = worker.submit(() -> nextRevision(first, memberRevision - 1)).get(6, TimeUnit.SECONDS).number();
+            long secondBaseline = worker.submit(() -> nextRevision(second, memberRevision - 1)).get(6, TimeUnit.SECONDS).number();
+            var firstRevision = worker.submit(() -> nextRevision(first, firstBaseline));
+            var secondRevision = worker.submit(() -> nextRevision(second, secondBaseline));
+            assertEquals(HttpStatus.OK, sendWithDpop(HttpRequest.PUT(conversation + "/mute",
+                    Map.of("duration", "INDEFINITE")), member).getStatus());
+            assertEquals(memberRevision + 1, firstRevision.get(5, TimeUnit.SECONDS).number());
+            assertEquals(memberRevision + 1, secondRevision.get(5, TimeUnit.SECONDS).number());
+            assertEquals(true, get(conversation, member).get("mutedIndefinitely"));
+            assertEquals(false, get(conversation, peer).get("mutedIndefinitely"));
+            assertEquals(peerRevision, refresh.revision(id(peer)));
+        }
+    }
+
     private BufferedReader connect(HttpClient client, String asUser) throws IOException, InterruptedException {
         var auth = withDpop(HttpRequest.GET(SSE), asUser).getHeaders();
         var request = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl() + SSE))

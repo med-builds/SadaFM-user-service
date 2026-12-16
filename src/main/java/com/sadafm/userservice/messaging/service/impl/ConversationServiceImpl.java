@@ -250,7 +250,7 @@ class ConversationServiceImpl implements ConversationService {
                 conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
                         store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
                 store.readSequence(conversation.id(), userId).orElseThrow(ConversationServiceImpl::conversationNotFound),
-                expires != null && expires.isAfter(clock.instant()) ? expires : null, mute.mutedIndefinitely());
+                activeMuteExpiry(expires, clock.instant()), mute.mutedIndefinitely());
     }
 
     private UUID requireVisibleConversation(UUID userId, ConversationRow conversation) {
@@ -287,7 +287,13 @@ class ConversationServiceImpl implements ConversationService {
         };
         boolean indefinitely = request.duration() == UpdateConversationMuteRequest.Duration.INDEFINITE;
         if (!store.updateMute(conversationId, userId, until, indefinitely)) throw conversationNotFound();
+        // Refresh this member’s other sessions only. This is sync, not a notification candidate.
+        sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
         return new ConversationMuteResponse(until, indefinitely);
+    }
+
+    private static @Nullable Instant activeMuteExpiry(@Nullable Instant until, Instant now) {
+        return until != null && until.isAfter(now) ? until : null;
     }
 
     private static RuntimeException conversationNotFound() {
@@ -316,10 +322,12 @@ class ConversationServiceImpl implements ConversationService {
             profiles.getSummaries(page.stream().map(ConversationInboxRow::participantId).toList())
                     .forEach(summary -> participants.put(summary.id(), summary));
         }
+        Instant now = clock.instant();
         List<ConversationInboxItem> items = page.stream()
                 .map(row -> new ConversationInboxItem(row.conversationId(), row.status(),
                         participants.get(row.participantId()), row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(),
-                        row.lastMessageKind(), row.lastMessageDurationMs()))
+                        row.lastMessageKind(), row.lastMessageDurationMs(),
+                        activeMuteExpiry(row.mutedUntil(), now), row.mutedIndefinitely()))
                 .toList();
         ConversationInboxRow last = hasNext ? page.getLast() : null;
         return new ConversationInboxResponse(items,

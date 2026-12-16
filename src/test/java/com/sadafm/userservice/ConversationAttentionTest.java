@@ -66,19 +66,32 @@ class ConversationAttentionTest extends ApiTestBase {
         follow("alex", "sam");
         follow("sam", "alex");
         var conversation = CONVERSATIONS + "/" + start("alex");
+        long oldSamRevision = revision("sam");
+        long oldAlexRevision = revision("alex");
+        long oldTaylorRevision = revision("taylor");
+        long oldNotices = interruptionCount("sam");
+        var samUnread = get(CONVERSATIONS + "/unread-summary", "sam");
+        var alexUnread = get(CONVERSATIONS + "/unread-summary", "alex");
 
         assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
                 Map.of("duration", "INDEFINITE")), "sam").getStatus());
         assertEquals(true, get(conversation, "sam").get("mutedIndefinitely"));
         assertNull(get(conversation, "sam").get("mutedUntil"));
         assertEquals(false, get(conversation, "alex").get("mutedIndefinitely"));
-        assertSummary("sam", 1, 1, 0);
+        assertEquals(true, inboxFirst("sam").get("mutedIndefinitely"));
+        assertEquals(false, inboxFirst("alex").get("mutedIndefinitely"));
+        assertEquals(oldSamRevision + 1, revision("sam"));
+        assertEquals(oldAlexRevision, revision("alex"));
+        assertEquals(samUnread, get(CONVERSATIONS + "/unread-summary", "sam"));
 
         assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
                 Map.of("duration", "EIGHT_HOURS")), "sam").getStatus());
         var timed = get(conversation, "sam");
         assertEquals(false, timed.get("mutedIndefinitely"));
         assertTrue(Instant.parse((String) timed.get("mutedUntil")).isAfter(Instant.now()));
+        assertEquals(timed.get("mutedUntil"), inboxFirst("sam").get("mutedUntil"));
+        assertNull(inboxFirst("alex").get("mutedUntil"));
+        assertEquals(oldSamRevision + 2, revision("sam"));
 
         assertEquals(HttpStatus.OK, send(HttpRequest.PUT(conversation + "/mute",
                 Map.of("duration", "OFF")), "sam").getStatus());
@@ -87,6 +100,28 @@ class ConversationAttentionTest extends ApiTestBase {
         var denied = assertThrows(HttpClientResponseException.class,
                 () -> send(HttpRequest.PUT(conversation + "/mute", Map.of("duration", "INDEFINITE")), "taylor"));
         assertEquals(HttpStatus.NOT_FOUND, denied.getStatus());
+        assertNull(inboxFirst("sam").get("mutedUntil"));
+        assertEquals(false, inboxFirst("sam").get("mutedIndefinitely"));
+        assertEquals(oldSamRevision + 3, revision("sam"));
+        assertEquals(oldAlexRevision, revision("alex"));
+        assertEquals(oldTaylorRevision, revision("taylor"));
+        assertEquals(oldNotices, interruptionCount("sam"));
+        assertEquals(samUnread, get(CONVERSATIONS + "/unread-summary", "sam"));
+        assertEquals(alexUnread, get(CONVERSATIONS + "/unread-summary", "alex"));
+    }
+
+    private long interruptionCount(String viewer) {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    SELECT count(*) FROM user_service.messaging_interruption_outbox WHERE user_id = ?
+                    """)) {
+                statement.setObject(1, id(viewer));
+                try (var row = statement.executeQuery()) {
+                    row.next();
+                    return row.getLong(1);
+                }
+            }
+        });
     }
 
     @Test
@@ -131,6 +166,12 @@ class ConversationAttentionTest extends ApiTestBase {
                 }
             }
         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> inboxFirst(String who) {
+        var items = (java.util.List<Map<String, Object>>) get(CONVERSATIONS, who).get("items");
+        return items.getFirst();
     }
 
     private void registerPeople() {

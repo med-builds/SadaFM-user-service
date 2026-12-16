@@ -48,7 +48,8 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             SELECT c.id AS conversation_id, c.status, other.user_id AS participant_id,
                    preview.text AS last_message_preview, member.last_activity_at AS last_activity_at,
                    member.unread_count AS unread_count,
-                   preview.kind AS last_message_kind, preview.duration_ms AS last_message_duration_ms
+                   preview.kind AS last_message_kind, preview.duration_ms AS last_message_duration_ms,
+                   member.muted_until, member.muted_indefinitely
             FROM user_service.conversation_member member
             JOIN user_service.conversation c ON c.id = member.conversation_id
             JOIN user_service.conversation_member other
