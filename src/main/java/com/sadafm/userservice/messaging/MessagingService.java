@@ -405,6 +405,23 @@ public class MessagingService {
                 last == null ? null : last.conversationId());
     }
 
+    /** Viewer-scoped projection for an ordinary message-created revision. */
+    Optional<ConversationInboxItem> inboxItem(UUID userId, UUID conversationId) {
+        requireActiveUsers(userId);
+        return store.findInboxItem(userId, conversationId, false, "").flatMap(row ->
+                profiles.getSummaries(List.of(row.participantId())).stream().findFirst()
+                        .map(participant -> new ConversationInboxItem(row.conversationId(), row.status(),
+                                participant, row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(),
+                                row.lastMessageKind(), row.lastMessageDurationMs(),
+                                activeMuteExpiry(row.mutedUntil(), clock.instant()), row.mutedIndefinitely())));
+    }
+
+    public MessagingModels.ConversationThreadResponse thread(UUID userId, UUID conversationId, int size) {
+        var detail = details(userId, conversationId);
+        var page = history(userId, conversationId, size, null);
+        return new MessagingModels.ConversationThreadResponse(detail, page.messages(), page.nextBeforeSequence());
+    }
+
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         requireHistoryAccess(userId, conversationId);
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
