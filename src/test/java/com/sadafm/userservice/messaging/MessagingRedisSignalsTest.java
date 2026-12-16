@@ -7,6 +7,7 @@ import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
@@ -16,6 +17,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class MessagingRedisSignalsTest {
     private static final String METRIC = "sadafm.messaging.redis.hint.outcomes";
+
+    @Test
+    void typedSocketFramesPreserveOptionalFieldOmissionAndEmptyAcknowledgementBody() throws IOException {
+        var mapper = ObjectMapper.getDefault();
+        var requestId = UUID.randomUUID();
+        var ack = new ChatWebSocket.AckFrame("ack", requestId, 200, Map.of(), null, null);
+        var body = mapper.readValue(mapper.writeValueAsBytes(ack), Map.class);
+        assertEquals(Map.of("type", "ack", "requestId", requestId.toString(), "status", 200, "body", Map.of()), body);
+
+        var error = new ChatWebSocket.AckFrame("ack", requestId, 429, null, "5", null);
+        var errorBody = mapper.readValue(mapper.writeValueAsBytes(error), Map.class);
+        assertEquals(Map.of("type", "ack", "requestId", requestId.toString(), "status", 429, "retryAfter", "5"), errorBody);
+
+        var revision = new ChatWebSocket.RevisionFrame("revision", 7, true, null, null);
+        var revisionBody = mapper.readValue(mapper.writeValueAsBytes(revision), Map.class);
+        assertEquals(Map.of("type", "revision", "revision", 7, "invalidateHistory", true), revisionBody);
+    }
 
     @Test
     void partialRevisionDropIsMeasuredAndDoesNotAffectOtherTabsOrAccounts() {
