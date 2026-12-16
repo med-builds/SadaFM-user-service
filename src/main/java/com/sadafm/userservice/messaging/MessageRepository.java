@@ -11,6 +11,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPre
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.annotation.TypeDef;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
@@ -21,7 +22,10 @@ import io.micronaut.data.repository.GenericRepository;
 import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -513,11 +517,44 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                         if (rows.getLong("updated_members") != 2) {
                             throw new IllegalStateException("Expected exactly two conversation members");
                         }
-                        var message = jdbc.readDTO("", rows, Conversation.class, ChatMessageRow.class);
+                        var message = readInsertedMessage(rows);
                         return Optional.of(new AppendedMessage(message, rows.getLong("sender_unread")));
                     }
                 }
             });
+        }
+
+        // RETURNING projects message columns and computed JSON fields, not Conversation properties.
+        private static ChatMessageRow readInsertedMessage(ResultSet rows) throws SQLException {
+            return new ChatMessageRow(
+                    rows.getObject("id", UUID.class),
+                    rows.getObject("conversation_id", UUID.class),
+                    rows.getLong("sequence"),
+                    rows.getObject("sender_id", UUID.class),
+                    rows.getObject("client_message_id", UUID.class),
+                    rows.getString("text"),
+                    rows.getObject("created_at", OffsetDateTime.class).toInstant(),
+                    instant(rows, "edited_at"),
+                    instant(rows, "deleted_at"),
+                    rows.getString("kind"),
+                    rows.getString("media_reference"),
+                    rows.getString("media_url"),
+                    rows.getString("preview_url"),
+                    rows.getString("alt_text"),
+                    rows.getObject("duration_ms", Integer.class),
+                    rows.getString("media_type"),
+                    rows.getString("waveform_json"),
+                    rows.getObject("gif_width", Integer.class),
+                    rows.getObject("gif_height", Integer.class),
+                    rows.getObject("preview_width", Integer.class),
+                    rows.getObject("preview_height", Integer.class),
+                    rows.getObject("reply_to_message_id", UUID.class));
+        }
+
+        @Nullable
+        private static Instant instant(ResultSet rows, String column) throws SQLException {
+            var value = rows.getObject(column, OffsetDateTime.class);
+            return value == null ? null : value.toInstant();
         }
     }
 }
