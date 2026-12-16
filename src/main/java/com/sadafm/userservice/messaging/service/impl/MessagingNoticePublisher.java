@@ -71,7 +71,7 @@ class MessagingNoticePublisher {
         scheduleDrain();
     }
 
-    @Scheduled(fixedDelay = "15s")
+    @Scheduled(fixedDelay = "${sadafm.messaging.notice.recovery-interval:15s}")
     void scheduleDrain() {
         pending.set(true);
         if (!running.compareAndSet(false, true)) return;

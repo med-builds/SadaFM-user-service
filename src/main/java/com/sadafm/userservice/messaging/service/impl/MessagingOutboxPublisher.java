@@ -71,7 +71,7 @@ class MessagingOutboxPublisher {
         scheduleDrain();
     }
 
-    @Scheduled(fixedDelay = "2s")
+    @Scheduled(fixedDelay = "${sadafm.messaging.outbox.recovery-interval:5s}")
     void scheduleDrain() {
         synchronized (wakeup) {
             requested = true;
