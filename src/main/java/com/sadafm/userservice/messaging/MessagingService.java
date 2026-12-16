@@ -19,9 +19,9 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
@@ -44,9 +44,9 @@ import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
+import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
 import com.sadafm.userservice.messaging.MessagingService.MessagingNoticeEligibility;
-import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.messaging.MessagingService.PreparedSend;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
@@ -71,13 +71,14 @@ import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.context.event.ApplicationEventPublisher;
+import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
-import io.micronaut.json.tree.JsonNode;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.json.tree.JsonNode;
 import io.micronaut.runtime.event.annotation.EventListener;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
@@ -89,15 +90,27 @@ import io.micronaut.transaction.annotation.TransactionalEventListener;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.ObjectWriteContext;
+import tools.jackson.core.json.JsonFactory;
+
 import java.io.IOException;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandlers;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -122,13 +135,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonToken;
-import tools.jackson.core.ObjectReadContext;
-import tools.jackson.core.ObjectWriteContext;
-import tools.jackson.core.json.JsonFactory;
+import java.util.stream.IntStream;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
@@ -463,7 +470,7 @@ public class MessagingService {
         visibleAccess(userId, conversationId);
         int eachSide = 8;
         var rows = messages.context(conversationId, userId, anchorMessageId, eachSide + 1);
-        var anchorIndex = java.util.stream.IntStream.range(0, rows.size())
+        var anchorIndex = IntStream.range(0, rows.size())
                 .filter(index -> rows.get(index).id().equals(anchorMessageId)).findFirst()
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         boolean earlier = anchorIndex > eachSide;
@@ -644,7 +651,7 @@ public class MessagingService {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
         boolean exactText = message.editedAt() == null
-                ? java.util.Objects.equals(body.text(), message.text())
+                ? Objects.equals(body.text(), message.text())
                 : body.text() != null && messages.matchesOriginalText(message.id(), body.text());
         if (!body.matches(message, waveformCodec.parse(message.waveformJson()), exactText)) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
@@ -1009,7 +1016,7 @@ public class MessagingService {
                 try (var statement = connection.prepareStatement("WITH " + REVISION_WRITE)) {
                     statement.setArray(1, ids);
                     statement.setString(2, kind.name());
-                    statement.setNull(3, java.sql.Types.OTHER);
+                    statement.setNull(3, Types.OTHER);
                     return statement.executeUpdate();
                 } finally {
                     ids.free();
@@ -1344,7 +1351,9 @@ class KlipyLookup {
     private static final int MAX_RESPONSE_BYTES = 131_072;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(4);
     private final SyncCache<?> cache;
-    private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(2))
+            .build();
     private final ObjectMapper json;
     private final String key;
 
@@ -1368,19 +1377,24 @@ class KlipyLookup {
     }
 
     private Optional<MessagePayload> lookup(String slug) throws IOException, InterruptedException {
-        var request = java.net.http.HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
-                .timeout(REQUEST_TIMEOUT).header("Accept", "application/json").GET().build();
+        var uri = URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug);
+        var request = HttpRequest.newBuilder(uri)
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
         var response = fetchBounded(http, request, REQUEST_TIMEOUT);
         if (response.statusCode() != 200) throw new IOException("Provider unavailable");
         return parseResponse(slug, json.readValue(response.body(), JsonNode.class));
     }
 
-    static java.net.http.HttpResponse<byte[]> fetchBounded(java.net.http.HttpClient client, java.net.http.HttpRequest request, Duration timeout)
-            throws IOException, InterruptedException {
+    // java.net.http.HttpResponse is qualified to distinguish it from the controller response type.
+    static java.net.http.HttpResponse<byte[]> fetchBounded(
+            HttpClient client, HttpRequest request, Duration timeout) throws IOException, InterruptedException {
         var pending = client.sendAsync(request,
-                java.net.http.HttpResponse.BodyHandlers.limiting(java.net.http.HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+                BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
         try {
-            // java.net.http.HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
+            // HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
             return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException slowBody) {
             pending.cancel(true);
@@ -1410,8 +1424,8 @@ class KlipyLookup {
             Rendition preview = rendition(formats, "xs", "jpg");
             String title = stringValue(field(item, "title"));
             if (title != null && title.length() > 200) title = null;
-            return Optional.of(new MessagePayload(MessageKind.GIF, null, slug, gif.url(), preview == null ? null : preview.url(),
-                    title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
+            return Optional.of(MessagePayload.gif(slug, gif.url(), preview == null ? null : preview.url(),
+                    title, gif.dimensions(), preview == null ? null : preview.dimensions()));
         }
         return Optional.empty();
     }
@@ -1868,7 +1882,7 @@ class MessagingOutboxPublisher {
         store.deleteOldPublications();
     }
 
-    @io.micronaut.core.annotation.Introspected
+    @Introspected
     record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
 
     private record DurableOperations(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals) implements Operations {
@@ -2048,7 +2062,7 @@ class MessagingNoticePublisher {
         return store.finishNotice(job.messageId(), job.claimId()) == 1;
     }
 
-    @io.micronaut.core.annotation.Introspected
+    @Introspected
     record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
 }
 
