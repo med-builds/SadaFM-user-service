@@ -18,6 +18,7 @@ import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPa
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
+import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
@@ -145,10 +146,16 @@ class MessagingController {
         return HttpResponse.ok(conversations.withRecipient(userId, recipientId));
     }
 
-    // Temporary read-only compatibility for browser bundles released before open messaging.
+    // Preference storage is independent of messaging authorization.
     @Get("/conversations/privacy")
     HttpResponse<MessagingPrivacyResponse> privacy(@CurrentUser UUID userId) {
         return HttpResponse.ok(conversations.privacy(userId));
+    }
+
+    @Put("/conversations/privacy")
+    HttpResponse<?> updatePrivacy(@CurrentUser UUID userId, @Body @Valid UpdateMessagingPrivacyRequest request) {
+        conversations.updatePrivacy(userId, request);
+        return HttpResponse.noContent();
     }
 
     @Get("/conversations/{conversationId}/thread")
