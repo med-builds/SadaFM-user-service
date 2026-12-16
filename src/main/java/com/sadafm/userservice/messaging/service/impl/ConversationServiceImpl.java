@@ -687,7 +687,8 @@ class ConversationServiceImpl implements ConversationService {
                 message.clientMessageId(), message.text(), message.createdAt(), message.editedAt(), message.deletedAt(),
                 message.kind(),
                 message.mediaUrl() == null ? null : new ChatMessageResponse.Gif(message.mediaReference(), message.mediaUrl(),
-                        message.previewUrl(), message.altText()),
+                        message.previewUrl(), message.altText(), message.gifWidth(), message.gifHeight(),
+                        message.previewWidth(), message.previewHeight()),
                 message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
                         waveformCodec.parse(message.waveformJson())));
     }

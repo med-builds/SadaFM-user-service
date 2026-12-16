@@ -236,7 +236,10 @@ class MessagingInvariantsTest extends ApiTestBase {
                 new StartConversationRequest(sam, UUID.randomUUID(), "Hello")).conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
         var payload = new com.sadafm.userservice.messaging.domain.MessagePayload(
-                "GIF", null, "example", "https://static.klipy.com/example.gif", null, null, null, null);
+                "GIF", null, "example", "https://static.klipy.com/example.gif",
+                "https://static.klipy.com/example.jpg", null, null, null, List.of(),
+                new com.sadafm.userservice.messaging.domain.MessagePayload.GifSize(480, 301),
+                new com.sadafm.userservice.messaging.domain.MessagePayload.GifSize(96, 80));
         var original = conversations.sendMedia(alex, conversation, clientId, payload, null);
         String url = "/api/v1/conversations/" + conversation + "/messages/gif";
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(url,
@@ -244,8 +247,15 @@ class MessagingInvariantsTest extends ApiTestBase {
         var candidate = new com.sadafm.userservice.messaging.domain.MessagePayload(
                 "GIF", null, "example", null, null, null, null, null);
         assertEquals(original, conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow());
-        assertEquals(1, conversations.history(sam, conversation, 10, null).messages().stream()
-                .filter(row -> "GIF".equals(row.kind())).count());
+        var historyGifs = conversations.history(sam, conversation, 10, null).messages().stream()
+                .filter(row -> "GIF".equals(row.kind())).toList();
+        assertEquals(1, historyGifs.size());
+        var gif = historyGifs.getFirst().gif();
+        assertEquals(480, gif.width());
+        assertEquals(301, gif.height());
+        assertEquals(96, gif.previewWidth());
+        assertEquals(80, gif.previewHeight());
+        assertEquals(original.message().gif(), gif);
         assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
                 () -> send(HttpRequest.POST(url, Map.of("clientMessageId", clientId, "providerId", "different")),
                         "alex")).getStatus());
@@ -556,4 +566,5 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertTrue(conversations.pendingRequests(id("alex")).isEmpty());
     }
 }
+
 

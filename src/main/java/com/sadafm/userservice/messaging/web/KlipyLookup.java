@@ -64,23 +64,27 @@ class KlipyLookup {
             if (response.statusCode() != 200) throw new IOException("Provider unavailable");
             byte[] jsonBytes = body.readNBytes(131_073);
             if (jsonBytes.length > 131_072) throw new IOException("Provider response exceeded limits");
-            Map<?, ?> result = json.readValue(jsonBytes, Map.class);
-            if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
-            Object rawData = result.get("data");
-            Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
-            if (!(items instanceof List<?> list)) return Optional.empty();
-            for (Object candidate : list) {
-                if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
-                        || !(item.get("file") instanceof Map<?, ?> formats)) continue;
-                String url = safeUrl(formats, "md", "gif");
-                if (url == null) url = safeUrl(formats, "sm", "gif");
-                if (url == null) continue;
-                String preview = safeUrl(formats, "xs", "jpg");
-                String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
-                return Optional.of(new MessagePayload("GIF", null, slug, url, preview, title, null, null));
-            }
-            return Optional.empty();
+            return parseResponse(slug, json.readValue(jsonBytes, Map.class));
         }
+    }
+
+    static Optional<MessagePayload> parseResponse(String slug, Map<?, ?> result) {
+        if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
+        Object rawData = result.get("data");
+        Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
+        if (!(items instanceof List<?> list)) return Optional.empty();
+        for (Object candidate : list) {
+            if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
+                    || !(item.get("file") instanceof Map<?, ?> formats)) continue;
+            Rendition gif = rendition(formats, "md", "gif");
+            if (gif == null) gif = rendition(formats, "sm", "gif");
+            if (gif == null) continue;
+            Rendition preview = rendition(formats, "xs", "jpg");
+            String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
+            return Optional.of(new MessagePayload("GIF", null, slug, gif.url(), preview == null ? null : preview.url(),
+                    title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
+        }
+        return Optional.empty();
     }
 
     static boolean matchesRequestedSlug(String requested, Object returned) {
@@ -94,17 +98,32 @@ class KlipyLookup {
                 && PICKER_SLUG_SUFFIX.matcher(requested.substring(separator + 2)).matches();
     }
 
-    private static String safeUrl(Map<?, ?> formats, String size, String extension) {
+    private static Rendition rendition(Map<?, ?> formats, String size, String extension) {
         if (!(formats.get(size) instanceof Map<?, ?> variant)
                 || !(variant.get(extension) instanceof Map<?, ?> file)
                 || !(file.get("url") instanceof String url) || url.length() > 1024) return null;
+        final URI uri;
         try {
-            URI uri = URI.create(url);
-            return "https".equals(uri.getScheme()) && "static.klipy.com".equals(uri.getHost())
-                    && uri.getPort() == -1 && uri.getUserInfo() == null && uri.getPath().endsWith("." + extension)
-                    ? url : null;
+            uri = URI.create(url);
         } catch (IllegalArgumentException unsafe) {
             return null;
         }
+        if (!"https".equals(uri.getScheme()) || !"static.klipy.com".equals(uri.getHost())
+                || uri.getPort() != -1 || uri.getUserInfo() != null || !uri.getPath().endsWith("." + extension)) {
+            return null;
+        }
+        int width = boundedDimension(file.get("width"));
+        int height = boundedDimension(file.get("height"));
+        var dimensions = width == 0 || height == 0 ? null : new MessagePayload.GifSize(width, height);
+        return new Rendition(url, dimensions);
     }
+
+    private static int boundedDimension(Object value) {
+        if (!(value instanceof Number number)) return 0;
+        double dimension = number.doubleValue();
+        return dimension >= 1 && dimension <= MessagePayload.GifSize.MAX_DIMENSION
+                && dimension == Math.rint(dimension) ? (int) dimension : 0;
+    }
+
+    private record Rendition(String url, MessagePayload.GifSize dimensions) {}
 }

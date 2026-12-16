@@ -17,6 +17,11 @@ final class MessageSql {
             CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'altText' END AS alt_text,
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'durationMs')::integer END AS duration_ms,
             CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'mediaType' END AS media_type,
-            CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json
+            CASE WHEN message.deleted_at IS NULL THEN (message.content -> 'waveform')::text END AS waveform_json,
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'gifWidth')::integer END AS gif_width,
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'gifHeight')::integer END AS gif_height,
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewWidth')::integer END AS preview_width,
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewHeight')::integer END AS preview_height
             """;
 }
+

@@ -23,7 +23,10 @@ public record ChatMessageResponse(
         @Nullable Gif gif,
         @Nullable Voice voice) {
     @Serdeable
-    public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText) {}
+    public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText,
+                      @Nullable Integer width, @Nullable Integer height,
+                      @Nullable Integer previewWidth, @Nullable Integer previewHeight) {}
     @Serdeable
     public record Voice(int durationMs, String mediaType, List<Double> waveform) {}
 }
+

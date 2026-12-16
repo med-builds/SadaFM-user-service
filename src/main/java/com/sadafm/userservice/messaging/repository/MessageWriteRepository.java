@@ -49,7 +49,9 @@ class MessageWriteRepository {
                         (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
                         'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
-                        'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb)), ?)
+                        'durationMs', ?::integer, 'mediaType', ?::text,  'waveform', ?::jsonb,
+                        'gifWidth', ?::integer, 'gifHeight', ?::integer,
+                        'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?)
                     ON CONFLICT (sender_id, client_message_id) DO NOTHING
                     RETURNING
                     """ + MessageSql.PROJECTION)) {
@@ -67,7 +69,13 @@ class MessageWriteRepository {
                 statement.setObject(12, body.durationMs());
                 statement.setString(13, body.mediaType());
                 statement.setString(14, waveformCodec.serialize(body.waveform()));
-                statement.setObject(15, at.atOffset(ZoneOffset.UTC));
+                var gif = body.gifSize();
+                var preview = body.previewSize();
+                statement.setObject(15, gif == null ? null : gif.width());
+                statement.setObject(16, gif == null ? null : gif.height());
+                statement.setObject(17, preview == null ? null : preview.width());
+                statement.setObject(18, preview == null ? null : preview.height());
+                statement.setObject(19, at.atOffset(ZoneOffset.UTC));
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
@@ -76,7 +84,9 @@ class MessageWriteRepository {
                             rows.getString("text"), timestamp(rows, "created_at"), timestamp(rows, "edited_at"),
                             timestamp(rows, "deleted_at"), rows.getString("kind"), rows.getString("media_reference"),
                             rows.getString("media_url"), rows.getString("preview_url"), rows.getString("alt_text"),
-                            rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json")));
+                            rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json"),
+                            rows.getObject("gif_width", Integer.class), rows.getObject("gif_height", Integer.class),
+                            rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class)));
                 }
             }
         });
@@ -202,3 +212,4 @@ class MessageWriteRepository {
         return value == null ? null : value.toInstant();
     }
 }
+
