@@ -1,11 +1,8 @@
 package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
-import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import io.micronaut.core.annotation.Nullable;
-import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
-import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.Conversation;
@@ -125,7 +122,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
     @Query(value = """
             WITH pair AS (
                 SELECT thread.status, CASE WHEN thread.user_low = :senderId
-                    THEN thread.user_high ELSE thread.user_low END AS recipient_id
+                    THEN thread.user_high ELSE thread.user_low END AS recipient_id,
+                       member.last_read_sequence, member.muted_until, member.muted_indefinitely
                 FROM user_service.conversation thread
                 JOIN user_service.conversation_member member ON member.conversation_id = thread.id
                 WHERE thread.id = :conversationId AND member.user_id = :senderId
@@ -142,7 +140,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                             WHERE f.follower_id = pair.recipient_id AND f.following_id = :senderId)) AS mutual,
                    EXISTS (SELECT 1 FROM user_service.message message
                            WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
-                       AS retry_candidate
+                       AS retry_candidate,
+                   pair.last_read_sequence, pair.muted_until, pair.muted_indefinitely
             FROM pair
             LEFT JOIN user_service.users sender ON sender.id = :senderId
             LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id
@@ -233,7 +232,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             SET muted_until = :mutedUntil, muted_indefinitely = :mutedIndefinitely
             WHERE conversation_id = :conversationId AND user_id = :userId
             """, nativeQuery = true)
-    int updateMuteRow(UUID conversationId, UUID userId, @Nullable Instant mutedUntil, boolean mutedIndefinitely);
+    int updateMute(UUID conversationId, UUID userId, @Nullable Instant mutedUntil, boolean mutedIndefinitely);
 
     @Query(value = PENDING_SELECT + """
               AND request.conversation_id = :conversationId
@@ -246,7 +245,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             WHERE conversation_id = :conversationId AND recipient_id = :recipientId AND seen_at IS NULL
               AND status = 'PENDING' AND expires_at > :now
             """, nativeQuery = true)
-    int markRequestSeenRow(UUID recipientId, UUID conversationId, Instant now);
+    int markRequestSeen(UUID recipientId, UUID conversationId, Instant now);
 
     String PENDING_ORDER = " ORDER BY request.expires_at, request.conversation_id LIMIT :limit";
 
@@ -309,14 +308,6 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
         if (insertMembers(conversationId, userLow, userHigh, createdAt) != 2) {
             throw new IllegalStateException("Expected exactly two new conversation members");
         }
-    }
-
-    default boolean markRequestSeen(UUID recipientId, UUID conversationId, Instant now) {
-        return markRequestSeenRow(recipientId, conversationId, now) == 1;
-    }
-
-    default boolean updateMute(UUID conversationId, UUID userId, @Nullable Instant until, boolean indefinitely) {
-        return updateMuteRow(conversationId, userId, until, indefinitely) == 1;
     }
 
     default List<ConversationInboxRow> inbox(UUID userId, @Nullable Instant beforeActivityAt,
