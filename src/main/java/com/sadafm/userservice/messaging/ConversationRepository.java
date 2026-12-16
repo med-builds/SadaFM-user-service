@@ -8,6 +8,8 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import io.micronaut.core.annotation.Nullable;
@@ -88,6 +90,18 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
 
     @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
     long revision(UUID userId);
+
+    // Settings only. No authorization query joins this table.
+    @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
+            nativeQuery = true)
+    Optional<MessagingAccountPolicy> findPolicy(UUID userId);
+
+    @Query(value = """
+            INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
+            VALUES (:userId, :policy)
+            ON CONFLICT (user_id) DO UPDATE SET contact_policy = EXCLUDED.contact_policy
+            """, nativeQuery = true)
+    int updatePolicy(UUID userId, MessagingContactPolicy policy);
 
     String INBOX_SELECT = """
             SELECT c.id AS conversation_id, c.status, other.user_id AS participant_id,
