@@ -127,14 +127,22 @@ class MessagingSocket {
                 case CATCH_UP, WATCH -> {
                     if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
                     UUID conversation = thread(command);
-                    var page = conversations.newerMessages(user, conversation,
-                            MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
-                    if (command.operation() == Operation.WATCH) {
-                        session.get(WATCH, WatchState.class).orElseThrow().cursor.set(
-                                new WatchCursor(conversation, page.hasMore() ? command.afterSequence()
-                                        : lastSequence(page, command.afterSequence())));
+                    var watch = session.get(WATCH, WatchState.class).orElseThrow();
+                    var cursor = new WatchCursor(conversation, command.afterSequence());
+                    boolean watching = command.operation() == Operation.WATCH;
+                    // Register before the read, so a concurrent commit cannot fall between
+                    // the initial page and subscription. Overlap is harmless: sequence IDs deduplicate it.
+                    if (watching) watch.cursor.set(cursor);
+                    try {
+                        var page = conversations.newerMessages(user, conversation,
+                                MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
+                        if (watching && !page.hasMore()) watch.cursor.compareAndSet(cursor,
+                                new WatchCursor(conversation, lastSequence(page, cursor.sequence())));
+                        ack(session, id, page);
+                    } catch (RuntimeException failure) {
+                        if (watching) watch.cursor.compareAndSet(cursor, null);
+                        throw failure;
                     }
-                    ack(session, id, page);
                 }
                 case UNWATCH -> {
                     session.get(WATCH, WatchState.class).ifPresent(watch -> watch.cursor.set(null));

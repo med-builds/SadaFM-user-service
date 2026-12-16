@@ -14,6 +14,8 @@ import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import io.micronaut.serde.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,6 +24,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,6 +42,7 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
     public Map<String, String> getProperties() {
         var config = super.getProperties();
         config.put("sadafm.messaging.enabled", "true");
+        config.put("sadafm.messaging.socket.enabled", "true");
         config.put("sadafm.messaging.admission.window", "1m");
         config.put("sadafm.messaging.admission.sender-limit", "50");
         config.put("sadafm.messaging.admission.pair-limit", "30");
@@ -130,6 +137,133 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
             assertEquals(true, get(conversation, member).get("mutedIndefinitely"));
             assertEquals(false, get(conversation, peer).get("mutedIndefinitely"));
             assertEquals(peerRevision, refresh.revision(id(peer)));
+        }
+    }
+
+    @Test
+    void authenticatedSocketSendsWatchesReadsAndRejectsOutsiders() throws Exception {
+        String outsider = "socket_outsider";
+        register(SENDER);
+        register(RECIPIENT);
+        register(outsider);
+        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), RECIPIENT);
+        var initial = post(CHAT, SENDER, Map.of("recipientId", id(RECIPIENT),
+                "clientMessageId", UUID.randomUUID(), "text", "Initial"));
+        var conversation = initial.get("conversationId");
+        send(HttpRequest.POST("/api/v1/message-requests/" + conversation + "/accept", Map.of()), RECIPIENT);
+
+        try (var client = HttpClient.newHttpClient()) {
+            assertThrows(ExecutionException.class, () -> client.newWebSocketBuilder()
+                    .buildAsync(socketUri(), new WebSocket.Listener() {}).get(6, TimeUnit.SECONDS));
+            try (var sender = connectSocket(client, SENDER);
+                 var recipient = connectSocket(client, RECIPIENT);
+                 var excluded = connectSocket(client, outsider)) {
+                var watch = UUID.randomUUID();
+                recipient.send(Map.of("requestId", watch, "operation", "WATCH",
+                        "conversationId", conversation, "afterSequence", 1));
+                assertEquals(200, statusOf(recipient.ack(watch)));
+                var denied = UUID.randomUUID();
+                excluded.send(Map.of("requestId", denied, "operation", "WATCH",
+                        "conversationId", conversation, "afterSequence", 0));
+                assertEquals(404, statusOf(excluded.ack(denied)));
+
+                var request = UUID.randomUUID();
+                var clientId = UUID.randomUUID();
+                var body = Map.of("clientMessageId", clientId, "text", "Socket message");
+                sender.send(Map.of("requestId", request, "operation", "SEND",
+                        "conversationId", conversation, "send", body));
+                var sent = sender.ack(request);
+                assertEquals(201, statusOf(sent));
+                var saved = (Map<?, ?>) ((Map<?, ?>) sent.get("body")).get("message");
+                var pushed = recipient.next(frame -> frame.get("updates") instanceof Map<?, ?> updates
+                        && updates.get("messages") instanceof List<?> messages
+                        && messages.stream().anyMatch(row -> saved.get("id").equals(((Map<?, ?>) row).get("id"))));
+                assertEquals(conversation, pushed.get("conversationId"));
+
+                var retry = UUID.randomUUID();
+                sender.send(Map.of("requestId", retry, "operation", "SEND",
+                        "conversationId", conversation, "send", body));
+                var retried = (Map<?, ?>) ((Map<?, ?>) sender.ack(retry).get("body")).get("message");
+                assertEquals(saved.get("id"), retried.get("id"));
+
+                var receipt = UUID.randomUUID();
+                recipient.send(Map.of("requestId", receipt, "operation", "READ", "conversationId", conversation,
+                        "read", Map.of("throughSequence", saved.get("sequence"))));
+                var read = recipient.ack(receipt);
+                assertEquals(200, statusOf(read));
+                assertEquals(0L, ((Number) ((Map<?, ?>) read.get("body")).get("unreadCount")).longValue());
+
+                sender.send(Map.of("requestId", UUID.randomUUID(), "operation", "TYPING", "conversationId", conversation));
+                var typing = recipient.next(frame -> "typing".equals(frame.get("type")));
+                assertEquals(conversation, typing.get("conversationId"));
+                assertEquals(id(SENDER).toString(), typing.get("senderId"));
+                long ttl = redis.sync().ttl("sadafm:messaging:presence:" + id(RECIPIENT));
+                assertTrue(ttl > 0 && ttl <= 60);
+            }
+        }
+    }
+
+    private static int statusOf(Map<String, Object> frame) {
+        return ((Number) frame.get("status")).intValue();
+    }
+
+    private URI socketUri() {
+        return URI.create(baseUrl().replace("http://", "ws://") + "/api/v1/messaging/socket");
+    }
+
+    private SocketFrames connectSocket(HttpClient client, String user) throws Exception {
+        var frames = new SocketFrames();
+        var headers = withDpop(HttpRequest.GET("/api/v1/messaging/socket"), user).getHeaders();
+        frames.socket = client.newWebSocketBuilder().header("Authorization", headers.get("Authorization"))
+                .header("DPoP", headers.get("DPoP")).buildAsync(socketUri(), frames).get(6, TimeUnit.SECONDS);
+        frames.next(frame -> "ready".equals(frame.get("type")));
+        return frames;
+    }
+
+    private static final class SocketFrames implements WebSocket.Listener, AutoCloseable {
+        private final ObjectMapper mapper = ObjectMapper.getDefault();
+        private final LinkedBlockingQueue<String> frames = new LinkedBlockingQueue<>();
+        private final StringBuilder partial = new StringBuilder();
+        private WebSocket socket;
+
+        @Override
+        public void onOpen(WebSocket webSocket) {
+            webSocket.request(1);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            partial.append(data);
+            if (last) {
+                frames.add(partial.toString());
+                partial.setLength(0);
+            }
+            webSocket.request(1);
+            return null;
+        }
+
+        void send(Map<String, Object> command) throws Exception {
+            socket.sendText(mapper.writeValueAsString(command), true).get(6, TimeUnit.SECONDS);
+        }
+
+        Map<String, Object> ack(UUID id) throws Exception {
+            return next(frame -> "ack".equals(frame.get("type")) && id.toString().equals(frame.get("requestId")));
+        }
+
+        Map<String, Object> next(Predicate<Map<String, Object>> matches) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (System.nanoTime() < deadline) {
+                String raw = frames.poll(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                if (raw == null) break;
+                var frame = mapper.readValue(raw, MAP);
+                if (matches.test(frame)) return frame;
+            }
+            throw new AssertionError("Timed out waiting for WebSocket frame");
+        }
+
+        @Override
+        public void close() {
+            if (socket != null) socket.abort();
         }
     }
 
