@@ -201,10 +201,7 @@ public class MessagingService {
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
         var preflight = access(conversationId, senderId, clientMessageId);
         UUID recipientId = preflight.recipientId();
-        requireActive(preflight.senderActive());
-        requireActive(preflight.recipientActive());
-        requireCanReceive(preflight, preflight.contactPolicy());
-        rejectBlock(preflight.blocked());
+        requireSendAuthorization(preflight, preflight.contactPolicy());
 
         ConversationStatus status = preflight.status();
         requireMediaConversation(status, body);
@@ -259,10 +256,7 @@ public class MessagingService {
         var current = store.findSendPreflight(conversationId, senderId, clientMessageId)
                 .filter(state -> recipientId.equals(state.recipientId()))
                 .orElseThrow(MessagingService::conversationNotFound);
-        requireActive(current.senderActive());
-        requireActive(current.recipientActive());
-        requireCanReceive(current, policy);
-        rejectBlock(current.blocked());
+        requireSendAuthorization(current, policy);
         var pair = UserPair.of(senderId, recipientId);
         var conversation = new ConversationRow(conversationId, pair.low(), pair.high(), current.status());
         requireMediaConversation(current.status(), body);
@@ -447,6 +441,13 @@ public class MessagingService {
         requireActive(state.recipientActive());
         rejectBlock(state.blocked());
         if (state.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
+    }
+
+    private static void requireSendAuthorization(SendPreflight state, @Nullable MessagingContactPolicy policy) {
+        requireActive(state.senderActive());
+        requireActive(state.recipientActive());
+        requireCanReceive(state, policy);
+        rejectBlock(state.blocked());
     }
 
     private static void requireCanReceive(SendPreflight state, @Nullable MessagingContactPolicy policy) {
@@ -1343,7 +1344,7 @@ class KlipyLookup {
     private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
     private record Cached(MessagePayload payload, long expiresAt) {}
 
-    private final Map<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
+    private final LinkedHashMap<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
     private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final ObjectMapper json;
     private final String key;
@@ -1361,16 +1362,14 @@ class KlipyLookup {
         if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
         synchronized (cache) {
             var hit = cache.get(slug);
-            if (hit != null) {
-                if (hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
-                cache.remove(slug);
-            }
+            if (hit != null && hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
+            cache.remove(slug);
         }
         var result = lookup(slug);
         result.ifPresent(payload -> {
             synchronized (cache) {
                 cache.put(slug, new Cached(payload, System.nanoTime() + CACHE_TTL_NANOS));
-                if (cache.size() > CACHE_CAPACITY) cache.remove(cache.keySet().iterator().next());
+                if (cache.size() > CACHE_CAPACITY) cache.pollFirstEntry();
             }
         });
         return result;
@@ -1739,7 +1738,7 @@ class MessagingOutboxPublisher {
     MessagingOutboxPublisher(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals,
                              @Named(TaskExecutors.VIRTUAL) ExecutorService executor,
                              TaskScheduler scheduler, MeterRegistry metrics) {
-        this(store, new DurableOperations(jdbc, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
+        this(store, new DurableOperations(jdbc, store, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
     }
 
     MessagingOutboxPublisher(ConversationRepository store, Operations operations, Executor executor,
@@ -1866,9 +1865,10 @@ class MessagingOutboxPublisher {
         store.deleteOldPublications();
     }
 
+    @io.micronaut.core.annotation.Introspected
     record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
 
-    private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
+    private record DurableOperations(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals) implements Operations {
         @Override
         public void publish(List<Pending> events) {
             signals.publishRevisions(events);
@@ -1901,23 +1901,7 @@ class MessagingOutboxPublisher {
 
         @Override
         public List<Pending> pending() {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED'),
-                               CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END
-                        FROM user_service.messaging_event_outbox
-                        WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT %d
-                        """.formatted(BATCH_SIZE))) {
-                    try (var rows = statement.executeQuery()) {
-                        var events = new ArrayList<Pending>();
-                        while (rows.next()) {
-                            events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3),
-                                    rows.getObject(4, UUID.class)));
-                        }
-                        return events;
-                    }
-                }
-            });
+            return store.pendingPublications(BATCH_SIZE);
         }
     }
 }
