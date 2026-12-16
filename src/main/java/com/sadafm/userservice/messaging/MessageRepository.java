@@ -2,26 +2,14 @@ package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
 import com.sadafm.userservice.messaging.MessagingModels.Conversation;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxRow;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationRow;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
-import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageEnrichment;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
-import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
-import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
-import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
-import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
-import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -36,7 +24,6 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
 
 /** Message-specific native queries and transaction-bound returning statements. */
 @JdbcRepository(dialect = Dialect.POSTGRES)
@@ -142,10 +129,10 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
               FROM user_service.message message
               JOIN user_service.conversation_member member
                 ON member.conversation_id = message.conversation_id AND member.user_id = :userId
-             WHERE message.conversation_id = :conversationId AND message.id IN (:messageIds)
+             WHERE message.conversation_id = :conversationId AND message.id = :messageId
                AND message.deleted_at IS NULL AND
             """ + VIEWER_VISIBILITY, nativeQuery = true)
-    List<MessageQuoteRow> findQuotes(UUID conversationId, UUID userId, List<UUID> messageIds);
+    Optional<MessageQuoteRow> findQuote(UUID conversationId, UUID userId, UUID messageId);
 
     @Query(value = """
             WITH member AS (
@@ -207,7 +194,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
               AND deleted_at IS NULL AND type = 'TEXT'
             """, nativeQuery = true)
-    int updateMessageTextRow(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
+    int updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
 
     @Query(value = """
             WITH hidden AS (
@@ -259,13 +246,6 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     boolean matchesOriginalText(UUID messageId, String originalText);
 
-    default boolean updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt) {
-        return updateMessageTextRow(conversationId, messageId, actorId, text, editedAt) == 1;
-    }
-
-    default List<MessageQuoteRow> quotes(UUID conversationId, UUID userId, List<UUID> ids) {
-        return ids.isEmpty() ? List.of() : findQuotes(conversationId, userId, ids);
-    }
 
     /** JDBC RETURNING operations that join the surrounding use-case transaction. */
     @Query(value = """

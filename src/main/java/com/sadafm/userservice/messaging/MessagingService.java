@@ -1,7 +1,5 @@
 package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.ConversationRepository;
-import com.sadafm.userservice.messaging.MessageRepository;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
@@ -367,7 +365,7 @@ public class MessagingService {
             case INDEFINITE, OFF -> null;
         };
         boolean indefinitely = request.duration() == UpdateConversationMuteRequest.Duration.INDEFINITE;
-        if (!store.updateMute(conversationId, userId, until, indefinitely)) throw conversationNotFound();
+        if (store.updateMute(conversationId, userId, until, indefinitely) != 1) throw conversationNotFound();
         // Refresh this member’s other sessions only. This is sync, not a notification candidate.
         sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
         return new ConversationMuteResponse(until, indefinitely);
@@ -520,7 +518,7 @@ public class MessagingService {
         Instant now = clock.instant();
         var pending = store.findVisiblePendingRequest(recipientId, conversationId, now)
                 .orElseThrow(() -> ProblemType.MESSAGE_REQUEST_NOT_FOUND.because("Message request not found"));
-        if (pending.seenAt() == null && store.markRequestSeen(recipientId, conversationId, now)) {
+        if (pending.seenAt() == null && store.markRequestSeen(recipientId, conversationId, now) == 1) {
             sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipientId);
         }
     }
@@ -613,7 +611,7 @@ public class MessagingService {
 
         // Under the pair lock, the visible quote also validates the target for this write.
         MessageQuoteRow quote = body.replyToMessageId() == null ? null
-                : messages.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
+                : messages.findQuote(conversation.id(), senderId, body.replyToMessageId())
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
@@ -891,7 +889,7 @@ public class MessagingService {
         if (target.editedAt() != null && !editedAt.isAfter(target.editedAt())) {
             editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
         }
-        if (!messages.updateMessageText(conversation, message, actor, request.text(), editedAt)) throw notFound();
+        if (messages.updateMessageText(conversation, message, actor, request.text(), editedAt) != 1) throw notFound();
         sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
         return new EditChatMessageResponse(editedAt);
     }

@@ -12,7 +12,6 @@ import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest
 import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync.LiveRevision;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
-import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
