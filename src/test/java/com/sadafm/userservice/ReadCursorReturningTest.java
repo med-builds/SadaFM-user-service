@@ -38,7 +38,7 @@ class ReadCursorReturningTest extends ApiTestBase {
     }
 
     @Test
-    void readUpdatesCursorAndVisibleUnreadAndOnlySyncsOnProgress() throws Exception {
+    void readUpdatesPrivateCursorAndUnreadAndOnlySyncsWithTheReader() throws Exception {
         register("alice");
         register("bob");
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
@@ -69,9 +69,14 @@ class ReadCursorReturningTest extends ApiTestBase {
         var sync = streams.stream().filter(stream -> "messaging.refresh".equals(stream.eventName()))
                 .findFirst().orElseThrow();
         long revision = sync.revision(alice);
+        long peerRevision = sync.revision(bob);
+        String detailsPath = "/api/v1/conversations/" + conversation;
+        var peerCursor = get(detailsPath, "bob").get("lastReadSequence");
+        assertNotNull(peerCursor);
         assertEquals(1L, conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(3L)));
         assertEquals(1L, conversations.inbox(alice, 10, null, null).items().getFirst().unreadCount());
         assertEquals(revision + 1, sync.revision(alice));
+        assertEquals(peerRevision, sync.revision(bob));
         assertEquals(1L, conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(0L)));
         assertEquals(revision + 1, sync.revision(alice));
 
@@ -93,6 +98,9 @@ class ReadCursorReturningTest extends ApiTestBase {
         assertEquals(4L, store.readSequence(conversation, alice).orElseThrow());
         assertEquals(0L, conversations.inbox(alice, 10, null, null).items().getFirst().unreadCount());
         assertEquals(revision + 2, sync.revision(alice));
+        assertEquals(4L, ((Number) get(detailsPath, "alice").get("lastReadSequence")).longValue());
+        assertEquals(peerCursor, get(detailsPath, "bob").get("lastReadSequence"));
+        assertEquals(peerRevision, sync.revision(bob));
 
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + bob + "/block", Map.of()), "alice").getStatus());
         long restrictedRevision = sync.revision(alice);
