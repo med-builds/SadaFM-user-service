@@ -21,6 +21,7 @@ import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
@@ -64,6 +65,8 @@ import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.micronaut.cache.CacheManager;
+import io.micronaut.cache.SyncCache;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
@@ -101,7 +104,6 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -230,7 +232,7 @@ public class MessagingService {
     @Transactional
     public ConversationMessageResponse sendMedia(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                  MessagePayload body, @Nullable byte[] bytes) {
-        if (!"GIF".equals(body.kind()) && !"VOICE".equals(body.kind())) {
+        if (body.kind() == MessageKind.TEXT) {
             throw ProblemType.INVALID_INPUT.because("Unsupported media");
         }
         return sendToMember(senderId, conversationId, clientMessageId, body, bytes);
@@ -280,7 +282,7 @@ public class MessagingService {
     }
 
     private static void requireMediaConversation(ConversationStatus status, MessagePayload body) {
-        if (!"TEXT".equals(body.kind()) && status != ConversationStatus.ACTIVE) {
+        if (body.kind() != MessageKind.TEXT && status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
     }
@@ -570,7 +572,7 @@ public class MessagingService {
     public void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request) {
         requireActiveUsers(reporterId);
         // Recipients can explicitly report a received message even after blocking its sender.
-        if (!writes.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
+        if (!messages.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
     }
@@ -578,7 +580,7 @@ public class MessagingService {
     @Transactional
     public ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
         if (lockedAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) throw conversationNotFound();
-        var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
+        var advance = messages.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(MessagingService::conversationNotFound);
         if (advance.moved()) sync.revisionPersisted();
         return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
@@ -1340,16 +1342,13 @@ class KlipyLookup {
     private static final Pattern PICKER_SLUG_SUFFIX = Pattern.compile("[A-Za-z0-9]{1,32}");
     private static final int MAX_RESPONSE_BYTES = 131_072;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(4);
-    private static final int CACHE_CAPACITY = 256;
-    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
-    private record Cached(MessagePayload payload, long expiresAt) {}
-
-    private final LinkedHashMap<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
+    private final SyncCache<?> cache;
     private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final ObjectMapper json;
     private final String key;
 
-    KlipyLookup(ObjectMapper json, @Value("${sadafm.messaging.klipy.key:}") String key) {
+    KlipyLookup(ObjectMapper json, CacheManager<?> caches, @Value("${sadafm.messaging.klipy.key:}") String key) {
+        this.cache = caches.getCache("klipy-gifs");
         this.json = json;
         this.key = key;
     }
@@ -1360,18 +1359,10 @@ class KlipyLookup {
 
     Optional<MessagePayload> resolve(String slug) throws IOException, InterruptedException {
         if (!available() || !slug.matches("[A-Za-z0-9_-]{1,128}")) return Optional.empty();
-        synchronized (cache) {
-            var hit = cache.get(slug);
-            if (hit != null && hit.expiresAt() - System.nanoTime() > 0) return Optional.of(hit.payload());
-            cache.remove(slug);
-        }
+        var cached = cache.get(slug, MessagePayload.class);
+        if (cached.isPresent()) return cached;
         var result = lookup(slug);
-        result.ifPresent(payload -> {
-            synchronized (cache) {
-                cache.put(slug, new Cached(payload, System.nanoTime() + CACHE_TTL_NANOS));
-                if (cache.size() > CACHE_CAPACITY) cache.pollFirstEntry();
-            }
-        });
+        result.ifPresent(payload -> cache.put(slug, payload));
         return result;
     }
 
@@ -1415,7 +1406,7 @@ class KlipyLookup {
             if (gif == null) continue;
             Rendition preview = rendition(formats, "xs", "jpg");
             String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
-            return Optional.of(new MessagePayload("GIF", null, slug, gif.url(), preview == null ? null : preview.url(),
+            return Optional.of(new MessagePayload(MessageKind.GIF, null, slug, gif.url(), preview == null ? null : preview.url(),
                     title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
         }
         return Optional.empty();
