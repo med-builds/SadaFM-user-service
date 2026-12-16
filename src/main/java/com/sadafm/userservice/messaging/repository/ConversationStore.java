@@ -14,6 +14,7 @@ import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageRequestRow;
 import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
+import com.sadafm.userservice.messaging.domain.SendPreflight;
 import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.domain.MessageMutationTarget;
 import jakarta.inject.Singleton;
@@ -75,6 +76,10 @@ public class ConversationStore {
 
     public Optional<ConversationRow> findForMember(UUID conversationId, UUID userId) {
         return conversations.findForMember(conversationId, userId);
+    }
+
+    public Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId) {
+        return conversations.findSendPreflight(conversationId, senderId, clientMessageId);
     }
 
     public int createConversation(UUID id, UUID userLow, UUID userHigh, ConversationStatus status, Instant createdAt) {

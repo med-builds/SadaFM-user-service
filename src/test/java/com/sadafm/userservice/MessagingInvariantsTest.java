@@ -228,6 +228,34 @@ class MessagingInvariantsTest extends ApiTestBase {
     }
 
     @Test
+    void existingConversationPreflightRejectsNonMembersAndRechecksABlockBeforeWriting() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("observer");
+        UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
+        var first = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
+        UUID conversation = first.conversationId();
+        assertTrue(conversations.acceptRequest(sam, conversation));
+        var body = com.sadafm.userservice.messaging.domain.MessagePayload.text("After admission");
+        var preflight = conversations.prepareSend(alex, conversation, clientId, body);
+        assertEquals(sam, preflight.recipientId());
+        assertTrue(preflight.committed().isEmpty());
+        var path = "/api/v1/conversations/" + conversation + "/messages";
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
+                () -> post(path, "observer", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()),
+                "sam").getStatus());
+        assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation,
+                new SendMessageRequest(clientId, body.text())));
+        assertTrue(store.findMessage(alex, clientId).isEmpty());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
+                () -> post(path, "alex", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
+                () -> post(path, "sam", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+    }
+
+    @Test
     void exactGifRetryNeedsNoProviderAndStillChecksAuthorization() {
         registerEnabled("alex");
         registerEnabled("sam");
