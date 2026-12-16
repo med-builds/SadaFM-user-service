@@ -77,6 +77,21 @@ class MessagingMutationTest extends ApiTestBase {
     }
 
     @Test
+    void initialSocketUnreadSnapshotMatchesViewerBootstrap() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
+
+        var snapshot = conversations.readyInboxState(sam);
+        var bootstrap = conversations.bootstrap(sam, 20, false, "");
+        assertEquals(bootstrap.revision(), snapshot.revision());
+        assertEquals(bootstrap.unreadSummary(), snapshot.unreadSummary());
+        assertNull(snapshot.item());
+        assertEquals(1, snapshot.unreadSummary().unreadMessages());
+    }
+
+    @Test
     void mutationSnapshotIsRevisionConsistentAndViewerSpecific() {
         prepareUsers();
         var alex = id("alex");
