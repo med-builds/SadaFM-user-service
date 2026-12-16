@@ -17,16 +17,19 @@ import java.util.UUID;
 
 /** JDBC RETURNING operations that join the surrounding use-case transaction. */
 @Singleton
-class MessageWriteRepository {
+public class MessageWriteStore {
+    public record AppendedMessage(ChatMessageRow message, long senderUnread) {}
+    public record ReadAdvance(long sequence, long unreadCount, boolean moved) {}
+
     private final JdbcOperations jdbc;
     private final VoiceWaveform waveformCodec;
 
-    MessageWriteRepository(JdbcOperations jdbc, VoiceWaveform waveformCodec) {
+    MessageWriteStore(JdbcOperations jdbc, VoiceWaveform waveformCodec) {
         this.jdbc = jdbc;
         this.waveformCodec = waveformCodec;
     }
 
-    Optional<ConversationStore.AppendedMessage> appendMessage(UUID id, UUID conversationId, UUID senderId,
+    public Optional<AppendedMessage> appendMessage(UUID id, UUID conversationId, UUID senderId,
             UUID recipientId, UUID clientMessageId, MessagePayload body, Instant at, boolean incrementUnread) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
@@ -104,13 +107,13 @@ class MessageWriteRepository {
                             rows.getObject("gif_width", Integer.class), rows.getObject("gif_height", Integer.class),
                             rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class),
                             rows.getObject("reply_to_message_id", UUID.class));
-                    return Optional.of(new ConversationStore.AppendedMessage(message, rows.getLong("sender_unread")));
+                    return Optional.of(new AppendedMessage(message, rows.getLong("sender_unread")));
                 }
             }
         });
     }
 
-    void saveVoice(UUID id, byte[] bytes, String mediaType) {
+    public void saveVoice(UUID id, byte[] bytes, String mediaType) {
         jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement(
                     "INSERT INTO user_service.message_voice (message_id, audio, media_type) VALUES (?, ?, ?)")) {
@@ -123,7 +126,7 @@ class MessageWriteRepository {
         });
     }
 
-    Optional<VoiceMedia> readVoice(UUID id) {
+    public Optional<VoiceMedia> readVoice(UUID id) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement(
                     "SELECT audio, media_type FROM user_service.message_voice WHERE message_id = ?")) {
@@ -135,7 +138,7 @@ class MessageWriteRepository {
         });
     }
 
-    boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt) {
+    public boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH eligible_message AS (
@@ -168,7 +171,7 @@ class MessageWriteRepository {
         });
     }
 
-    Optional<ConversationStore.ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
+    public Optional<ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH boundary AS (
@@ -219,7 +222,7 @@ class MessageWriteRepository {
                 statement.setObject(4, userId);
                 try (var rows = statement.executeQuery()) {
                     return rows.next()
-                            ? Optional.of(new ConversationStore.ReadAdvance(rows.getLong(1), rows.getLong(2), rows.getBoolean(3)))
+                            ? Optional.of(new ReadAdvance(rows.getLong(1), rows.getLong(2), rows.getBoolean(3)))
                             : Optional.empty();
                 }
             }

@@ -32,6 +32,7 @@ import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.ReportMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.repository.MessageWriteStore;
 import com.sadafm.userservice.messaging.repository.MessageReactionStore;
 import com.sadafm.userservice.messaging.dto.MessageReactionSummary;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
@@ -68,6 +69,7 @@ public class ConversationService {
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\b)\\S*");
 
     private final ConversationStore store;
+    private final MessageWriteStore writes;
     private final MessageReactionStore messageReactions;
     private final ProfileDirectory profiles;
     private final SocialRelationships relationships;
@@ -180,7 +182,7 @@ public class ConversationService {
                 || !store.isMessageVisible(conversationId, actorId, messageId)) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
-        return store.readVoice(messageId)
+        return writes.readVoice(messageId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
@@ -481,7 +483,7 @@ public class ConversationService {
     public void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request) {
         requireActiveUsers(reporterId);
         // Recipients can explicitly report a received message even after blocking its sender.
-        if (!store.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
+        if (!writes.report(reporterId, conversationId, messageId, request.reason().name(), clock.instant())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
     }
@@ -498,7 +500,7 @@ public class ConversationService {
         if (current.status() != ConversationStatus.ACTIVE) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
         }
-        var advance = store.advanceRead(conversationId, userId, request.throughSequence())
+        var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(ConversationService::conversationNotFound);
         if (advance.moved()) sync.changed(MessagingSync.Kind.READ_CHANGED, userId);
         return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
@@ -525,13 +527,13 @@ public class ConversationService {
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
-        var appended = store.appendMessage(UUID.randomUUID(), conversation.id(), senderId, recipientId,
+        var appended = writes.appendMessage(UUID.randomUUID(), conversation.id(), senderId, recipientId,
                 clientMessageId, body, createdAt, status == ConversationStatus.ACTIVE)
                 .orElseThrow(() -> store.findForMember(conversation.id(), senderId).isEmpty()
                         ? conversationNotFound()
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         var message = appended.message();
-        if (bytes != null) store.saveVoice(message.id(), bytes, body.mediaType());
+        if (bytes != null) writes.saveVoice(message.id(), bytes, body.mediaType());
         sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
                 : MessagingSync.Kind.MESSAGE_CREATED, conversation.id(), message.id(), senderId, recipientId);
         var inboxUpdate = status == ConversationStatus.ACTIVE
