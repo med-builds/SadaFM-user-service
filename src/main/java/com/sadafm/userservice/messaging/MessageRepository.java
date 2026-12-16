@@ -317,9 +317,91 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """ + VIEWER_VISIBILITY, nativeQuery = true)
     Optional<VoiceMedia> findVisibleVoice(UUID conversationId, UUID userId, UUID messageId);
 
+    @io.micronaut.transaction.annotation.Transactional
+    @Query(value = """
+            WITH eligible_message AS (
+                SELECT message.id FROM user_service.message message
+                JOIN user_service.conversation_member member ON member.conversation_id = message.conversation_id
+                                                           AND member.user_id = :reporterId
+                WHERE message.id = :messageId AND message.conversation_id = :conversationId
+                  AND message.sender_id <> member.user_id
+                  AND message.sequence > member.cleared_before_sequence
+                  AND message.deleted_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility hidden
+                                  WHERE hidden.message_id = message.id AND hidden.user_id = member.user_id)
+            ), saved AS (
+                INSERT INTO user_service.messaging_report (message_id, reporter_id, reason, created_at)
+                SELECT id, :reporterId, :reason, :createdAt FROM eligible_message
+                ON CONFLICT (message_id, reporter_id) DO NOTHING RETURNING message_id
+            )
+            SELECT EXISTS (SELECT 1 FROM eligible_message)
+            """, nativeQuery = true)
+    boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt);
+
+    @io.micronaut.transaction.annotation.Transactional
+    @Query(value = """
+            WITH boundary AS (
+                SELECT member.conversation_id, member.user_id,
+                       member.last_read_sequence AS previous_sequence, member.unread_count AS previous_unread,
+                       conversation.next_sequence - 1 AS latest_sequence,
+                       GREATEST(member.last_read_sequence, member.cleared_before_sequence,
+                           COALESCE(visible.sequence, member.last_read_sequence)) AS target_sequence
+                FROM user_service.conversation_member member
+                JOIN user_service.conversation conversation
+                  ON conversation.id = member.conversation_id AND conversation.status = 'ACTIVE'
+                LEFT JOIN LATERAL (
+                    SELECT message.sequence
+                    FROM user_service.message message
+                    WHERE message.conversation_id = member.conversation_id
+                      AND message.sequence <= :throughSequence
+                      AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
+                      AND message.deleted_at IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM user_service.message_visibility visibility
+                          WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
+                      )
+                    ORDER BY message.sequence DESC LIMIT 1
+                ) visible ON TRUE
+                WHERE member.conversation_id = :conversationId AND member.user_id = :userId
+            ), advanced AS (
+                UPDATE user_service.conversation_member member
+                SET last_read_sequence = boundary.target_sequence,
+                    unread_count = CASE WHEN boundary.target_sequence >= boundary.latest_sequence THEN 0 ELSE (
+                        SELECT COUNT(*)
+                        FROM user_service.message message
+                        WHERE message.conversation_id = member.conversation_id
+                          AND message.sender_id <> member.user_id
+                          AND message.sequence > boundary.target_sequence
+                          AND message.deleted_at IS NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM user_service.message_visibility visibility
+                              WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
+                          )
+                    ) END
+                FROM boundary
+                WHERE member.conversation_id = boundary.conversation_id AND member.user_id = boundary.user_id
+                  AND boundary.target_sequence > boundary.previous_sequence
+                RETURNING member.user_id, member.last_read_sequence, member.unread_count
+            ), revisions AS (
+                INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
+                SELECT user_id, 1 FROM advanced ORDER BY user_id
+                ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
+                RETURNING user_id, revision
+            ), events AS (
+                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
+                SELECT user_id, revision, 'READ_CHANGED', NULL FROM revisions
+            )
+            SELECT last_read_sequence AS sequence, unread_count, TRUE AS moved FROM advanced
+            UNION ALL
+            SELECT previous_sequence, previous_unread, FALSE FROM boundary
+            WHERE target_sequence = previous_sequence
+            """, nativeQuery = true)
+    Optional<Writes.ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence);
+
     @Singleton
     public static class Writes {
         public record AppendedMessage(ChatMessageRow message, long senderUnread) {}
+        @io.micronaut.core.annotation.Introspected
         public record ReadAdvance(long sequence, long unreadCount, boolean moved) {}
 
         private final JdbcOperations jdbc;
@@ -390,7 +472,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                     statement.setObject(1, conversationId);
                     statement.setObject(2, senderId);
                     statement.setObject(3, clientMessageId);
-                    statement.setString(4, body.kind());
+                    statement.setString(4, body.kind().name());
                     statement.setString(5, body.text());
                     statement.setString(6, body.reference());
                     statement.setString(7, body.url());
@@ -422,109 +504,6 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             });
         }
 
-        public boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt) {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        WITH eligible_message AS (
-                            SELECT message.id FROM user_service.message message
-                            JOIN user_service.conversation_member member ON member.conversation_id = message.conversation_id
-                                                                       AND member.user_id = ?
-                            WHERE message.id = ? AND message.conversation_id = ?
-                              AND message.sender_id <> member.user_id
-                              AND message.sequence > member.cleared_before_sequence
-                              AND message.deleted_at IS NULL
-                              AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility hidden
-                                              WHERE hidden.message_id = message.id AND hidden.user_id = member.user_id)
-                        ), saved AS (
-                            INSERT INTO user_service.messaging_report (message_id, reporter_id, reason, created_at)
-                            SELECT id, ?, ?, ? FROM eligible_message
-                            ON CONFLICT (message_id, reporter_id) DO NOTHING RETURNING message_id
-                        )
-                        SELECT EXISTS (SELECT 1 FROM eligible_message)
-                        """)) {
-                    statement.setObject(1, reporterId);
-                    statement.setObject(2, messageId);
-                    statement.setObject(3, conversationId);
-                    statement.setObject(4, reporterId);
-                    statement.setString(5, reason);
-                    statement.setObject(6, createdAt.atOffset(ZoneOffset.UTC));
-                    try (var rows = statement.executeQuery()) {
-                        return rows.next() && rows.getBoolean(1);
-                    }
-                }
-            });
-        }
-
-        public Optional<ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        WITH boundary AS (
-                            SELECT member.conversation_id, member.user_id,
-                                   member.last_read_sequence AS previous_sequence, member.unread_count AS previous_unread,
-                                   conversation.next_sequence - 1 AS latest_sequence,
-                                   GREATEST(member.last_read_sequence, member.cleared_before_sequence,
-                                       COALESCE(visible.sequence, member.last_read_sequence)) AS target_sequence
-                            FROM user_service.conversation_member member
-                            JOIN user_service.conversation conversation
-                              ON conversation.id = member.conversation_id AND conversation.status = 'ACTIVE'
-                            LEFT JOIN LATERAL (
-                                SELECT message.sequence
-                                FROM user_service.message message
-                                WHERE message.conversation_id = member.conversation_id
-                                  AND message.sequence <= ?
-                                  AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
-                                  AND message.deleted_at IS NULL
-                                  AND NOT EXISTS (
-                                      SELECT 1 FROM user_service.message_visibility visibility
-                                      WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
-                                  )
-                                ORDER BY message.sequence DESC LIMIT 1
-                            ) visible ON TRUE
-                            WHERE member.conversation_id = ? AND member.user_id = ?
-                        ), advanced AS (
-                            UPDATE user_service.conversation_member member
-                            SET last_read_sequence = boundary.target_sequence,
-                                unread_count = CASE WHEN boundary.target_sequence >= boundary.latest_sequence THEN 0 ELSE (
-                                    SELECT COUNT(*)
-                                    FROM user_service.message message
-                                    WHERE message.conversation_id = member.conversation_id
-                                      AND message.sender_id <> member.user_id
-                                      AND message.sequence > boundary.target_sequence
-                                      AND message.deleted_at IS NULL
-                                      AND NOT EXISTS (
-                                          SELECT 1 FROM user_service.message_visibility visibility
-                                          WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id
-                                      )
-                                ) END
-                            FROM boundary
-                            WHERE member.conversation_id = boundary.conversation_id AND member.user_id = boundary.user_id
-                              AND boundary.target_sequence > boundary.previous_sequence
-                            RETURNING member.user_id, member.last_read_sequence, member.unread_count
-                        ), revisions AS (
-                            INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
-                            SELECT user_id, 1 FROM advanced ORDER BY user_id
-                            ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
-                            RETURNING user_id, revision
-                        ), events AS (
-                            INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
-                            SELECT user_id, revision, 'READ_CHANGED', NULL FROM revisions
-                        )
-                        SELECT last_read_sequence, unread_count, TRUE FROM advanced
-                        UNION ALL
-                        SELECT previous_sequence, previous_unread, FALSE FROM boundary
-                        WHERE target_sequence = previous_sequence
-                        """)) {
-                    statement.setLong(1, throughSequence);
-                    statement.setObject(2, conversationId);
-                    statement.setObject(3, userId);
-                    try (var rows = statement.executeQuery()) {
-                        return rows.next()
-                                ? Optional.of(new ReadAdvance(rows.getLong(1), rows.getLong(2), rows.getBoolean(3)))
-                                : Optional.empty();
-                    }
-                }
-            });
-        }
 
     }
 }
