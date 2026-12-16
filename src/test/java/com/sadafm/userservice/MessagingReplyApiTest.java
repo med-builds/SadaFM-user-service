@@ -104,6 +104,50 @@ class MessagingReplyApiTest extends ApiTestBase {
     }
 
     @Test
+    void newerHistoryIsBoundedOrderedAndUsesTheSameVisibilityAsHistory() {
+        registerEnabled("alex");
+        registerEnabled("sam");
+        registerEnabled("third");
+        var alex = id("alex");
+        var sam = id("sam");
+        var first = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Start"));
+        UUID chat = first.conversationId();
+        assertTrue(conversations.acceptRequest(sam, chat));
+        var hidden = conversations.send(alex, chat, new SendMessageRequest(UUID.randomUUID(), "Hidden")).message();
+        var deleted = conversations.send(alex, chat, new SendMessageRequest(UUID.randomUUID(), "Deleted")).message();
+        var live = conversations.send(alex, chat, new SendMessageRequest(UUID.randomUUID(), "Live")).message();
+        hide(sam, hidden.id());
+        deleteTarget(deleted.id());
+
+        String history = CHAT + "/" + chat + "/messages";
+        String after = history + "/after?afterSequence=";
+        var page = get(after + "1&size=1", "sam");
+        assertEquals(true, page.get("hasMore"));
+        var firstUpdate = (Map<?, ?>) ((List<?>) page.get("messages")).getFirst();
+        assertEquals(3L, ((Number) firstUpdate.get("sequence")).longValue());
+        assertNull(firstUpdate.get("text"), "a tombstone cannot expose the deleted body");
+        assertNotNull(firstUpdate.get("deletedAt"));
+
+        var next = get(after + "3&size=2", "sam");
+        assertEquals(false, next.get("hasMore"));
+        var latest = (Map<?, ?>) ((List<?>) next.get("messages")).getFirst();
+        assertEquals(live.id().toString(), latest.get("id"));
+        assertEquals(List.of(), get(after + "4", "sam").get("messages"));
+        assertEquals(List.of(3, 4), ((List<?>) get(after + "1", "sam").get("messages")).stream()
+                .map(row -> ((Number) ((Map<?, ?>) row).get("sequence")).intValue()).toList());
+
+        var older = get(history + "?beforeSequence=4", "sam");
+        assertEquals(List.of(1, 3), ((List<?>) older.get("messages")).stream()
+                .map(row -> ((Number) ((Map<?, ?>) row).get("sequence")).intValue()).toList());
+        assertStatus(HttpStatus.NOT_FOUND, () -> get(after + "1", "third"));
+        assertStatus(HttpStatus.BAD_REQUEST, () -> get(after + "-1", "sam"));
+        assertStatus(HttpStatus.BAD_REQUEST, () -> get(after + "1&size=1000", "sam"));
+        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(
+                HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()), "sam").getStatus());
+        assertStatus(HttpStatus.FORBIDDEN, () -> get(after + "1", "alex"));
+    }
+
+    @Test
     void gifReplyRetryReturnsCommittedQuoteWithoutReachingProvider() {
         registerEnabled("alex");
         registerEnabled("sam");

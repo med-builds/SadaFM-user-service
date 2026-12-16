@@ -173,6 +173,10 @@ public class ConversationStore {
         return conversations.findHistory(conversationId, userId, beforeSequence, limit);
     }
 
+    public List<ChatMessageRow> newerMessages(UUID conversationId, UUID userId, long afterSequence, int limit) {
+        return conversations.findNewerMessages(conversationId, userId, afterSequence, limit);
+    }
+
     public List<ChatMessageRow> context(UUID conversationId, UUID userId, UUID messageId, int sideLimit) {
         return conversations.findContext(conversationId, userId, messageId, sideLimit);
     }
