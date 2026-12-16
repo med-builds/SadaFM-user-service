@@ -29,6 +29,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
@@ -44,13 +45,18 @@ import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRe
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
+import com.sadafm.userservice.messaging.MessagingService.MessagingNoticeEligibility;
+import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.messaging.MessagingService.PreparedSend;
-import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.model.UserPair;
+import com.sadafm.userservice.shared.realtime.MessagingPushDispatcher;
+import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
+import com.sadafm.userservice.shared.realtime.SocialRestrictionChanged;
 import com.sadafm.userservice.shared.redis.RedisRepository;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import com.sadafm.userservice.social.service.SocialRelationships;
@@ -58,18 +64,27 @@ import io.lettuce.core.RedisException;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.runtime.event.annotation.EventListener;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.scheduling.TaskScheduler;
+import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.serde.ObjectMapper;
 import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.annotation.Transactional;
+import io.micronaut.transaction.annotation.TransactionalEventListener;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.io.IOException;
 import java.io.StringWriter;
@@ -79,27 +94,36 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonToken;
@@ -1643,3 +1667,519 @@ class MessagingClockFactory {
         return Clock.systemUTC();
     }
 }
+
+@Singleton
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+@RequiredArgsConstructor
+class MessageRequestExpiry {
+    private final JdbcOperations jdbc;
+    private final Clock clock;
+    private final MessagingSync sync;
+
+    @Scheduled(fixedDelay = "1m", initialDelay = "1m")
+    @Transactional
+    void reconcile() {
+        var now = clock.instant().atOffset(ZoneOffset.UTC);
+        var recipients = jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    WITH candidates AS (
+                        SELECT request.conversation_id
+                        FROM user_service.message_request request
+                        JOIN user_service.conversation conversation ON conversation.id = request.conversation_id
+                        JOIN user_service.social_pair_guards guard ON guard.user_low = conversation.user_low
+                                                                  AND guard.user_high = conversation.user_high
+                        WHERE request.status = 'PENDING' AND request.expires_at <= ?
+                          AND conversation.status = 'PENDING'
+                        ORDER BY request.expires_at, request.conversation_id
+                        LIMIT 64
+                        FOR UPDATE OF guard SKIP LOCKED
+                    ), expired AS (
+                        UPDATE user_service.message_request request
+                        SET status = 'EXPIRED', responded_at = ?
+                        FROM candidates WHERE request.conversation_id = candidates.conversation_id
+                          AND request.status = 'PENDING' AND request.expires_at <= ?
+                        RETURNING request.conversation_id, request.requester_id, request.recipient_id
+                    ), closed AS (
+                        UPDATE user_service.conversation conversation
+                        SET status = 'CLOSED', updated_at = ?
+                        FROM expired WHERE conversation.id = expired.conversation_id AND conversation.status = 'PENDING'
+                        RETURNING expired.requester_id, expired.recipient_id
+                    )
+                    SELECT requester_id, recipient_id FROM closed
+                    """)) {
+                for (int index = 1; index <= 4; index++) statement.setObject(index, now);
+                try (var rows = statement.executeQuery()) {
+                    var ids = new LinkedHashSet<UUID>();
+                    while (rows.next()) {
+                        ids.add(rows.getObject(1, UUID.class));
+                        ids.add(rows.getObject(2, UUID.class));
+                    }
+                    return ids;
+                }
+            }
+        });
+        if (!recipients.isEmpty()) sync.changed(MessagingSync.Kind.REQUEST_CHANGED, recipients.toArray(UUID[]::new));
+    }
+}
+
+@Singleton
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+@RequiredArgsConstructor
+class MessagingRestrictionListener {
+    private final MessagingSync sync;
+
+    @EventListener
+    void onRestrictionChanged(SocialRestrictionChanged event) {
+        sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, event.first(), event.second());
+    }
+}
+
+@Singleton
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+@Slf4j
+class MessagingOutboxPublisher {
+    private static final int BATCH_SIZE = 64;
+    private static final int MAX_BATCHES_PER_TASK = 8;
+    private static final long FIRST_RETRY_MS = 250;
+    private static final long MAX_RETRY_MS = 2_000;
+
+    private final JdbcOperations jdbc;
+    private final Operations operations;
+    private final Executor executor;
+    private final DelayedExecutor delayed;
+    private final MeterRegistry metrics;
+
+    private final Object wakeup = new Object();
+    // All four fields are owned by the wakeup monitor. The monitor never guards I/O.
+    private boolean running;
+    private boolean requested;
+    private boolean retryScheduled;
+    private long nextRetryMs = FIRST_RETRY_MS;
+
+    @Inject
+    MessagingOutboxPublisher(JdbcOperations jdbc, MessagingRedisSignals signals,
+                             @Named(TaskExecutors.VIRTUAL) ExecutorService executor,
+                             TaskScheduler scheduler, MeterRegistry metrics) {
+        this(jdbc, new DurableOperations(jdbc, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
+    }
+
+    MessagingOutboxPublisher(JdbcOperations jdbc, Operations operations, Executor executor,
+                             DelayedExecutor delayed, MeterRegistry metrics) {
+        this.jdbc = jdbc;
+        this.operations = operations;
+        this.executor = executor;
+        this.delayed = delayed;
+        this.metrics = metrics;
+    }
+
+    @TransactionalEventListener(TransactionalEventListener.TransactionPhase.AFTER_COMMIT)
+    void wake(MessagingOutboxWake event) {
+        scheduleDrain();
+    }
+
+    @Scheduled(fixedDelay = "${sadafm.messaging.outbox.recovery-interval:5s}")
+    void scheduleDrain() {
+        synchronized (wakeup) {
+            requested = true;
+        }
+        submitIfRequested();
+    }
+
+    private void submitIfRequested() {
+        synchronized (wakeup) {
+            if (running || retryScheduled || !requested) return;
+            running = true;
+        }
+        try {
+            // AFTER_COMMIT still carries the caller's context (including its pool connection).
+            // A detached worker must not reuse it, and holds no connection during Redis publication.
+            executor.execute(PropagatedContext.empty().wrap(this::runDrain));
+        } catch (RejectedExecutionException shuttingDown) {
+            synchronized (wakeup) {
+                running = false;
+            }
+        }
+    }
+
+    private void runDrain() {
+        boolean failed = true;
+        try {
+            for (int batch = 0; batch < MAX_BATCHES_PER_TASK; batch++) {
+                synchronized (wakeup) {
+                    requested = false;
+                }
+                boolean more = drainBatch();
+                synchronized (wakeup) {
+                    requested |= more;
+                    if (!requested) break;
+                }
+            }
+            failed = false;
+        } catch (RuntimeException deferred) {
+            // Stage diagnostics above are sanitized; do not let an executor print the raw exception.
+        } finally {
+            // Check the request again after making the worker idle, so a commit between the last
+            // empty SELECT and worker release cannot disappear. A full batch yields after a finite run.
+            completeRun(failed);
+        }
+    }
+
+    private void completeRun(boolean failed) {
+        Duration retry = null;
+        synchronized (wakeup) {
+            running = false;
+            if (failed) {
+                requested = true;
+                retryScheduled = true;
+                retry = Duration.ofMillis(nextRetryMs);
+                nextRetryMs = Math.min(nextRetryMs * 2, MAX_RETRY_MS);
+            } else {
+                nextRetryMs = FIRST_RETRY_MS;
+            }
+        }
+        if (retry == null) {
+            submitIfRequested();
+            return;
+        }
+        try {
+            delayed.execute(retry, this::retry);
+        } catch (RejectedExecutionException shuttingDown) {
+            synchronized (wakeup) {
+                retryScheduled = false;
+            }
+        }
+    }
+
+    private void retry() {
+        synchronized (wakeup) {
+            retryScheduled = false;
+        }
+        submitIfRequested();
+    }
+
+    private boolean drainBatch() {
+        var events = stage("read", operations::pending);
+        if (events.isEmpty()) return false;
+        stage("publish", () -> {
+            operations.publish(events);
+            return null;
+        });
+        // One Redis command covers this batch. Ambiguous publication or acknowledgement
+        // failures leave the entire batch replayable; revisions are idempotent hints.
+        stage("acknowledge", () -> {
+            operations.acknowledge(events);
+            return null;
+        });
+        return events.size() == BATCH_SIZE;
+    }
+
+    private <T> T stage(String stage, Supplier<T> action) {
+        var timer = Timer.start(metrics);
+        String outcome = "ok";
+        try {
+            return action.get();
+        } catch (RuntimeException failure) {
+            outcome = "failed";
+            metrics.counter("sadafm.messaging.outbox.failures", "stage", stage).increment();
+            log.warn("Messaging outbox delivery deferred (stage={}, failure={}, rootCause={}, sqlState={})",
+                    stage, failure.getClass().getSimpleName(), rootCauseName(failure), sqlState(failure));
+            throw failure;
+        } finally {
+            timer.stop(metrics.timer("sadafm.messaging.outbox.stage", "stage", stage, "outcome", outcome));
+        }
+    }
+
+    private static String rootCauseName(Throwable error) {
+        for (int depth = 0; error.getCause() != null && depth < 16; depth++) error = error.getCause();
+        return error.getClass().getSimpleName();
+    }
+
+    static String sqlState(Throwable failure) {
+        // Exception messages and stack traces can contain connection endpoints and persisted data.
+        for (int depth = 0; failure != null && depth < 16; depth++, failure = failure.getCause()) {
+            if (failure instanceof SQLException sql) {
+                for (int chain = 0; sql != null && chain < 8; chain++, sql = sql.getNextException()) {
+                    String state = sql.getSQLState();
+                    if (state != null && state.matches("[0-9A-Z]{5}")) return state;
+                }
+            }
+        }
+        return "none";
+    }
+
+    @FunctionalInterface
+    interface DelayedExecutor {
+        void execute(Duration delay, Runnable task);
+    }
+
+    interface Operations {
+        List<Pending> pending();
+        void publish(List<Pending> events);
+        void acknowledge(List<Pending> events);
+    }
+
+    @Scheduled(fixedDelay = "1h")
+    void removeOldPublications() {
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    DELETE FROM user_service.messaging_event_outbox event
+                    USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
+                           WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                           ORDER BY published_at LIMIT 10000) expired
+                    WHERE event.user_id = expired.user_id AND event.revision = expired.revision
+                    """)) {
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
+
+    private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
+        @Override
+        public void publish(List<Pending> events) {
+            signals.publishRevisions(events);
+        }
+
+        @Override
+        public void acknowledge(List<Pending> events) {
+            // Only the number of placeholders varies; keys are always JDBC parameters.
+            var keys = String.join(", ", Collections.nCopies(events.size(), "(?, ?)"));
+            jdbc.execute(connection -> {
+                try (var statement = connection.prepareStatement("""
+                        UPDATE user_service.messaging_event_outbox SET published_at = CURRENT_TIMESTAMP
+                        WHERE published_at IS NULL AND (user_id, revision) IN (%s)
+                        """.formatted(keys))) {
+                    int parameter = 1;
+                    for (var event : events) {
+                        statement.setObject(parameter++, event.userId());
+                        statement.setLong(parameter++, event.revision());
+                    }
+                    return statement.executeUpdate();
+                }
+            });
+        }
+
+        @Override
+        public List<Pending> pending() {
+            return jdbc.execute(connection -> {
+                try (var statement = connection.prepareStatement("""
+                        SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED'),
+                               CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END
+                        FROM user_service.messaging_event_outbox
+                        WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT %d
+                        """.formatted(BATCH_SIZE))) {
+                    try (var rows = statement.executeQuery()) {
+                        var events = new ArrayList<Pending>();
+                        while (rows.next()) {
+                            events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3),
+                                    rows.getObject(4, UUID.class)));
+                        }
+                        return events;
+                    }
+                }
+            });
+        }
+    }
+}
+
+@Singleton
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+@Slf4j
+class MessagingNoticePublisher {
+    private static final String CLAIM = """
+            WITH next_job AS (
+                SELECT message_id FROM user_service.messaging_interruption_outbox
+                 WHERE finished_at IS NULL AND (claimed_until IS NULL OR claimed_until < CURRENT_TIMESTAMP)
+                   AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                 ORDER BY created_at, message_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE user_service.messaging_interruption_outbox j
+               SET claim_id = ?, claimed_until = CURRENT_TIMESTAMP + INTERVAL '30 seconds'
+              FROM next_job WHERE j.message_id = next_job.message_id
+             RETURNING j.message_id, j.user_id, j.kind,
+                       j.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 seconds' AS push_ready,
+                       (EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - j.created_at)) * 1000)::bigint AS age_ms
+            """;
+
+    private final JdbcOperations jdbc;
+    private final MessagingActivity activity;
+    private final MessagingNoticeEligibility eligibility;
+    private final MessagingRedisSignals signals;
+    private final MessagingPushDispatcher push;
+    private final TaskScheduler scheduler;
+    private final MeterRegistry metrics;
+    private final AtomicBoolean running = new AtomicBoolean();
+    private final AtomicBoolean pending = new AtomicBoolean();
+    private final AtomicBoolean graceScheduled = new AtomicBoolean();
+    private final ExecutorService executor;
+
+    MessagingNoticePublisher(JdbcOperations jdbc, MessagingActivity activity, MessagingNoticeEligibility eligibility,
+                            MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
+                            MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
+        this.jdbc = jdbc;
+        this.activity = activity;
+        this.eligibility = eligibility;
+        this.signals = signals;
+        this.push = push;
+        this.scheduler = scheduler;
+        this.metrics = metrics;
+        this.executor = executor;
+    }
+
+    @TransactionalEventListener(TransactionalEventListener.TransactionPhase.AFTER_COMMIT)
+    void wake(MessagingNoticeOutboxWake ignored) {
+        scheduleDrain();
+    }
+
+    @Scheduled(fixedDelay = "${sadafm.messaging.notice.recovery-interval:15s}")
+    void scheduleDrain() {
+        pending.set(true);
+        if (!running.compareAndSet(false, true)) return;
+        try {
+            // The committing request may still carry its JDBC context. The worker owns its own.
+            executor.execute(PropagatedContext.empty().wrap(this::runDrain));
+        } catch (RejectedExecutionException shuttingDown) {
+            running.set(false);
+        }
+    }
+
+    private void runDrain() {
+        try {
+            pending.set(false);
+            drain();
+        } catch (RuntimeException failure) {
+            log.warn("Private message notice worker deferred ({})", failure.getClass().getSimpleName());
+        } finally {
+            running.set(false);
+            if (pending.get()) scheduleDrain();
+        }
+    }
+
+    private void drain() {
+        for (int i = 0; i < 32; i++) {
+            var job = claim();
+            if (job.isEmpty()) return;
+            try {
+                deliver(job.get());
+            } catch (RuntimeException failure) {
+                // A failed preflight claim is retried once the short lease expires, within the freshness window.
+                log.warn("Private message notice deferred ({})", failure.getClass().getSimpleName());
+            }
+        }
+        pending.set(true);
+    }
+
+    private void deliver(Job job) {
+        var candidate = eligibility.eligible(job.userId(), job.messageId(), job.kind());
+        if (candidate.isEmpty()) {
+            if (finish(job)) recordDecision(job, "ineligible");
+            return;
+        }
+        var notice = candidate.get();
+        var attention = activity.attention(job.userId(), notice.conversationId());
+
+        if (!attention.foreground() && !job.pushReady()) {
+            postponeForPushGrace(job);
+            return;
+        }
+
+        // Commit the attempt BEFORE interruption: avoid duplicate external sends after an ambiguous crash/timeout.
+        // If a worker dies after committing, the normal sync/inbox still delivers the message, but not the cue.
+        if (!finish(job)) return;
+        if (attention.alreadyCovered()) {
+            recordDecision(job, "already_covered");
+            return;
+        }
+        if (attention.foreground()) {
+            recordDecision(job, "foreground_attempt");
+            signals.publishNotice(job.userId(), attention.voiceActive() ? notice.withoutSound() : notice);
+        } else {
+            recordDecision(job, "background_attempt");
+            var pushNotice = new MessagingPushNotice(notice.id(), job.userId(), notice.conversationId(),
+                    MessagingPushNotice.Kind.valueOf(notice.kind().name()));
+            push.sendMessagingNotice(pushNotice, () ->
+                    eligibility.eligible(job.userId(), job.messageId(), job.kind()).isPresent()
+                    && !activity.attention(job.userId(), notice.conversationId()).foreground());
+        }
+    }
+
+    private void recordDecision(Job job, String result) {
+        metrics.counter("sadafm.messaging.notice.decisions", "result", result).increment();
+        metrics.timer("sadafm.messaging.notice.queue_delay", "result", result)
+                .record(Duration.ofMillis(Math.max(0, job.ageMs())));
+    }
+
+    private void postponeForPushGrace(Job job) {
+        jdbc.execute(connection -> {
+            try (var stmt = connection.prepareStatement("""
+                    UPDATE user_service.messaging_interruption_outbox
+                       SET claimed_until = created_at + INTERVAL '2 seconds'
+                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
+                    """)) {
+                stmt.setObject(1, job.messageId());
+                stmt.setObject(2, job.claimId());
+                return stmt.executeUpdate();
+            }
+        });
+        if (graceScheduled.compareAndSet(false, true)) {
+            try {
+                scheduler.schedule(Duration.ofSeconds(2), (Runnable) () -> {
+                    graceScheduled.set(false);
+                    scheduleDrain();
+                });
+            } catch (RejectedExecutionException shuttingDown) {
+                graceScheduled.set(false);
+            }
+        }
+    }
+
+    @Scheduled(fixedDelay = "1h")
+    void retain() {
+        jdbc.execute(connection -> {
+            try (var stmt = connection.prepareStatement("""
+                    DELETE FROM user_service.messaging_interruption_outbox
+                    WHERE message_id IN (
+                        SELECT message_id FROM user_service.messaging_interruption_outbox
+                        WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                        ORDER BY created_at LIMIT 10000
+                    )
+                    """)) {
+                return stmt.executeUpdate();
+            }
+        });
+    }
+
+    private Optional<Job> claim() {
+        UUID claimId = UUID.randomUUID();
+        return jdbc.execute(connection -> {
+            try (var stmt = connection.prepareStatement(CLAIM)) {
+                stmt.setObject(1, claimId);
+                try (var rows = stmt.executeQuery()) {
+                    if (!rows.next()) return Optional.empty();
+                    return Optional.of(new Job(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class),
+                            MessagingNotice.Kind.valueOf(rows.getString(3)), claimId, rows.getBoolean(4), rows.getLong(5)));
+                }
+            }
+        });
+    }
+
+    private boolean finish(Job job) {
+        return jdbc.execute(connection -> {
+            try (var stmt = connection.prepareStatement("""
+                    UPDATE user_service.messaging_interruption_outbox SET finished_at = CURRENT_TIMESTAMP
+                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
+                    """)) {
+                stmt.setObject(1, job.messageId());
+                stmt.setObject(2, job.claimId());
+                return stmt.executeUpdate() == 1;
+            }
+        });
+    }
+
+    private record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
+}
+
+record MessagingOutboxWake() {}
+
+record MessagingNoticeOutboxWake() {}

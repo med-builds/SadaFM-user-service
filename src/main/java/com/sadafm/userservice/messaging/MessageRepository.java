@@ -19,7 +19,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPre
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
-import com.sadafm.userservice.messaging.domain.VoiceWaveform;
+import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;

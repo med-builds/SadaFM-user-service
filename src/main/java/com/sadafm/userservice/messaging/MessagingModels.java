@@ -1,7 +1,6 @@
 package com.sadafm.userservice.messaging;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.text.VisibleText;
@@ -411,4 +410,16 @@ public final class MessagingModels {
     @Serdeable
     public record MessagingNotificationPreviewResponse(
             String senderName, @Nullable String senderAvatarUrl, @Nullable String text, @Nullable Integer durationMs) {}
+
+    public static final class MessagingConstants {
+
+        public static final int DEFAULT_PAGE_SIZE = 30;
+        public static final int MAX_PAGE_SIZE = 50;
+        public static final int MAX_PENDING_REQUESTS = DEFAULT_PAGE_SIZE;
+        public static final int MAX_TEXT_LENGTH = 4000;
+        public static final java.time.Duration REQUEST_LIFETIME = java.time.Duration.ofDays(7);
+
+        private MessagingConstants() {
+        }
+    }
 }

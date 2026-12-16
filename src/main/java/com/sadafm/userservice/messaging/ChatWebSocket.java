@@ -1,61 +1,74 @@
-package com.sadafm.userservice.messaging.web;
+package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
-import com.sadafm.userservice.messaging.service.MessagingService;
-import com.sadafm.userservice.messaging.service.MessagingActivity;
+import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync.LiveRevision;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
-import com.sadafm.userservice.messaging.service.MessagingSync;
 import io.lettuce.core.api.StatefulRedisConnection;
-import io.micronaut.context.annotation.Requires;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.configuration.lettuce.pubsub.RedisPubSubPublisher;
-import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
 import io.micronaut.configuration.lettuce.pubsub.annotation.MessageChannel;
-import io.micronaut.messaging.annotation.MessageBody;
+import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
+import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
+import io.micronaut.http.annotation.Consumes;
+import io.micronaut.messaging.annotation.MessageBody;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.rules.SecurityRule;
+import io.micronaut.serde.ObjectMapper;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.websocket.CloseReason;
-import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.WebSocketBroadcaster;
+import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnClose;
 import io.micronaut.websocket.annotation.OnMessage;
 import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
-import jakarta.validation.Validator;
 import jakarta.inject.Named;
-import org.zalando.problem.ThrowableProblem;
-import reactor.core.Disposable;
-import reactor.core.Disposables;
-import reactor.core.scheduler.Scheduler;
-import reactor.core.scheduler.Schedulers;
-
+import jakarta.validation.Validator;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import org.zalando.problem.ThrowableProblem;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 /** Authenticated, account-scoped messaging transport. */
-@ServerWebSocket("/api/v1/messaging/socket")
+@ServerWebSocket("/ws/chat")
 @RedisListener
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
-class MessagingSocket {
+class ChatWebSocket {
     private static final String SUBSCRIPTION = "messaging.subscription";
     private static final String LAST_PING = "messaging.last-ping";
     private static final String LAST_TYPING = "messaging.last-typing";
@@ -73,7 +86,7 @@ class MessagingSocket {
     private final WebSocketBroadcaster broadcaster;
     private final Scheduler worker;
 
-    MessagingSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
+    ChatWebSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
                     RedisPubSubPublisher publisher, WebSocketBroadcaster broadcaster,
                     @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
@@ -235,7 +248,7 @@ class MessagingSocket {
         broadcaster.broadcastAsync(Map.of("type", "typing", "conversationId", event.conversationId(),
                 "senderId", event.senderId(), "expiresAt", event.expiresAt()), MediaType.APPLICATION_JSON_TYPE,
                 session -> session.isOpen() && session.isWritable()
-                        && "/api/v1/messaging/socket".equals(session.getRequestURI().getPath())
+                        && "/ws/chat".equals(session.getRequestURI().getPath())
                         && session.get(ACCOUNT, UUID.class).filter(event.recipientId()::equals).isPresent()
                         && session.get(EXPIRY, Instant.class).filter(exp -> exp.isAfter(Instant.now())).isPresent());
     }
@@ -317,4 +330,145 @@ class MessagingSocket {
                    @Nullable StartConversationRequest start, @Nullable SendMessageRequest send,
                    @Nullable AdvanceConversationReadRequest read, @Nullable Long afterSequence,
                    @Nullable MessagingNotificationActivity activity) {}
+}
+
+/** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
+@RedisListener
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+class MessagingRedisSignals {
+    private static final String CHANNEL = "sadafm:messaging:revision:v1";
+    private static final String NOTICE_CHANNEL = "sadafm:messaging:notice:v1";
+    private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
+    private final ObjectMapper mapper;
+    private final MeterRegistry metrics;
+    private final UserSignals<MessagingNotice> notices = new UserSignals<>("notice");
+    private final RedisPubSubPublisher publisher;
+    private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
+    MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
+        this.mapper = mapper;
+        this.metrics = metrics;
+        this.publisher = publisher;
+    }
+
+    void publishRevisions(List<MessagingOutboxPublisher.Pending> events) {
+        String payload = events.stream().map(event -> {
+            String suffix = event.invalidateHistory() ? "!" : event.conversationId() == null ? "" : ":" + event.conversationId();
+            return event.userId() + ":" + event.revision() + suffix;
+        }).collect(Collectors.joining("\n"));
+        publish("revision", CHANNEL, payload);
+    }
+
+    Flux<LiveRevision> liveRevisions(UUID userId) {
+        return revisions.stream(userId);
+    }
+
+    void publishNotice(UUID userId, MessagingNotice notice) {
+        try {
+            publish("notice", NOTICE_CHANNEL, userId + ":" + mapper.writeValueAsString(notice));
+        } catch (IOException failure) {
+            record("notice", "encode_failed");
+            throw new UncheckedIOException(failure);
+        }
+    }
+
+    private void publish(String kind, String channel, String payload) {
+        try {
+            if (publisher.publishOnConnection(null, channel, Argument.STRING, MediaType.TEXT_PLAIN_TYPE, payload) == 0) record(kind, "no_redis_subscriber");
+        } catch (RuntimeException failure) {
+            record(kind, "publish_failed");
+            throw failure;
+        }
+    }
+
+    @Consumes(MediaType.TEXT_PLAIN)
+    @MessageChannel(CHANNEL)
+    void receiveRevision(@MessageBody String payload) {
+        if (payload == null || payload.length() > 64 * 94) return;
+        // A bounded batch contains one or more revision hints.
+        var frames = payload.split("\\n", -1);
+        if (frames.length > 64) return;
+        for (String frame : frames) receiveRevisionFrame(frame);
+    }
+
+    private void receiveRevisionFrame(String payload) {
+        if (payload.length() < 38 || payload.length() > 93 || payload.charAt(36) != ':') return;
+        try {
+            UUID userId = UUID.fromString(payload.substring(0, 36));
+            boolean invalidateHistory = payload.endsWith("!");
+            int separator = payload.indexOf(':', 37);
+            int end = separator >= 0 ? separator : payload.length() - (invalidateHistory ? 1 : 0);
+            long revision = Long.parseLong(payload.substring(37, end));
+            UUID conversationId = null;
+            if (!invalidateHistory && separator >= 0 && payload.length() - separator == 37) {
+                conversationId = UUID.fromString(payload.substring(separator + 1));
+            }
+            if (revision > 0) revisions.emit(userId, new LiveRevision(revision, invalidateHistory, conversationId));
+        } catch (IllegalArgumentException ignored) {
+            // Malformed hints never contribute to a user's durable stream position.
+        }
+    }
+
+    @Consumes(MediaType.TEXT_PLAIN)
+    @MessageChannel(NOTICE_CHANNEL)
+    void receiveNotice(@MessageBody String payload) {
+        if (payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
+        try {
+            var userId = UUID.fromString(payload.substring(0, 36));
+            var notice = mapper.readValue(payload.substring(37), MessagingNotice.class);
+            if (notice != null) notices.emit(userId, notice);
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Non-durable interruption hints are safe to drop.
+        }
+    }
+
+    Flux<MessagingNotice> liveNotices(UUID userId) {
+        return notices.stream(userId);
+    }
+
+    private void observe(String kind, Sinks.EmitResult result) {
+        if (result.isFailure()) record(kind, result.name().toLowerCase(Locale.ROOT));
+    }
+
+    private void record(String kind, String result) {
+        metrics.counter(OUTCOMES, "kind", kind, "result", result).increment();
+    }
+
+    /** Route only to the recipient's local sessions; remove idle groups when the last session leaves. */
+    private final class UserSignals<T> {
+        private final String kind;
+        private final ConcurrentHashMap<UUID, Group<T>> groups = new ConcurrentHashMap<>();
+
+        private UserSignals(String kind) {
+            this.kind = kind;
+        }
+
+        Flux<T> stream(UUID userId) {
+            return Flux.using(() -> groups.compute(userId, (id, existing) -> {
+                        var group = existing == null ? new Group<T>() : existing;
+                        group.subscribers++;
+                        return group;
+                    }),
+                    group -> group.sink.asFlux().onBackpressureDrop(ignored -> record(kind, "backpressure")),
+                    group -> groups.computeIfPresent(userId, (id, current) ->
+                            current == group && --current.subscribers == 0 ? null : current));
+        }
+
+        void emit(UUID userId, T value) {
+            var group = groups.get(userId);
+            if (group == null) {
+                observe(kind, Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER);
+                return;
+            }
+            // Native listeners can execute concurrently. Serialize emissions only for this account.
+            synchronized (group) {
+                observe(kind, group.sink.tryEmitNext(value));
+            }
+        }
+    }
+
+    private static final class Group<T> {
+        private final Sinks.Many<T> sink = Sinks.many().multicast().directBestEffort();
+        // Accessed only inside ConcurrentHashMap.compute for the account.
+        private int subscribers;
+    }
 }

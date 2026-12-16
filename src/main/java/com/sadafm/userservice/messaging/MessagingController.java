@@ -1,4 +1,4 @@
-package com.sadafm.userservice.messaging.web;
+package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageContextResponse;
@@ -13,6 +13,7 @@ import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
@@ -21,16 +22,17 @@ import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
-import com.sadafm.userservice.messaging.config.MessagingConstants;
-import com.sadafm.userservice.messaging.domain.VoiceWaveform;
-import com.sadafm.userservice.messaging.service.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.*;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.annotation.*;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
@@ -41,6 +43,8 @@ import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.http.annotation.Put;
 import io.micronaut.http.annotation.QueryValue;
+import io.micronaut.http.annotation.ResponseFilter;
+import io.micronaut.http.annotation.ServerFilter;
 import io.micronaut.http.multipart.CompletedFileUpload;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
@@ -58,6 +62,7 @@ import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -346,5 +351,21 @@ class MessagingController {
         return conversations.notificationPreview(recipientId, conversationId, messageId)
                 .map(HttpResponse::ok)
                 .orElseGet(HttpResponse::notFound);
+    }
+}
+
+@ServerFilter({"/api/v1/conversations", "/api/v1/conversations/**",
+        "/api/v1/message-requests", "/api/v1/message-requests/**"})
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+class MessagingCacheControl {
+    @ResponseFilter
+    void privateResponse(MutableHttpResponse<?> response) {
+        var headers = response.getHeaders();
+        headers.set(HttpHeaders.CACHE_CONTROL, "private, no-store");
+        boolean variesByAuthorization = headers.getAll(HttpHeaders.VARY).stream()
+                .flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::strip)
+                .anyMatch(value -> value.equals("*") || value.equalsIgnoreCase(HttpHeaders.AUTHORIZATION));
+        if (!variesByAuthorization) headers.add(HttpHeaders.VARY, HttpHeaders.AUTHORIZATION);
     }
 }
