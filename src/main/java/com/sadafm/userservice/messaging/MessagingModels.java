@@ -225,7 +225,8 @@ public final class MessagingModels {
             @Nullable String lastMessageKind,
             @Nullable Integer lastMessageDurationMs,
             @Nullable Instant mutedUntil,
-            boolean mutedIndefinitely) {
+            boolean mutedIndefinitely,
+            long lastReadSequence) {
     }
 
     @Introspected
@@ -358,7 +359,11 @@ public final class MessagingModels {
     public record ConversationMuteResponse(@Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
 
     @Serdeable
-    public record MessagingPrivacyResponse(boolean eligible, MessagingContactPolicy contactPolicy) {}
+    public record MessagingPrivacyResponse(boolean eligible, MessagingContactPolicy contactPolicy, boolean readSnapshots) {
+        public MessagingPrivacyResponse(boolean eligible, MessagingContactPolicy contactPolicy) {
+            this(eligible, contactPolicy, true);
+        }
+    }
 
     @Serdeable
     public record SetMessageReactionRequest(

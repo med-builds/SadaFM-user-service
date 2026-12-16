@@ -77,6 +77,51 @@ class MessagingMutationTest extends ApiTestBase {
     }
 
     @Test
+    void mutationSnapshotIsRevisionConsistentAndViewerSpecific() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var outsider = id("outsider");
+        var sent = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Original"));
+        var conversation = sent.conversationId();
+        var messageId = sent.message().id();
+        var prior = conversations.bootstrap(sam, 20, false, "").revision();
+        editChat(path(conversation, messageId), "alex", Map.of("text", "Edited"));
+
+        var snapshot = conversations.bootstrap(sam, 20, false, "");
+        assertNull(conversations.liveMutation(sam, prior, messageId));
+        var update = conversations.liveMutation(sam, snapshot.revision(), messageId);
+        assertNotNull(update);
+        assertEquals("Edited", update.message().text());
+        assertEquals(snapshot.unreadSummary(), update.inboxState().unreadSummary());
+        assertNull(conversations.liveMutation(outsider,
+                conversations.bootstrap(outsider, 20, false, "").revision(), messageId));
+
+        conversations.putReaction(sam, conversation, messageId, "👍");
+        var reacted = conversations.liveMutation(sam,
+                conversations.bootstrap(sam, 20, false, "").revision(), messageId);
+        assertNotNull(reacted);
+        assertEquals(1, reacted.message().reactions().size());
+
+        conversations.deleteForMe(sam, conversation, messageId);
+        var hidden = conversations.liveMutation(sam,
+                conversations.bootstrap(sam, 20, false, "").revision(), messageId);
+        assertNotNull(hidden);
+        assertNull(hidden.message());
+        var peer = conversations.liveMutation(alex,
+                conversations.bootstrap(alex, 20, false, "").revision(), messageId);
+        assertNotNull(peer);
+        assertEquals("Edited", peer.message().text());
+
+        conversations.deleteForEveryone(alex, conversation, messageId);
+        var deleted = conversations.liveMutation(alex,
+                conversations.bootstrap(alex, 20, false, "").revision(), messageId);
+        assertNotNull(deleted);
+        assertNotNull(deleted.message().deletedAt());
+        assertNull(deleted.message().text());
+    }
+
+    @Test
     void memberDeletionKeepsPeerCopyAndSharedDeletionPurgesAudioAndUnread() {
         prepareUsers();
         var sent = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));

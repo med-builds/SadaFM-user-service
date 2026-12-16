@@ -3,6 +3,7 @@ package com.sadafm.userservice.messaging;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
@@ -240,9 +241,24 @@ class ChatWebSocket {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
+        MessagingService.LiveInboxState inboxState = null;
+        MessagingService.LiveMutation mutation = null;
+        try {
+            if (revision.mutationMessageId() != null) {
+                mutation = conversations.liveMutation(user, revision.value(), revision.mutationMessageId());
+                if (mutation != null) inboxState = mutation.inboxState();
+            } else {
+                UUID scope = revision.readConversationId() != null ? revision.readConversationId() : revision.conversationId();
+                inboxState = conversations.liveInboxState(user, revision.value(), scope);
+            }
+        } catch (RuntimeException unavailable) {
+            // The durable revision still reaches the client; missing state uses normal recovery.
+        }
         if (authorized(session, authentication)) {
             emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
-                    revision.conversationId(), includedUpdates));
+                    revision.conversationId(), includedUpdates, inboxState, revision.readConversationId(),
+                    mutation == null ? null : new MutationFrame(mutation.conversationId(), mutation.messageId(),
+                            mutation.message() == null, mutation.message())));
         }
     }
 
@@ -356,12 +372,25 @@ class ChatWebSocket {
     }
 
     @Serdeable
-    record ReadyFrame(String type, long revision) {}
+    record ReadyFrame(String type, long revision, boolean mutationUpdates) {
+        ReadyFrame(String type, long revision) { this(type, revision, true); }
+    }
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record MutationFrame(UUID conversationId, UUID messageId, boolean hidden, @Nullable ChatMessageResponse message) {}
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record RevisionFrame(String type, long revision, boolean invalidateHistory,
-                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
+                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates,
+                         @Nullable MessagingService.LiveInboxState inboxState, @Nullable UUID readConversationId,
+                         @Nullable MutationFrame mutation) {
+        RevisionFrame(String type, long revision, boolean invalidateHistory,
+                      @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {
+            this(type, revision, invalidateHistory, conversationId, updates, null, null, null);
+        }
+    }
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -399,7 +428,11 @@ class MessagingRedisSignals {
 
     void publishRevisions(List<MessagingOutboxPublisher.Pending> events) {
         String payload = events.stream().map(event -> {
-            String suffix = event.invalidateHistory() ? "!" : event.conversationId() == null ? "" : ":" + event.conversationId();
+            // Legacy consumers treat the read-specific suffix as an unscoped revision.
+            String suffix = event.mutationMessageId() != null ? ":" + event.mutationMessageId() + "!"
+                    : event.invalidateHistory() ? "!"
+                    : event.readConversationId() != null ? ":" + event.readConversationId() + "~"
+                    : event.conversationId() == null ? "" : ":" + event.conversationId();
             return event.userId() + ":" + event.revision() + suffix;
         }).collect(Collectors.joining("\n"));
         publish("revision", () -> publisher.revisions(payload));
@@ -439,7 +472,7 @@ class MessagingRedisSignals {
     }
 
     private void receiveRevisionFrame(String payload) {
-        if (payload.length() < 38 || payload.length() > 93 || payload.charAt(36) != ':') return;
+        if (payload.length() < 38 || payload.length() > 94 || payload.charAt(36) != ':') return;
         try {
             UUID userId = UUID.fromString(payload.substring(0, 36));
             boolean invalidateHistory = payload.endsWith("!");
@@ -447,10 +480,17 @@ class MessagingRedisSignals {
             int end = separator >= 0 ? separator : payload.length() - (invalidateHistory ? 1 : 0);
             long revision = Long.parseLong(payload.substring(37, end));
             UUID conversationId = null;
-            if (!invalidateHistory && separator >= 0 && payload.length() - separator == 37) {
-                conversationId = UUID.fromString(payload.substring(separator + 1));
+            UUID readConversationId = null;
+            UUID mutationMessageId = null;
+            if (separator >= 0) {
+                int suffixLength = payload.length() - separator;
+                if (suffixLength == 37 && !invalidateHistory) conversationId = UUID.fromString(payload.substring(separator + 1));
+                else if (suffixLength == 38 && payload.endsWith("~"))
+                    readConversationId = UUID.fromString(payload.substring(separator + 1, payload.length() - 1));
+                else if (suffixLength == 38 && invalidateHistory)
+                    mutationMessageId = UUID.fromString(payload.substring(separator + 1, payload.length() - 1));
             }
-            if (revision > 0) revisions.emit(userId, new LiveRevision(revision, invalidateHistory, conversationId));
+            if (revision > 0) revisions.emit(userId, new LiveRevision(revision, invalidateHistory, conversationId, readConversationId, mutationMessageId));
         } catch (IllegalArgumentException ignored) {
             // Malformed hints never contribute to a user's durable stream position.
         }

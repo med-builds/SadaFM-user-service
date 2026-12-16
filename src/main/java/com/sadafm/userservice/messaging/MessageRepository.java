@@ -87,6 +87,19 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     List<ChatMessageRow> newerMessages(UUID conversationId, UUID userId, long afterSequence, int limit);
 
+    @Query(value = """
+            SELECT message.conversation_id FROM user_service.message message
+            JOIN user_service.conversation_member member
+              ON member.conversation_id = message.conversation_id AND member.user_id = :userId
+            WHERE message.id = :messageId
+            """, nativeQuery = true)
+    Optional<UUID> findMutationConversation(UUID userId, UUID messageId);
+
+    @Query(value = VIEWER_HISTORY + """
+            AND message.id = :messageId
+            """, nativeQuery = true)
+    Optional<ChatMessageRow> findVisibleMessage(UUID conversationId, UUID userId, UUID messageId);
+
     // Page IDs are already bounded; recheck viewer visibility and quote visibility in the same snapshot.
     @Query(value = """
             SELECT message.id AS message_id, quote.id AS quote_id,
@@ -392,7 +405,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                 RETURNING user_id, revision
             ), events AS (
                 INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
-                SELECT user_id, revision, 'READ_CHANGED', NULL FROM revisions
+                SELECT user_id, revision, 'READ_CHANGED', :conversationId FROM revisions
             )
             SELECT last_read_sequence AS sequence, unread_count, TRUE AS moved FROM advanced
             UNION ALL

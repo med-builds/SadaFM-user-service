@@ -84,6 +84,7 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
 import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.serde.ObjectMapper;
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.annotation.Transactional;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
@@ -314,7 +315,10 @@ public class MessagingService {
     }
 
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
-        var state = visibleAccess(userId, conversationId);
+        return details(conversationId, visibleAccess(userId, conversationId));
+    }
+
+    private ConversationDetailsResponse details(UUID conversationId, SendPreflight state) {
         var summary = profiles.getSummaries(List.of(state.recipientId())).stream().findFirst()
                 .orElseThrow(MessagingService::conversationNotFound);
         return new ConversationDetailsResponse(conversationId, state.status(), summary,
@@ -394,10 +398,7 @@ public class MessagingService {
         }
         Instant now = clock.instant();
         List<ConversationInboxItem> items = page.stream()
-                .map(row -> new ConversationInboxItem(row.conversationId(), row.status(),
-                        participants.get(row.participantId()), row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(),
-                        row.lastMessageKind(), row.lastMessageDurationMs(),
-                        activeMuteExpiry(row.mutedUntil(), now), row.mutedIndefinitely()))
+                .map(row -> inboxItem(row, participants.get(row.participantId()), now))
                 .toList();
         ConversationInboxRow last = hasNext ? page.getLast() : null;
         return new ConversationInboxResponse(items,
@@ -405,8 +406,84 @@ public class MessagingService {
                 last == null ? null : last.conversationId());
     }
 
+    private ConversationInboxItem inboxItem(ConversationInboxRow row, UserSummaryResponse participant, Instant now) {
+        return new ConversationInboxItem(row.conversationId(), row.status(), participant,
+                row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(), row.lastMessageKind(),
+                row.lastMessageDurationMs(), activeMuteExpiry(row.mutedUntil(), now), row.mutedIndefinitely());
+    }
+
+    @Serdeable
+    public record LiveInboxState(long revision, @Nullable ConversationInboxItem item,
+                                 ConversationUnreadSummaryResponse unreadSummary, @Nullable Long lastReadSequence) {}
+
+    /** A hint can be stale by the time it is delivered. Never label newer state with an older revision. */
+    @Nullable
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public LiveInboxState liveInboxState(UUID userId, long revision, @Nullable UUID conversationId) {
+        requireActiveUsers(userId);
+        if (store.revision(userId) != revision) return null;
+        Instant now = clock.instant();
+        ConversationInboxItem item = null;
+        Long lastReadSequence = null;
+        if (conversationId != null) {
+            var row = store.findInboxItem(userId, conversationId, false, "").orElse(null);
+            if (row != null) {
+                var participant = profiles.getSummaries(List.of(row.participantId())).stream().findFirst().orElse(null);
+                if (participant != null) {
+                    item = inboxItem(row, participant, now);
+                    lastReadSequence = row.lastReadSequence();
+                }
+            }
+        }
+        return new LiveInboxState(revision, item, store.unreadSummary(userId, now), lastReadSequence);
+    }
+
+    @Serdeable
+    public record LiveMutation(UUID conversationId, UUID messageId, @Nullable ChatMessageResponse message,
+                               LiveInboxState inboxState) {}
+
+    /** Resolve the target in the viewer's snapshot, including personal hides and tombstones. */
+    @Nullable
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public LiveMutation liveMutation(UUID userId, long revision, UUID messageId) {
+        if (store.revision(userId) != revision) return null;
+        UUID conversation = messages.findMutationConversation(userId, messageId).orElse(null);
+        if (conversation == null) return null;
+        requireActiveConversation(userId, conversation);
+        var message = messages.findVisibleMessage(conversation, userId, messageId)
+                .map(row -> messageResponses(userId, conversation, List.of(row)).getFirst())
+                .orElse(null);
+        var state = liveInboxState(userId, revision, conversation);
+        return state == null ? null : new LiveMutation(conversation, messageId, message, state);
+    }
+
+    @Serdeable
+    public record InboxBootstrap(long revision, ConversationInboxResponse conversations,
+                                 ConversationUnreadSummaryResponse unreadSummary) {}
+
+    @Serdeable
+    public record ThreadSnapshot(ConversationDetailsResponse details, ChatMessageHistoryResponse history) {}
+
+    /** The inbox, counts and revision must describe the same database snapshot. */
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public InboxBootstrap bootstrap(UUID userId, int size, boolean unreadOnly, String query) {
+        var page = inbox(userId, size, null, null, unreadOnly, query);
+        return new InboxBootstrap(store.revision(userId), page, store.unreadSummary(userId, clock.instant()));
+    }
+
+    /** Authorize once and use a consistent snapshot for the initial thread and its history. */
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public ThreadSnapshot thread(UUID userId, UUID conversationId, int size) {
+        var detail = details(conversationId, visibleAccess(userId, conversationId));
+        return new ThreadSnapshot(detail, historyPage(userId, conversationId, size, null));
+    }
+
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         requireHistoryAccess(userId, conversationId);
+        return historyPage(userId, conversationId, size, beforeSequence);
+    }
+
+    private ChatMessageHistoryResponse historyPage(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
         List<ChatMessageRow> rows = messages.history(conversationId, userId, cursor, size + 1);
         boolean hasNext = rows.size() > size;
@@ -890,7 +967,7 @@ public class MessagingService {
             editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
         }
         if (messages.updateMessageText(conversation, message, actor, request.text(), editedAt) != 1) throw notFound();
-        sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+        sync.messageChanged(conversation, message, actor, peer);
         return new EditChatMessageResponse(editedAt);
     }
 
@@ -899,7 +976,7 @@ public class MessagingService {
         lockActiveConversation(actor, conversation);
         findTarget(actor, conversation, message);
         if (messages.hideMessage(message, actor)) {
-            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor);
+            sync.messageChanged(conversation, message, actor);
         }
     }
 
@@ -911,7 +988,7 @@ public class MessagingService {
         if (target.deleted()) return;
         if (target.hidden()) throw notFound();
         if (messages.tombstoneMessage(conversation, message, actor, clock.instant())) {
-            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+            sync.messageChanged(conversation, message, actor, peer);
         }
     }
 
@@ -962,9 +1039,9 @@ public class MessagingService {
                                              boolean changed) {
         if (changed) {
             if (messages.isMessageVisible(conversationId, peer, messageId)) {
-                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId, peer);
+                sync.messageChanged(conversationId, messageId, actorId, peer);
             } else {
-                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
+                sync.messageChanged(conversationId, messageId, actorId);
             }
         }
         return new MessageReactionsResponse(messages.reactionSummaries(messageId, actorId));
@@ -981,7 +1058,15 @@ public class MessagingService {
     @Singleton
     @Requires(property = "sadafm.messaging.enabled", value = "true")
     public static class MessagingSync {
-        public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {}
+        public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId,
+                                   @Nullable UUID readConversationId, @Nullable UUID mutationMessageId) {
+            public LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId, @Nullable UUID readConversationId) {
+                this(value, invalidateHistory, conversationId, readConversationId, null);
+            }
+            public LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {
+                this(value, invalidateHistory, conversationId, null);
+            }
+        }
         public enum Kind { MESSAGE_CREATED, MESSAGE_CHANGED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
         private final JdbcOperations jdbc;
         private final ConversationRepository store;
@@ -1004,19 +1089,29 @@ public class MessagingService {
                     ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
                     RETURNING user_id, revision
                 )
-                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
-                SELECT user_id, revision, ?, ? FROM changed
+                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id, message_id)
+                SELECT user_id, revision, ?, ?, ? FROM changed
                 """;
 
         @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
         public void changed(Kind kind, UUID... recipients) {
+            persistChange(kind, null, null, recipients);
+        }
+
+        @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+        public void messageChanged(UUID conversationId, UUID messageId, UUID... recipients) {
+            persistChange(Kind.MESSAGE_CHANGED, conversationId, messageId, recipients);
+        }
+
+        private void persistChange(Kind kind, @Nullable UUID conversationId, @Nullable UUID messageId, UUID... recipients) {
             if (recipients.length == 0) return;
             jdbc.execute(connection -> {
                 var ids = connection.createArrayOf("uuid", recipients);
                 try (var statement = connection.prepareStatement("WITH " + REVISION_WRITE)) {
                     statement.setArray(1, ids);
                     statement.setString(2, kind.name());
-                    statement.setNull(3, Types.OTHER);
+                    statement.setObject(3, conversationId, Types.OTHER);
+                    statement.setObject(4, messageId, Types.OTHER);
                     return statement.executeUpdate();
                 } finally {
                     ids.free();
@@ -1883,7 +1978,15 @@ class MessagingOutboxPublisher {
     }
 
     @Introspected
-    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
+    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId,
+                   @Nullable UUID readConversationId, @Nullable UUID mutationMessageId) {
+        Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId, @Nullable UUID readConversationId) {
+            this(userId, revision, invalidateHistory, conversationId, readConversationId, null);
+        }
+        Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
+            this(userId, revision, invalidateHistory, conversationId, null);
+        }
+    }
 
     private record DurableOperations(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals) implements Operations {
         @Override
