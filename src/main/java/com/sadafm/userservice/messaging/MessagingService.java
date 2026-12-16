@@ -28,7 +28,6 @@ import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
@@ -41,7 +40,6 @@ import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
-import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
@@ -160,12 +158,7 @@ public class MessagingService {
 
     public MessagingPrivacyResponse privacy(UUID userId) {
         requireActiveUsers(userId);
-        return new MessagingPrivacyResponse(true, MessagingContactPolicy.ALLOW_REQUESTS);
-    }
-
-    /** Compatibility for older clients; messaging contact preferences are no longer enforced. */
-    public void updatePrivacy(UUID userId, UpdateMessagingPrivacyRequest request) {
-        requireActiveUsers(userId);
+        return new MessagingPrivacyResponse(true, "ALLOW_REQUESTS", true);
     }
 
     @Transactional
