@@ -23,6 +23,10 @@ class MessagingBenchmarkTest extends ApiTestBase {
     public Map<String, String> getProperties() {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
+        properties.put("sadafm.messaging.admission.sender-limit", "200");
+        properties.put("sadafm.messaging.admission.pair-limit", "200");
+        properties.put("sadafm.messaging.admission.inbound-limit", "200");
+        properties.put("sadafm.messaging.admission.distinct-limit", "20");
         return properties;
     }
 
@@ -49,6 +53,13 @@ class MessagingBenchmarkTest extends ApiTestBase {
         for (int i = 0; i < 10; i++) {
             conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Warmup"));
         }
+        measure("service", () -> conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Synthetic measure")));
+        var path = "/api/v1/conversations/" + conversation + "/messages";
+        for (int i = 0; i < 10; i++) post(path, "alex", Map.of("clientMessageId", UUID.randomUUID(), "text", "HTTP warmup"));
+        measure("http", () -> post(path, "alex", Map.of("clientMessageId", UUID.randomUUID(), "text", "HTTP measure")));
+    }
+
+    private void measure(String path, Runnable send) {
         jdbc.execute(connection -> {
             try (var statement = connection.createStatement()) {
                 statement.execute("SELECT pg_stat_statements_reset()");
@@ -57,11 +68,11 @@ class MessagingBenchmarkTest extends ApiTestBase {
         });
         var nanos = new long[80];
         for (int i = 0; i < nanos.length; i++) {
-            var request = new SendMessageRequest(UUID.randomUUID(), "Synthetic measure");
             long begin = System.nanoTime();
-            conversations.send(sender, conversation, request);
+            send.run();
             nanos[i] = System.nanoTime() - begin;
         }
+        // Global counters on the disposable database may include concurrent outbox work.
         long statements = jdbc.execute(connection -> {
             try (var query = connection.prepareStatement("""
                     SELECT COALESCE(SUM(calls),0) FROM pg_stat_statements
@@ -73,7 +84,7 @@ class MessagingBenchmarkTest extends ApiTestBase {
             }
         });
         Arrays.sort(nanos);
-        System.out.printf(Locale.ROOT, "MESSAGING_BENCH n=%d p50_ms=%.3f p95_ms=%.3f app_sql_calls=%d sql_per_send=%.2f%n",
-                nanos.length, nanos[39] / 1e6, nanos[75] / 1e6, statements, statements / (double) nanos.length);
+        System.out.printf(Locale.ROOT, "MESSAGING_BENCH path=%s n=%d p50_ms=%.3f p95_ms=%.3f observed_sql_calls=%d observed_sql_per_send=%.2f%n",
+                path, nanos.length, nanos[39] / 1e6, nanos[75] / 1e6, statements, statements / (double) nanos.length);
     }
 }
