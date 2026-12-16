@@ -400,6 +400,9 @@ class MessagingInvariantsTest extends ApiTestBase {
         follow("sam", "alex");
         var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("ACTIVE", started.status().name());
+        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(
+                "/api/v1/conversations/" + started.conversationId() + "/messages",
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Mutual follow allows sending")), "alex").getStatus());
         unfollow("sam", "alex");
         var deniedReply = assertThrows(HttpClientResponseException.class, () -> post(
                 "/api/v1/conversations/" + started.conversationId() + "/messages", "alex",
@@ -411,6 +414,9 @@ class MessagingInvariantsTest extends ApiTestBase {
     void suspendedAccountsCannotUseMessagingEvenWhenTheirPreferenceAllowsRequests() {
         registerEnabled("alex");
         registerEnabled("sam");
+        UUID conversation = conversations.start(id("alex"),
+                new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello before suspension")).conversationId();
+        assertTrue(conversations.acceptRequest(id("sam"), conversation));
         User sam = userRepository.findById(id("sam")).orElseThrow();
         userRepository.update(new User(sam.id(), sam.username(), sam.displayName(), sam.bio(), sam.avatarUrl(),
                 sam.countryCode(), sam.nativeLanguage(), UserStatus.SUSPENDED, sam.createdAt(), sam.updatedAt()));
@@ -422,6 +428,9 @@ class MessagingInvariantsTest extends ApiTestBase {
         var sender = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
                 Map.of("recipientId", sam.id(), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
         assertEquals(HttpStatus.FORBIDDEN, sender.getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
+                () -> post("/api/v1/conversations/" + conversation + "/messages", "alex",
+                        Map.of("clientMessageId", UUID.randomUUID(), "text", "Denied after suspension"))).getStatus());
     }
 
     @Test
