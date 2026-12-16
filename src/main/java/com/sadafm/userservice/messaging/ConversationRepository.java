@@ -43,6 +43,25 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             """, nativeQuery = true)
     int deleteOldPublications();
 
+    @io.micronaut.transaction.annotation.Transactional
+    @Query(value = """
+            WITH next_job AS (
+                SELECT message_id FROM user_service.messaging_interruption_outbox
+                WHERE finished_at IS NULL AND (claimed_until IS NULL OR claimed_until < CURRENT_TIMESTAMP)
+                  AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                ORDER BY created_at, message_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            ), claimed AS (
+                UPDATE user_service.messaging_interruption_outbox j
+                SET claim_id = :claimId, claimed_until = CURRENT_TIMESTAMP + INTERVAL '30 seconds'
+                FROM next_job WHERE j.message_id = next_job.message_id
+                RETURNING j.message_id, j.user_id, j.kind, j.claim_id,
+                    j.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 seconds' AS push_ready,
+                    CAST(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - j.created_at)) * 1000 AS bigint) AS age_ms
+            )
+            SELECT message_id, user_id, kind, claim_id, push_ready, age_ms FROM claimed
+            """, nativeQuery = true)
+    Optional<MessagingNoticePublisher.Job> claimNotice(UUID claimId);
+
     @Query(value = """
             UPDATE user_service.messaging_interruption_outbox
             SET claimed_until = created_at + INTERVAL '2 seconds'
