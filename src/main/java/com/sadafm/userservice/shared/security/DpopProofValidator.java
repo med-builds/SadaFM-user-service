@@ -218,10 +218,7 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         }
 
         // 13. The proof has not been used before.
-        if (!claimJti(jti)) {
-            return reject("jti", "DPoP proof rejected: jti was already claimed or Redis did not answer in time");
-        }
-        return true;
+        return claimJti(jti);
     }
 
     /** Counts the rejection under a bounded reason tag, logs it, and rejects. */
@@ -399,9 +396,12 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         RedisFuture<String> claimed = redis.async()
                 .set(JTI_KEY_PREFIX + jti, "1", SetArgs.Builder.nx().ex(properties.jtiTtl().getSeconds()));
         if (!LettuceFutures.awaitAll(REDIS_TIMEOUT, claimed)) {
-            return false;
+            return reject("jti", "DPoP proof rejected: replay-store timeout");
         }
-        return "OK".equals(claimed.toCompletableFuture().getNow(null));
+        if (!"OK".equals(claimed.toCompletableFuture().getNow(null))) {
+            return reject("jti", "DPoP proof rejected: jti was already claimed");
+        }
+        return true;
     }
 
     private static String stringClaim(Map<String, Object> claims, String name) {
