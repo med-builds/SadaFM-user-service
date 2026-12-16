@@ -51,8 +51,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -82,7 +82,7 @@ class ChatWebSocket {
     private final Validator validator;
     private final MessagingRedisSignals signals;
     private final Scheduler worker;
-    private final ConcurrentHashMap<DeliveryKey, CompletableFuture<ChatMessageUpdatesResponse>> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<DeliveryKey, FutureTask<ChatMessageUpdatesResponse>> inFlight = new ConcurrentHashMap<>();
 
     ChatWebSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
@@ -238,26 +238,21 @@ class ChatWebSocket {
     // Share only overlapping requests for the same authorized viewer, cursor and revision.
     // Never cache completed private history or use a result for a different account.
     private ChatMessageUpdatesResponse sharedUpdates(DeliveryKey key) {
-        var pending = new CompletableFuture<ChatMessageUpdatesResponse>();
-        var existing = inFlight.putIfAbsent(key, pending);
-        if (existing != null) {
-            try {
-                return existing.join();
-            } catch (CompletionException failed) {
-                if (failed.getCause() instanceof RuntimeException cause) throw cause;
-                throw failed;
-            }
-        }
+        var task = inFlight.computeIfAbsent(key, request -> new FutureTask<>(() ->
+                conversations.newerMessages(request.userId(), request.cursor().conversationId(),
+                        MessagingConstants.MAX_PAGE_SIZE, request.cursor().sequence())));
+        task.run();
         try {
-            var page = conversations.newerMessages(key.userId(), key.cursor().conversationId(),
-                    MessagingConstants.MAX_PAGE_SIZE, key.cursor().sequence());
-            pending.complete(page);
-            return page;
-        } catch (RuntimeException | Error failure) {
-            pending.completeExceptionally(failure);
-            throw failure;
+            return task.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while loading live messages", interrupted);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException cause) throw cause;
+            if (failed.getCause() instanceof Error cause) throw cause;
+            throw new IllegalStateException(failed.getCause());
         } finally {
-            inFlight.remove(key, pending);
+            if (task.isDone()) inFlight.remove(key, task);
         }
     }
 
