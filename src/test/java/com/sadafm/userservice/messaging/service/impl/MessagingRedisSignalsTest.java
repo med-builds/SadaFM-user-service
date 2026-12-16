@@ -1,0 +1,81 @@
+package com.sadafm.userservice.messaging.service.impl;
+
+import com.sadafm.userservice.messaging.dto.MessagingNotice;
+import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micronaut.http.sse.Event;
+import io.micronaut.serde.ObjectMapper;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+class MessagingRedisSignalsTest {
+    private static final String METRIC = "sadafm.messaging.redis.hint.outcomes";
+
+    @Test
+    void partialRevisionDropIsMeasuredAndDoesNotAffectOtherTabsOrAccounts() {
+        var metrics = new SimpleMeterRegistry();
+        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), metrics);
+        var user = UUID.randomUUID();
+        var another = UUID.randomUUID();
+        signals.receiveRevision(user + ":1");
+        assertEquals(1, count(metrics, "revision", "fail_zero_subscriber"));
+
+        var slow = new LimitedSubscriber<UserStreamRefresh.LiveRevision>();
+        signals.liveRevisions(user).subscribe(slow);
+        var fast = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var other = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var fastTab = signals.liveRevisions(user).subscribe(fast::add);
+        var otherTab = signals.liveRevisions(another).subscribe(other::add);
+        signals.receiveRevision(user + ":2");
+        signals.receiveRevision(another + ":7!");
+        signals.receiveRevision(user + ":3!");
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false)), slow.received);
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false),
+                new UserStreamRefresh.LiveRevision(3, true)), fast);
+        assertEquals(List.of(new UserStreamRefresh.LiveRevision(7, true)), other);
+        assertEquals(1, count(metrics, "revision", "backpressure"));
+        slow.dispose();
+        fastTab.dispose();
+        otherTab.dispose();
+    }
+
+    @Test
+    void noticesRemainEphemeralAndMeasureSlowSubscriberDropWithoutUserTags() throws IOException {
+        var mapper = ObjectMapper.getDefault();
+        var metrics = new SimpleMeterRegistry();
+        var signals = new MessagingRedisSignals(null, null, mapper, metrics);
+        var user = UUID.randomUUID();
+        var slow = new LimitedSubscriber<Event<?>>();
+        signals.liveNotices(user).subscribe(slow);
+        var notice = new MessagingNotice(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                MessagingNotice.Kind.MESSAGE, MessagingNotice.MediaType.TEXT, false, false);
+        var payload = user + ":" + mapper.writeValueAsString(notice);
+        signals.receiveNotice(payload);
+        signals.receiveNotice(payload);
+        assertEquals(1, slow.received.size());
+        assertEquals("messaging.notice", slow.received.getFirst().getName());
+        assertNull(slow.received.getFirst().getId());
+        assertEquals(1, count(metrics, "notice", "backpressure"));
+        assertEquals(List.of("kind", "result"), metrics.getMeters().getFirst().getId().getTags()
+                .stream().map(tag -> tag.getKey()).toList());
+        slow.dispose();
+    }
+
+    private static double count(SimpleMeterRegistry metrics, String kind, String result) {
+        return metrics.get(METRIC).tags("kind", kind, "result", result).counter().count();
+    }
+
+    private static final class LimitedSubscriber<T> extends BaseSubscriber<T> {
+        private final List<T> received = new ArrayList<>();
+        @Override protected void hookOnSubscribe(Subscription subscription) { request(1); }
+        @Override protected void hookOnNext(T value) { received.add(value); }
+    }
+}

@@ -37,12 +37,10 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
@@ -63,6 +61,7 @@ class NotificationController {
     private final NotificationStreamRegistry streamRegistry;
     private final NotificationProperties properties;
     private final Scheduler blockingScheduler;
+    private final AccountRevisionSnapshots revisionSnapshots;
     private final List<UserStreamRefresh> refreshSources;
     private final List<UserStreamNotice> noticeSources;
 
@@ -79,6 +78,7 @@ class NotificationController {
         this.refreshSources = List.copyOf(refreshSources);
         this.noticeSources = List.copyOf(noticeSources);
         this.blockingScheduler = Schedulers.fromExecutor(blockingExecutor);
+        this.revisionSnapshots = new AccountRevisionSnapshots(blockingScheduler);
     }
 
     @Get
@@ -164,12 +164,10 @@ class NotificationController {
             Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
                     .flatMap(source -> Flux.merge(
                                     source.liveRevisions(userId).map(value -> new RefreshHint(value.value(), true, value.invalidateHistory())),
-                                    Flux.interval(Duration.ZERO, Duration.ofSeconds(60)).onBackpressureDrop()
-                                            .concatMap(_ -> Mono.fromCallable(() -> source.revision(userId))
-                                                    .subscribeOn(blockingScheduler)
-                                                    .map(value -> new RefreshHint(value, false, false))
-                                                    .onErrorResume(failure -> Mono.empty()), 1))
-                            .scan((current, next) -> next.revision() > current.revision() ? next : current)
+                                    revisionSnapshots.revisions(source, userId)
+                                            .map(value -> new RefreshHint(value, false, false)))
+                            .scan(new RefreshHint(-1, false, false), RefreshHint::advance)
+                            .skip(1)
                             .distinctUntilChanged(RefreshHint::revision)
                             .<Event<?>>map(hint -> {
                                 var event = Event.of(Long.toString(hint.revision())).name(source.eventName());
@@ -206,6 +204,17 @@ class NotificationController {
         }
         notifications.removePushDeviceToken(userId, targetToken);
     }
-    private record RefreshHint(long revision, boolean live, boolean invalidateHistory) {}
+    record RefreshHint(long revision, boolean live, boolean invalidateHistory) {
+        RefreshHint advance(RefreshHint next) {
+            if (next.revision <= revision) return this;
+            // Redis hints are best-effort. A later hint can overtake a dropped or delayed invalidation;
+            // if we skipped a revision (or have no baseline), use the same silent reconciliation frame
+            // as a reconnect. Clients then refresh history without announcing old messages as new.
+            if (next.live && (revision < 0 || next.revision - revision > 1)) {
+                return new RefreshHint(next.revision, false, false);
+            }
+            return next;
+        }
+    }
 
 }
