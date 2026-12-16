@@ -27,9 +27,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
@@ -42,7 +40,6 @@ import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
-import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
@@ -161,15 +158,7 @@ public class MessagingService {
 
     public MessagingPrivacyResponse privacy(UUID userId) {
         requireActiveUsers(userId);
-        return new MessagingPrivacyResponse(true, store.findPolicy(userId)
-                .map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.ALLOW_REQUESTS), true);
-    }
-
-    /** Save the future preference only; no messaging restriction or invalidation is emitted. */
-    @Transactional
-    public void updatePrivacy(UUID userId, UpdateMessagingPrivacyRequest request) {
-        requireActiveUsers(userId);
-        requireOneRow(store.updatePolicy(userId, request.contactPolicy()));
+        return new MessagingPrivacyResponse(true, "ALLOW_REQUESTS", true);
     }
 
     @Transactional
