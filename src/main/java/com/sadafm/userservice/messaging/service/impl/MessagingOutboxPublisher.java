@@ -77,7 +77,7 @@ class MessagingOutboxPublisher {
         try {
             for (var event : events) {
                 // A crash before acknowledgment can redeliver a revision; receivers deduplicate it.
-                signals.publish(event.userId(), event.revision());
+                signals.publish(event.userId(), event.revision(), event.invalidateHistory());
                 published++;
             }
         } finally {
@@ -107,15 +107,17 @@ class MessagingOutboxPublisher {
     private List<Pending> pending() {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    SELECT user_id, revision FROM user_service.messaging_event_outbox
+                    SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED')
+                    FROM user_service.messaging_event_outbox
                     WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT 64
                     """); var rows = statement.executeQuery()) {
                 var events = new ArrayList<Pending>();
-                while (rows.next()) events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2)));
+                while (rows.next()) events.add(new Pending(rows.getObject(1, UUID.class), rows.getLong(2), rows.getBoolean(3)));
                 return events;
             }
         });
     }
 
-    private record Pending(UUID userId, long revision) {}
+    private record Pending(UUID userId, long revision, boolean invalidateHistory) {}
 }
+

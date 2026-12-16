@@ -7,5 +7,7 @@ import reactor.core.publisher.Flux;
 public interface UserStreamRefresh {
     String eventName();
     long revision(UUID userId);
-    Flux<Long> liveRevisions(UUID userId);
+    Flux<LiveRevision> liveRevisions(UUID userId);
+
+    record LiveRevision(long value, boolean invalidateHistory) {}
 }

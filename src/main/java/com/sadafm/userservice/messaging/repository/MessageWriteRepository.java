@@ -46,12 +46,12 @@ class MessageWriteRepository {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     INSERT INTO user_service.message AS message
-                        (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at)
+                        (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at, reply_to_message_id)
                     VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
                         'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
                         'durationMs', ?::integer, 'mediaType', ?::text,  'waveform', ?::jsonb,
                         'gifWidth', ?::integer, 'gifHeight', ?::integer,
-                        'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?)
+                        'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?, ?)
                     ON CONFLICT (sender_id, client_message_id) DO NOTHING
                     RETURNING
                     """ + MessageSql.PROJECTION)) {
@@ -76,6 +76,7 @@ class MessageWriteRepository {
                 statement.setObject(17, preview == null ? null : preview.width());
                 statement.setObject(18, preview == null ? null : preview.height());
                 statement.setObject(19, at.atOffset(ZoneOffset.UTC));
+                statement.setObject(20, body.replyToMessageId());
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
@@ -86,7 +87,8 @@ class MessageWriteRepository {
                             rows.getString("media_url"), rows.getString("preview_url"), rows.getString("alt_text"),
                             rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json"),
                             rows.getObject("gif_width", Integer.class), rows.getObject("gif_height", Integer.class),
-                            rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class)));
+                            rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class),
+                            rows.getObject("reply_to_message_id", UUID.class)));
                 }
             }
         });

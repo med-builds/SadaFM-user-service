@@ -3,6 +3,7 @@ package com.sadafm.userservice.messaging.repository;
 import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceMedia;
 import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
@@ -14,6 +15,7 @@ import com.sadafm.userservice.messaging.domain.MessageRequestRow;
 import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
 import io.micronaut.core.annotation.Nullable;
+import com.sadafm.userservice.messaging.domain.MessageMutationTarget;
 import jakarta.inject.Singleton;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +31,31 @@ public class ConversationStore {
 
     private final ConversationRepository conversations;
     private final MessageWriteRepository writes;
+    private final MessageMutationRepository mutations;
+
+    public Optional<MessageMutationTarget> findMutationTarget(UUID conversationId, UUID messageId, UUID viewerId) {
+        return mutations.findTarget(conversationId, messageId, viewerId);
+    }
+
+    public boolean updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt) {
+        return mutations.updateText(conversationId, messageId, actorId, text, editedAt) == 1;
+    }
+
+    public boolean hideMessage(UUID messageId, UUID actorId) {
+        return mutations.hide(messageId, actorId) == 1;
+    }
+
+    public boolean tombstoneMessage(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt) {
+        return mutations.tombstone(conversationId, messageId, actorId, deletedAt) == 1;
+    }
+
+    public void removePrivateVoice(UUID messageId) {
+        mutations.removeVoice(messageId);
+    }
+
+    public boolean matchesOriginalText(UUID messageId, String originalText) {
+        return mutations.matchesOriginalText(messageId, originalText);
+    }
 
     public Optional<MessagingAccountPolicy> findPolicy(UUID userId) {
         return conversations.findPolicy(userId);
@@ -143,6 +170,14 @@ public class ConversationStore {
 
     public List<ChatMessageRow> history(UUID conversationId, UUID userId, long beforeSequence, int limit) {
         return conversations.findHistory(conversationId, userId, beforeSequence, limit);
+    }
+
+    public List<ChatMessageRow> context(UUID conversationId, UUID userId, UUID messageId, int sideLimit) {
+        return conversations.findContext(conversationId, userId, messageId, sideLimit);
+    }
+
+    public List<MessageQuoteRow> quotes(UUID conversationId, UUID userId, List<UUID> ids) {
+        return ids.isEmpty() ? List.of() : conversations.findQuotes(conversationId, userId, ids);
     }
 
     public boolean isMessageVisible(UUID conversationId, UUID userId, UUID messageId) {

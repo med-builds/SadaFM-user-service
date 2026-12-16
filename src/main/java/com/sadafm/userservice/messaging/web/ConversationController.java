@@ -7,6 +7,7 @@ import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.dto.ConversationDetailsResponse;
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
@@ -112,7 +113,7 @@ class ConversationController {
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
             @Body @Valid SendMessageRequest request) {
-        var body = MessagePayload.text(request.text());
+        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
         var prepared = conversations.prepareSend(userId, conversationId, request.clientMessageId(), body);
         return admission.send(userId, prepared, () -> true,
                 () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
@@ -126,6 +127,12 @@ class ConversationController {
             @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
             @Nullable @QueryValue @Min(1) Long beforeSequence) {
         return HttpResponse.ok(conversations.history(userId, conversationId, size, beforeSequence));
+    }
+
+    @Get("/{conversationId}/messages/{messageId}/context")
+    HttpResponse<ChatMessageContextResponse> context(
+            @CurrentUser UUID userId, @PathVariable UUID conversationId, @PathVariable UUID messageId) {
+        return HttpResponse.ok(conversations.context(userId, conversationId, messageId));
     }
 
     @Post("/{conversationId}/messages/{messageId}/report")

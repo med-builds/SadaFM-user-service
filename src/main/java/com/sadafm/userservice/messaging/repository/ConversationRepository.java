@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
+import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
 import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.domain.Conversation;
@@ -276,15 +277,50 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
               ON member.conversation_id = message.conversation_id AND member.user_id = :userId
             WHERE message.conversation_id = :conversationId
               AND message.sequence < :beforeSequence
-              AND message.sequence > member.cleared_before_sequence
-              AND NOT EXISTS (
-                  SELECT 1 FROM user_service.message_visibility visibility
-                  WHERE visibility.message_id = message.id AND visibility.user_id = :userId
-              )
+              AND
+            """ + MessageSql.VIEWER_VISIBILITY + """
             ORDER BY message.sequence DESC
             LIMIT :limit
             """, nativeQuery = true)
     List<ChatMessageRow> findHistory(UUID conversationId, UUID userId, long beforeSequence, int limit);
+
+    @Query(value = """
+            SELECT message.id AS message_id, message.sender_id, message.type AS kind,
+                   CASE WHEN message.type = 'TEXT' THEN left(message.content->>'text', 160) END AS text
+              FROM user_service.message message
+              JOIN user_service.conversation_member member
+                ON member.conversation_id = message.conversation_id AND member.user_id = :userId
+             WHERE message.conversation_id = :conversationId AND message.id IN (:messageIds)
+               AND message.deleted_at IS NULL AND
+            """ + MessageSql.VIEWER_VISIBILITY, nativeQuery = true)
+    List<MessageQuoteRow> findQuotes(UUID conversationId, UUID userId, List<UUID> messageIds);
+
+    @Query(value = """
+            WITH member AS (
+                SELECT conversation_id, user_id, cleared_before_sequence
+                FROM user_service.conversation_member WHERE conversation_id = :conversationId AND user_id = :userId
+            ), anchor AS (
+                SELECT message.* FROM user_service.message message CROSS JOIN member
+                 WHERE message.conversation_id = :conversationId AND message.id = :messageId
+                   AND message.deleted_at IS NULL AND
+            """ + MessageSql.VIEWER_VISIBILITY + """
+            ), surrounding AS (
+                (SELECT message.* FROM user_service.message message CROSS JOIN member CROSS JOIN anchor
+                  WHERE message.conversation_id = :conversationId AND message.sequence < anchor.sequence AND
+            """ + MessageSql.VIEWER_VISIBILITY + """
+                  ORDER BY message.sequence DESC LIMIT :sideLimit)
+                UNION ALL
+                (SELECT message.* FROM user_service.message message CROSS JOIN member CROSS JOIN anchor
+                  WHERE message.conversation_id = :conversationId AND message.sequence > anchor.sequence AND
+            """ + MessageSql.VIEWER_VISIBILITY + """
+                  ORDER BY message.sequence ASC LIMIT :sideLimit)
+                UNION ALL SELECT * FROM anchor
+            )
+            SELECT
+            """ + MessageSql.PROJECTION + """
+            FROM surrounding message ORDER BY message.sequence
+            """, nativeQuery = true)
+    List<ChatMessageRow> findContext(UUID conversationId, UUID userId, UUID messageId, int sideLimit);
 
     @Query(value = """
             SELECT EXISTS (

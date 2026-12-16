@@ -163,11 +163,11 @@ class NotificationController {
 
             Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
                     .flatMap(source -> Flux.merge(
-                                    source.liveRevisions(userId).map(value -> new RefreshHint(value, true)),
+                                    source.liveRevisions(userId).map(value -> new RefreshHint(value.value(), true, value.invalidateHistory())),
                                     Flux.interval(Duration.ZERO, Duration.ofSeconds(60)).onBackpressureDrop()
                                             .concatMap(_ -> Mono.fromCallable(() -> source.revision(userId))
                                                     .subscribeOn(blockingScheduler)
-                                                    .map(value -> new RefreshHint(value, false))
+                                                    .map(value -> new RefreshHint(value, false, false))
                                                     .onErrorResume(failure -> Mono.empty()), 1))
                             .scan((current, next) -> next.revision() > current.revision() ? next : current)
                             .distinctUntilChanged(RefreshHint::revision)
@@ -175,7 +175,7 @@ class NotificationController {
                                 var event = Event.of(Long.toString(hint.revision())).name(source.eventName());
                                 // Keep the version frame compatible with older clients; only live hints can
                                 // trigger chat announcements. Periodic/initial reconciliation stays silent.
-                                return hint.live() ? event.comment("live") : event;
+                                return hint.live() ? event.comment(hint.invalidateHistory() ? "live history" : "live") : event;
                             }));
 
             // The hint deliberately carries no notification cursor or message content.
@@ -206,6 +206,6 @@ class NotificationController {
         }
         notifications.removePushDeviceToken(userId, targetToken);
     }
-    private record RefreshHint(long revision, boolean live) {}
+    private record RefreshHint(long revision, boolean live, boolean invalidateHistory) {}
 
 }

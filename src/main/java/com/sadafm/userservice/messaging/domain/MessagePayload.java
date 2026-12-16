@@ -3,12 +3,26 @@ package com.sadafm.userservice.messaging.domain;
 import io.micronaut.core.annotation.Nullable;
 
 import java.util.List;
+import java.util.UUID;
 
 /** Validated message metadata; raw private audio is persisted separately. */
 public record MessagePayload(String kind, @Nullable String text, @Nullable String reference,
     @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
     @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
-    @Nullable GifSize gifSize, @Nullable GifSize previewSize) {
+    @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
+
+    public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+                          @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
+                          @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
+                          @Nullable GifSize gifSize, @Nullable GifSize previewSize) {
+        this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, gifSize, previewSize, null);
+    }
+
+    public MessagePayload replyingTo(@Nullable UUID target) {
+        if (target == null) return this;
+        return new MessagePayload(kind, text, reference, url, previewUrl, altText, durationMs, mediaType,
+                waveform, gifSize, previewSize, target);
+    }
 
     public record GifSize(int width, int height) {
         public static final int MAX_DIMENSION = 8192;
@@ -40,9 +54,10 @@ public record MessagePayload(String kind, @Nullable String text, @Nullable Strin
         return new MessagePayload("TEXT", text, null, null, null, null, null, null);
     }
 
-    public boolean matches(ChatMessageRow row, List<Double> storedWaveform) {
-        return kind.equals(row.kind()) && java.util.Objects.equals(text, row.text())
+    public boolean matches(ChatMessageRow row, List<Double> storedWaveform, boolean exactText) {
+        return kind.equals(row.kind()) && exactText
             && java.util.Objects.equals(reference, row.mediaReference())
+            && java.util.Objects.equals(replyToMessageId, row.replyToMessageId())
             && java.util.Objects.equals(durationMs, row.durationMs())
             && java.util.Objects.equals(mediaType, row.mediaType())
             && waveform.equals(storedWaveform);

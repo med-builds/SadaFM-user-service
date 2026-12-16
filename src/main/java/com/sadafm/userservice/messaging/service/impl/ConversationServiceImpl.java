@@ -17,6 +17,8 @@ import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
+import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
 import com.sadafm.userservice.messaging.dto.ChatMessageResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxItem;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
@@ -28,6 +30,8 @@ import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.ReportMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.repository.MessageReactionStore;
+import com.sadafm.userservice.messaging.dto.MessageReactionSummary;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
@@ -62,6 +66,7 @@ class ConversationServiceImpl implements ConversationService {
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\b)\\S*");
 
     private final ConversationStore store;
+    private final MessageReactionStore messageReactions;
     private final ProfileDirectory profiles;
     private final SocialRelationships relationships;
     private final SocialPairGuard pairGuard;
@@ -137,13 +142,15 @@ class ConversationServiceImpl implements ConversationService {
             if (committed.isPresent()) return new PreparedSend(recipientId, committed);
         }
         requireOpenForSend(conversation);
+        requireVisibleReplyTarget(senderId, conversation, body);
         return new PreparedSend(recipientId, Optional.empty());
     }
 
     @Override
     @Transactional
     public ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request) {
-        return sendToMember(senderId, conversationId, request.clientMessageId(), MessagePayload.text(request.text()), null);
+        return sendToMember(senderId, conversationId, request.clientMessageId(),
+                MessagePayload.text(request.text()).replyingTo(request.replyToMessageId()), null);
     }
 
     @Override
@@ -195,6 +202,13 @@ class ConversationServiceImpl implements ConversationService {
                                                                   UUID clientMessageId, MessagePayload body) {
         return store.findMessage(senderId, clientMessageId)
                 .map(message -> retryResponse(conversation, senderId, message, body));
+    }
+
+    private void requireVisibleReplyTarget(UUID senderId, ConversationRow conversation, MessagePayload body) {
+        if (body.replyToMessageId() != null
+                && !store.isMessageVisible(conversation.id(), senderId, body.replyToMessageId())) {
+            throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
+        }
     }
 
     private static void requireMediaConversation(ConversationRow conversation, MessagePayload body) {
@@ -327,9 +341,23 @@ class ConversationServiceImpl implements ConversationService {
         boolean hasNext = rows.size() > size;
         List<ChatMessageRow> page = rows.subList(0, Math.min(size, rows.size()));
         Long nextBeforeSequence = hasNext ? page.getLast().sequence() : null;
-        return new ChatMessageHistoryResponse(page.reversed().stream()
-                .map(this::messageResponse)
-                .toList(), nextBeforeSequence);
+        return new ChatMessageHistoryResponse(messageResponses(userId, conversationId, page.reversed()),
+                nextBeforeSequence);
+    }
+
+    @Override
+    public ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID anchorMessageId) {
+        requireVisibleConversation(userId, findMember(conversationId, userId));
+        int eachSide = 8;
+        var rows = store.context(conversationId, userId, anchorMessageId, eachSide + 1);
+        var anchorIndex = java.util.stream.IntStream.range(0, rows.size())
+                .filter(index -> rows.get(index).id().equals(anchorMessageId)).findFirst()
+                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
+        boolean earlier = anchorIndex > eachSide;
+        boolean later = rows.size() - anchorIndex - 1 > eachSide;
+        var page = rows.subList(earlier ? 1 : 0, later ? rows.size() - 1 : rows.size());
+        return new ChatMessageContextResponse(messageResponses(userId, conversationId, page), anchorMessageId,
+                earlier ? page.getFirst().sequence() : null, later ? page.getLast().sequence() : null);
     }
 
     @Override
@@ -478,6 +506,7 @@ class ConversationServiceImpl implements ConversationService {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
         }
 
+        requireVisibleReplyTarget(senderId, conversation, body);
         Instant createdAt = clock.instant();
         long sequence = store.allocateSequence(conversation.id(), createdAt)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
@@ -515,7 +544,10 @@ class ConversationServiceImpl implements ConversationService {
                 !store.isMessageVisible(conversation.id(), senderId, message.id())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
-        if (!body.matches(message, waveformCodec.parse(message.waveformJson()))) {
+        boolean exactText = message.editedAt() == null
+                ? java.util.Objects.equals(body.text(), message.text())
+                : body.text() != null && store.matchesOriginalText(message.id(), body.text());
+        if (!body.matches(message, waveformCodec.parse(message.waveformJson()), exactText)) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
         }
         return response(conversation.status(), message);
@@ -679,10 +711,26 @@ class ConversationServiceImpl implements ConversationService {
     }
 
     private ConversationMessageResponse response(ConversationStatus status, ChatMessageRow message) {
-        return new ConversationMessageResponse(message.conversationId(), status, messageResponse(message));
+        return new ConversationMessageResponse(message.conversationId(), status,
+                messageResponses(message.senderId(), message.conversationId(), List.of(message)).getFirst());
     }
 
-    private ChatMessageResponse messageResponse(ChatMessageRow message) {
+    private List<ChatMessageResponse> messageResponses(UUID viewerId, UUID conversationId, List<ChatMessageRow> rows) {
+        var ids = rows.stream().map(ChatMessageRow::replyToMessageId).filter(java.util.Objects::nonNull).distinct().toList();
+        var quotes = new HashMap<UUID, MessageQuoteRow>();
+        store.quotes(conversationId, viewerId, ids).forEach(quote -> quotes.put(quote.messageId(), quote));
+        var visibleMessages = rows.stream().filter(message -> message.deletedAt() == null).map(ChatMessageRow::id).toList();
+        var reactions = messageReactions.summaries(visibleMessages, viewerId);
+        return rows.stream().map(message -> messageResponse(message, quotes.get(message.replyToMessageId()),
+                reactions.getOrDefault(message.id(), List.of()))).toList();
+    }
+
+    private ChatMessageResponse messageResponse(ChatMessageRow message, @Nullable MessageQuoteRow quote,
+                                                List<MessageReactionSummary> reactions) {
+        var target = message.replyToMessageId();
+        var reply = target == null ? null : quote == null
+                ? new ChatMessageResponse.Reply(target, false, null, null, null)
+                : new ChatMessageResponse.Reply(target, true, quote.senderId(), quote.kind(), quote.text());
         return new ChatMessageResponse(message.id(), message.conversationId(), message.sequence(), message.senderId(),
                 message.clientMessageId(), message.text(), message.createdAt(), message.editedAt(), message.deletedAt(),
                 message.kind(),
@@ -690,7 +738,7 @@ class ConversationServiceImpl implements ConversationService {
                         message.previewUrl(), message.altText(), message.gifWidth(), message.gifHeight(),
                         message.previewWidth(), message.previewHeight()),
                 message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
-                        waveformCodec.parse(message.waveformJson())));
+                        waveformCodec.parse(message.waveformJson())), reply, reactions);
     }
 
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {

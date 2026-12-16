@@ -57,21 +57,23 @@ class ConversationMediaController {
 
     @Serdeable
     record Capabilities(boolean gif, boolean voice, int maxVoiceDurationMs, int maxVoiceBytes,
-                        boolean conversationLookup, boolean inboxFilters, boolean voiceWaveform) {}
+                        boolean conversationLookup, boolean inboxFilters, boolean voiceWaveform, boolean privateReplies,
+                        boolean messageMutations, boolean messageReactions) {}
 
     @Serdeable
     record GifRequest(@NotNull UUID clientMessageId,
-                      @NotNull @Pattern(regexp = "[A-Za-z0-9_-]{1,128}") String providerId) {}
+                      @NotNull @Pattern(regexp = "[A-Za-z0-9_-]{1,128}") String providerId, @Nullable UUID replyToMessageId) {}
 
     @Get("/media-capabilities")
     HttpResponse<Capabilities> capabilities() {
-        return HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true));
+        return HttpResponse.ok(new Capabilities(klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES, true, true, true, true, true, true));
     }
 
     @Post("/{conversationId}/messages/gif")
     HttpResponse<ConversationMessageResponse> gif(
             @CurrentUser UUID actor, @PathVariable UUID conversationId, @Body @Valid GifRequest request) {
-        var candidate = new MessagePayload("GIF", null, request.providerId(), null, null, null, null, null);
+        var candidate = new MessagePayload("GIF", null, request.providerId(), null, null, null, null, null)
+                .replyingTo(request.replyToMessageId());
         var prepared = conversations.prepareSend(actor, conversationId, request.clientMessageId(), candidate);
         return admission.send(actor, prepared, klipy::available,
                 () -> resolveAndSendGif(actor, conversationId, request));
@@ -83,7 +85,7 @@ class ConversationMediaController {
             var resolved = klipy.resolve(request.providerId());
             if (resolved.isEmpty()) return HttpResponse.status(HttpStatus.UNPROCESSABLE_ENTITY);
             return HttpResponse.created(conversations.sendMedia(actor, conversationId, request.clientMessageId(),
-                    resolved.get(), null));
+                    resolved.get().replyingTo(request.replyToMessageId()), null));
         } catch (IOException unavailable) {
             return HttpResponse.status(HttpStatus.BAD_GATEWAY);
         } catch (InterruptedException interrupted) {
@@ -96,7 +98,7 @@ class ConversationMediaController {
     HttpResponse<ConversationMessageResponse> voice(
             @CurrentUser UUID actor, @PathVariable UUID conversationId,
             @Part UUID clientMessageId, @Part int durationMs, @Part CompletedFileUpload file,
-            @Nullable @Part String waveform) {
+            @Nullable @Part String waveform, @Nullable @Part UUID replyToMessageId) {
         try (file) {
             if (durationMs <= 0 || durationMs > MAX_DURATION_MS || file.getSize() < 12 || file.getSize() > MAX_BYTES) {
                 return HttpResponse.badRequest();
@@ -107,7 +109,8 @@ class ConversationMediaController {
             String mime = file.getContentType().map(MediaType::getName).orElse("").toLowerCase(Locale.ROOT);
             if (!matchesHeader(mime, audio)) return HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(audio));
-            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime, samples);
+            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime, samples)
+                    .replyingTo(replyToMessageId);
             var prepared = conversations.prepareSend(actor, conversationId, clientMessageId, body);
             return admission.send(actor, prepared, audioValidator::available,
                     () -> validateAndSendVoice(actor, conversationId, clientMessageId, body, audio));
@@ -146,4 +149,5 @@ class ConversationMediaController {
         };
     }
 }
+
 

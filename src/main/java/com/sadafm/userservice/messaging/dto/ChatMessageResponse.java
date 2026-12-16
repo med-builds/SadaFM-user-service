@@ -21,7 +21,19 @@ public record ChatMessageResponse(
         @Nullable Instant deletedAt,
         String kind,
         @Nullable Gif gif,
-        @Nullable Voice voice) {
+        @Nullable Voice voice,
+        @Nullable Reply reply,
+        List<MessageReactionSummary> reactions) {
+    @Serdeable
+    public record Reply(UUID messageId, boolean available, @Nullable UUID senderId,
+                        @Nullable String kind, @Nullable String text) {}
+
+    public ChatMessageResponse(UUID id, UUID conversationId, long sequence, UUID senderId, UUID clientMessageId,
+                               String text, Instant createdAt, Instant editedAt, Instant deletedAt,
+                               String kind, Gif gif, Voice voice) {
+        this(id, conversationId, sequence, senderId, clientMessageId, text, createdAt, editedAt, deletedAt,
+                kind, gif, voice, null, List.of());
+    }
     @Serdeable
     public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText,
                       @Nullable Integer width, @Nullable Integer height,

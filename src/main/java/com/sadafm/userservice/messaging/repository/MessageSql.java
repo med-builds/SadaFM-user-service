@@ -4,6 +4,13 @@ package com.sadafm.userservice.messaging.repository;
 final class MessageSql {
     private MessageSql() {}
 
+    // Available for any message/anchor alias named "message" with the recipient's "member" row joined.
+    static final String VIEWER_VISIBILITY = """
+            message.sequence > member.cleared_before_sequence
+            AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility visibility
+                            WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id)
+            """;
+
     static final String PROJECTION = """
             message.id, message.conversation_id AS conversation_id, message.sequence,
             message.sender_id AS sender_id, message.client_message_id AS client_message_id,
@@ -21,7 +28,8 @@ final class MessageSql {
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'gifWidth')::integer END AS gif_width,
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'gifHeight')::integer END AS gif_height,
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewWidth')::integer END AS preview_width,
-            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewHeight')::integer END AS preview_height
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewHeight')::integer END AS preview_height,
+            CASE WHEN message.deleted_at IS NULL THEN message.reply_to_message_id END AS reply_to_message_id
             """;
 }
 

@@ -75,7 +75,7 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
     }
 
     @Override
-    public Flux<Long> liveRevisions(UUID userId) {
+    public Flux<LiveRevision> liveRevisions(UUID userId) {
         return signals.liveRevisions(userId);
     }
 

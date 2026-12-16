@@ -2,6 +2,7 @@ package com.sadafm.userservice.messaging.service.impl;
 
 import com.sadafm.userservice.messaging.dto.MessagingNotice;
 import com.sadafm.userservice.shared.realtime.UserStreamNotice;
+import com.sadafm.userservice.shared.realtime.UserStreamRefresh.LiveRevision;
 import io.micronaut.http.sse.Event;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
@@ -36,13 +37,16 @@ class MessagingRedisSignals implements UserStreamNotice {
                 receiveNotice(message);
                 return;
             }
-            if (!CHANNEL.equals(channel) || message.length() > 56) return;
+            if (!CHANNEL.equals(channel) || message.length() > 57) return;
             int separator = message.indexOf(':');
             if (separator != 36) return;
             try {
                 UUID userId = UUID.fromString(message.substring(0, separator));
-                long revision = Long.parseLong(message.substring(separator + 1));
-                if (revision > 0) received.tryEmitNext(new Signal(userId, revision));
+                boolean invalidateHistory = message.endsWith("!");
+                int end = invalidateHistory ? message.length() - 1 : message.length();
+                long revision = Long.parseLong(message.substring(separator + 1, end));
+                if (revision > 0) received.tryEmitNext(new Signal(userId,
+                        new LiveRevision(revision, invalidateHistory)));
             } catch (IllegalArgumentException ignored) {
                 // Ignore malformed hints; durable versions still reconcile on reconnect.
             }
@@ -68,11 +72,11 @@ class MessagingRedisSignals implements UserStreamNotice {
         subscriber.async().unsubscribe(CHANNEL, NOTICE_CHANNEL);
     }
 
-    void publish(UUID userId, long revision) {
-        commands.sync().publish(CHANNEL, userId + ":" + revision);
+    void publish(UUID userId, long revision, boolean invalidateHistory) {
+        commands.sync().publish(CHANNEL, userId + ":" + revision + (invalidateHistory ? "!" : ""));
     }
 
-    Flux<Long> liveRevisions(UUID userId) {
+    Flux<LiveRevision> liveRevisions(UUID userId) {
         return received.asFlux().filter(signal -> signal.userId().equals(userId)).map(Signal::revision);
     }
 
@@ -103,5 +107,5 @@ class MessagingRedisSignals implements UserStreamNotice {
 
     private record NoticeSignal(UUID userId, MessagingNotice notice) {}
 
-    private record Signal(UUID userId, long revision) {}
+    private record Signal(UUID userId, LiveRevision revision) {}
 }

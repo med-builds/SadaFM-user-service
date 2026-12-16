@@ -71,7 +71,7 @@ class MessagingNoticeApiTest extends ApiTestBase {
                         } else if (line.startsWith("event:")) {
                             refresh = line.substring(6).trim().equals("messaging.refresh");
                         } else if (line.startsWith(":")) {
-                            live = line.substring(1).trim().equals("live");
+                            live = line.substring(1).trim().startsWith("live");
                         }
                     }
                     return false;
@@ -91,7 +91,7 @@ class MessagingNoticeApiTest extends ApiTestBase {
                             sawLiveRefresh |= inRefresh && markedLive;
                             inNotice = inRefresh = markedLive = false;
                             if (!noticeData.isEmpty() && sawLiveRefresh) return noticeData;
-                        } else if (line.startsWith(":") && line.substring(1).trim().equals("live")) {
+                        } else if (line.startsWith(":") && line.substring(1).trim().startsWith("live")) {
                             markedLive = true;
                         } else if (line.startsWith("event:")) {
                             var event = line.substring(6).trim();

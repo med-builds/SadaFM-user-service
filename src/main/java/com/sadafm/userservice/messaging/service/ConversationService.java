@@ -5,6 +5,7 @@ import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.dto.ConversationDetailsResponse;
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
@@ -52,6 +53,8 @@ public interface ConversationService {
 
     ConversationInboxResponse inbox(UUID userId, int size,
                                     @Nullable Instant beforeActivityAt, @Nullable UUID beforeConversationId);
+    ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID messageId);
+
     ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence);
     List<PendingMessageRequestResponse> pendingRequests(UUID recipientId);
     PendingMessageRequestsPage pendingRequestsPage(UUID recipientId, int size,

@@ -28,6 +28,7 @@ public record ChatMessageRow(
         @Nullable Integer gifWidth,
         @Nullable Integer gifHeight,
         @Nullable Integer previewWidth,
-        @Nullable Integer previewHeight) {
+        @Nullable Integer previewHeight,
+        @Nullable UUID replyToMessageId) {
 }
 
