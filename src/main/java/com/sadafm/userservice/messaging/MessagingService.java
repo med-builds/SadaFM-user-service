@@ -829,12 +829,23 @@ public class MessagingService {
     }
 
     private List<ChatMessageResponse> messageResponses(UUID viewerId, UUID conversationId, List<ChatMessageRow> rows) {
-        var ids = rows.stream().map(ChatMessageRow::replyToMessageId).filter(java.util.Objects::nonNull).distinct().toList();
+        if (rows.isEmpty()) return List.of();
+        var ids = rows.stream().filter(row -> row.deletedAt() == null).map(ChatMessageRow::id).toList();
         var quotes = new HashMap<UUID, MessageQuoteRow>();
-        messages.quotes(conversationId, viewerId, ids).forEach(quote -> quotes.put(quote.messageId(), quote));
-        var visibleMessages = rows.stream().filter(message -> message.deletedAt() == null).map(ChatMessageRow::id).toList();
-        var reactions = writes.summaries(visibleMessages, viewerId);
-        return rows.stream().map(message -> messageResponse(message, quotes.get(message.replyToMessageId()),
+        var reactions = new HashMap<UUID, List<MessageReactionSummary>>();
+        if (!ids.isEmpty()) {
+            for (var item : messages.enrich(conversationId, viewerId, ids)) {
+                if (item.quoteId() != null) {
+                    quotes.putIfAbsent(item.messageId(), new MessageQuoteRow(item.quoteId(),
+                            item.quoteSenderId(), item.quoteKind(), item.quoteText()));
+                }
+                if (item.emoji() != null) {
+                    reactions.computeIfAbsent(item.messageId(), ignored -> new ArrayList<>())
+                            .add(new MessageReactionSummary(item.emoji(), item.reactionCount(), item.reactedByMe()));
+                }
+            }
+        }
+        return rows.stream().map(message -> messageResponse(message, quotes.get(message.id()),
                 reactions.getOrDefault(message.id(), List.of()))).toList();
     }
 
@@ -975,8 +986,7 @@ public class MessagingService {
                 sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
             }
         }
-        return new MessageReactionsResponse(writes.summaries(List.of(messageId), actorId)
-                .getOrDefault(messageId, List.of()));
+        return new MessageReactionsResponse(messages.reactionSummaries(messageId, actorId));
     }
 
     public Optional<MessagingNotificationPreviewResponse> notificationPreview(
@@ -1055,9 +1065,6 @@ public class MessagingService {
             return store.revision(userId);
         }
 
-        public Flux<MessagingNotice> liveNotices(UUID userId) {
-            return signals.liveNotices(userId);
-        }
     }
 
     @Singleton

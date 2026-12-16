@@ -10,6 +10,7 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummar
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
+import com.sadafm.userservice.messaging.MessagingModels.MessageEnrichment;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
@@ -32,10 +33,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -99,6 +97,44 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             LIMIT :limit
             """, nativeQuery = true)
     List<ChatMessageRow> newerMessages(UUID conversationId, UUID userId, long afterSequence, int limit);
+
+    // Page IDs are already bounded; recheck viewer visibility and quote visibility in the same snapshot.
+    @Query(value = """
+            SELECT message.id AS message_id, quote.id AS quote_id,
+                   quote.sender_id AS quote_sender_id, quote.type AS quote_kind,
+                   CASE WHEN quote.type = 'TEXT' THEN left(quote.content ->> 'text', 160) END AS quote_text,
+                   reaction.emoji, reaction.reaction_count, reaction.reacted_by_me
+            FROM user_service.message message
+            JOIN user_service.conversation_member member
+              ON member.conversation_id = message.conversation_id AND member.user_id = :userId
+            LEFT JOIN user_service.message quote
+              ON quote.id = message.reply_to_message_id AND quote.conversation_id = message.conversation_id
+             AND quote.deleted_at IS NULL AND quote.sequence > member.cleared_before_sequence
+             AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility hidden
+                             WHERE hidden.message_id = quote.id AND hidden.user_id = member.user_id)
+            LEFT JOIN LATERAL (
+                SELECT r.reaction AS emoji, count(*) AS reaction_count,
+                       bool_or(r.user_id = member.user_id) AS reacted_by_me
+                FROM user_service.message_reaction r
+                WHERE r.message_id = message.id
+                GROUP BY r.reaction
+            ) reaction ON TRUE
+            WHERE message.conversation_id = :conversationId AND message.id IN (:messageIds)
+              AND message.deleted_at IS NULL AND
+            """ + VIEWER_VISIBILITY + """
+            ORDER BY message.id, reaction.emoji COLLATE "C"
+            """, nativeQuery = true)
+    List<MessageEnrichment> enrich(UUID conversationId, UUID userId, List<UUID> messageIds);
+
+    @Query(value = """
+            SELECT r.reaction AS emoji, count(*) AS count, bool_or(r.user_id = :userId) AS reacted_by_me
+            FROM user_service.message_reaction r
+            JOIN user_service.message message ON message.id = r.message_id
+            WHERE r.message_id = :messageId AND message.deleted_at IS NULL
+            GROUP BY r.reaction
+            ORDER BY r.reaction COLLATE "C"
+            """, nativeQuery = true)
+    List<MessageReactionSummary> reactionSummaries(UUID messageId, UUID userId);
 
     @Query(value = """
             SELECT message.id AS message_id, message.sender_id, message.type AS kind,
@@ -531,39 +567,6 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
         private static Instant timestamp(ResultSet rows, String column) throws SQLException {
             OffsetDateTime value = rows.getObject(column, OffsetDateTime.class);
             return value == null ? null : value.toInstant();
-        }
-
-        /** Only pass message IDs already visible to this viewer under the messaging policy. */
-        public Map<UUID, List<MessageReactionSummary>> summaries(List<UUID> messageIds, UUID viewerId) {
-            if (messageIds.isEmpty()) return Map.of();
-            return jdbc.execute(connection -> {
-                var ids = connection.createArrayOf("uuid", messageIds.toArray(UUID[]::new));
-                try (var stmt = connection.prepareStatement("""
-                        SELECT reaction.message_id, reaction.reaction, COUNT(*) AS reaction_count,
-                               BOOL_OR(reaction.user_id = ?) AS reacted_by_me
-                        FROM user_service.message_reaction reaction
-                        JOIN user_service.message message ON message.id = reaction.message_id
-                        WHERE reaction.message_id = ANY(?)
-                          AND message.deleted_at IS NULL
-                        GROUP BY reaction.message_id, reaction.reaction
-                        ORDER BY reaction.message_id, reaction.reaction COLLATE "C"
-                        """)) {
-                    stmt.setObject(1, viewerId);
-                    stmt.setArray(2, ids);
-                    try (var rows = stmt.executeQuery()) {
-                        Map<UUID, List<MessageReactionSummary>> results = new HashMap<>();
-                        while (rows.next()) {
-                            results.computeIfAbsent(rows.getObject("message_id", UUID.class), ignored -> new ArrayList<>())
-                                    .add(new MessageReactionSummary(rows.getString("reaction"),
-                                            rows.getLong("reaction_count"), rows.getBoolean("reacted_by_me")));
-                        }
-                        results.replaceAll((id, summaries) -> List.copyOf(summaries));
-                        return Map.copyOf(results);
-                    }
-                } finally {
-                    ids.free();
-                }
-            });
         }
 
 

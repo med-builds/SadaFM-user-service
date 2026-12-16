@@ -35,7 +35,6 @@ import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.serde.ObjectMapper;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.websocket.CloseReason;
-import io.micronaut.websocket.WebSocketBroadcaster;
 import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnClose;
 import io.micronaut.websocket.annotation.OnMessage;
@@ -66,7 +65,6 @@ import reactor.core.scheduler.Schedulers;
 
 /** Authenticated, account-scoped messaging transport. */
 @ServerWebSocket("/ws/chat")
-@RedisListener
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
@@ -74,23 +72,19 @@ class ChatWebSocket {
     private static final String SUBSCRIPTION = "messaging.subscription";
     private static final String LAST_PING = "messaging.last-ping";
     private static final String LAST_TYPING = "messaging.last-typing";
-    private static final String ACCOUNT = "messaging.account";
-    private static final String EXPIRY = "messaging.expiry";
     private static final String WATCH = "messaging.watch";
-    private static final String TYPING_CHANNEL = "sadafm:messaging:typing:v1";
     private final MessagingService conversations;
     private final MessageSendAdmission admission;
     private final MessagingActivity activity;
     private final StatefulRedisConnection<String, String> redis;
     private final MessagingSync revisions;
     private final Validator validator;
-    private final RedisPubSubPublisher publisher;
-    private final WebSocketBroadcaster broadcaster;
+    private final MessagingRedisSignals signals;
     private final Scheduler worker;
 
     ChatWebSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
-                    RedisPubSubPublisher publisher, WebSocketBroadcaster broadcaster,
+                    MessagingRedisSignals signals,
                     @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.conversations = conversations;
         this.admission = admission;
@@ -98,8 +92,7 @@ class ChatWebSocket {
         this.redis = redis;
         this.revisions = revisions;
         this.validator = validator;
-        this.publisher = publisher;
-        this.broadcaster = broadcaster;
+        this.signals = signals;
         this.worker = Schedulers.fromExecutor(executor);
     }
 
@@ -107,8 +100,6 @@ class ChatWebSocket {
     void open(WebSocketSession session, Authentication authentication) {
         if (!authorized(session, authentication)) return;
         UUID user = UUID.fromString(authentication.getName());
-        session.put(ACCOUNT, user);
-        session.put(EXPIRY, expiry(authentication));
         presence(user);
         session.put(LAST_PING, System.nanoTime());
         var watch = new WatchState();
@@ -120,8 +111,17 @@ class ChatWebSocket {
         subscription.add(revisions.liveRevisions(user).publishOn(worker, 1)
                 .subscribe(revision -> deliverRevision(session, authentication, user, watch, revision),
                         failure -> session.close(CloseReason.INTERNAL_ERROR)));
-        subscription.add(revisions.liveNotices(user).subscribe(notice -> {
-            if (authorized(session, authentication)) emit(session, Map.of("type", "notice", "body", notice));
+        subscription.add(signals.liveEphemeral(user).subscribe(event -> {
+            if (!authorized(session, authentication)) return;
+            switch (event) {
+                case MessagingRedisSignals.Notice notice -> emit(session, Map.of("type", "notice", "body", notice.value()));
+                case MessagingRedisSignals.Typing typing -> {
+                    if (typing.expiresAt() > Instant.now().getEpochSecond()) {
+                        emit(session, Map.of("type", "typing", "conversationId", typing.conversationId(),
+                                "senderId", typing.senderId(), "expiresAt", typing.expiresAt()));
+                    }
+                }
+            }
         }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
         if (!session.isOpen()) subscription.dispose();
         else emit(session, Map.of("type", "ready", "revision", revisions.revision(user)));
@@ -250,20 +250,8 @@ class ChatWebSocket {
         if (previous.isPresent() && now - previous.get() < 3_000_000_000L) return;
         session.put(LAST_TYPING, now);
         var recipient = conversations.typingRecipient(user, conversation);
-        publisher.publish(TYPING_CHANNEL, new Typing(recipient, user, conversation,
+        signals.publishTyping(new MessagingRedisSignals.Typing(recipient, user, conversation,
                 Instant.now().plusSeconds(5).getEpochSecond()));
-    }
-
-    @MessageChannel(TYPING_CHANNEL)
-    void receiveTyping(@MessageBody Typing event) {
-        if (event == null || event.recipientId() == null || event.senderId() == null || event.conversationId() == null
-                || event.expiresAt() <= Instant.now().getEpochSecond()) return;
-        broadcaster.broadcastAsync(Map.of("type", "typing", "conversationId", event.conversationId(),
-                "senderId", event.senderId(), "expiresAt", event.expiresAt()), MediaType.APPLICATION_JSON_TYPE,
-                session -> session.isOpen() && session.isWritable()
-                        && "/ws/chat".equals(session.getRequestURI().getPath())
-                        && session.get(ACCOUNT, UUID.class).filter(event.recipientId()::equals).isPresent()
-                        && session.get(EXPIRY, Instant.class).filter(exp -> exp.isAfter(Instant.now())).isPresent());
     }
 
     @OnClose
@@ -341,9 +329,6 @@ class ChatWebSocket {
     enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
 
     @Serdeable
-    record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) {}
-
-    @Serdeable
     record Command(UUID requestId, Operation operation, @Nullable UUID conversationId,
                    @Nullable StartConversationRequest start, @Nullable SendMessageRequest send,
                    @Nullable AdvanceConversationReadRequest read, @Nullable Long afterSequence,
@@ -357,10 +342,11 @@ class ChatWebSocket {
 class MessagingRedisSignals {
     private static final String CHANNEL = "sadafm:messaging:revision:v1";
     private static final String NOTICE_CHANNEL = "sadafm:messaging:notice:v1";
+    private static final String TYPING_CHANNEL = "sadafm:messaging:typing:v1";
     private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
-    private final UserSignals<MessagingNotice> notices = new UserSignals<>("notice");
+    private final UserSignals<Ephemeral> ephemeral = new UserSignals<>("ephemeral");
     private final RedisPubSubPublisher publisher;
     private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
     MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
@@ -430,18 +416,34 @@ class MessagingRedisSignals {
     @Consumes(MediaType.TEXT_PLAIN)
     @MessageChannel(NOTICE_CHANNEL)
     void receiveNotice(@MessageBody String payload) {
-        if (payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
+        if (payload == null || payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
         try {
             var userId = UUID.fromString(payload.substring(0, 36));
             var notice = mapper.readValue(payload.substring(37), MessagingNotice.class);
-            if (notice != null) notices.emit(userId, notice);
+            if (notice != null) ephemeral.emit(userId, new Notice(notice));
         } catch (IOException | IllegalArgumentException ignored) {
             // Non-durable interruption hints are safe to drop.
         }
     }
 
-    Flux<MessagingNotice> liveNotices(UUID userId) {
-        return notices.stream(userId);
+    sealed interface Ephemeral permits Notice, Typing {}
+    record Notice(MessagingNotice value) implements Ephemeral {}
+    @Serdeable
+    record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) implements Ephemeral {}
+
+    void publishTyping(Typing event) {
+        publisher.publish(TYPING_CHANNEL, event);
+    }
+
+    @MessageChannel(TYPING_CHANNEL)
+    void receiveTyping(@MessageBody Typing event) {
+        if (event == null || event.recipientId() == null || event.senderId() == null || event.conversationId() == null
+                || event.expiresAt() <= Instant.now().getEpochSecond()) return;
+        ephemeral.emit(event.recipientId(), event);
+    }
+
+    Flux<Ephemeral> liveEphemeral(UUID userId) {
+        return ephemeral.stream(userId);
     }
 
     private void observe(String kind, Sinks.EmitResult result) {
