@@ -9,7 +9,7 @@ import com.sadafm.userservice.messaging.dto.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingActivity;
 import com.sadafm.userservice.shared.config.ProblemType;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.service.MessagingSync;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.configuration.lettuce.pubsub.RedisPubSubPublisher;
@@ -37,24 +37,23 @@ import jakarta.validation.Validator;
 import jakarta.inject.Named;
 import org.zalando.problem.ThrowableProblem;
 import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Instant;
 import java.util.Date;
-import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Opt-in, authenticated transport over the same command and recovery paths as REST. */
+/** Authenticated, account-scoped messaging transport. */
 @ServerWebSocket("/api/v1/messaging/socket")
 @RedisListener
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
-@Requires(property = "sadafm.messaging.socket.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
 class MessagingSocket {
     private static final String SUBSCRIPTION = "messaging.subscription";
@@ -68,22 +67,21 @@ class MessagingSocket {
     private final MessageSendAdmission admission;
     private final MessagingActivity activity;
     private final StatefulRedisConnection<String, String> redis;
-    private final UserStreamRefresh revisions;
+    private final MessagingSync revisions;
     private final Validator validator;
     private final RedisPubSubPublisher publisher;
     private final WebSocketBroadcaster broadcaster;
     private final Scheduler worker;
 
     MessagingSocket(ConversationService conversations, MessageSendAdmission admission, MessagingActivity activity,
-                    StatefulRedisConnection<String, String> redis, List<UserStreamRefresh> sources, Validator validator,
+                    StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
                     RedisPubSubPublisher publisher, WebSocketBroadcaster broadcaster,
                     @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.conversations = conversations;
         this.admission = admission;
         this.activity = activity;
         this.redis = redis;
-        this.revisions = sources.stream().filter(source -> "messaging.refresh".equals(source.eventName()))
-                .findFirst().orElseThrow();
+        this.revisions = revisions;
         this.validator = validator;
         this.publisher = publisher;
         this.broadcaster = broadcaster;
@@ -102,10 +100,14 @@ class MessagingSocket {
         session.put(WATCH, watch);
         // Never do database work on the broker listener. A single buffered revision bounds
         // slow consumers; the durable revision in PING detects a dropped final hint.
-        var subscription = revisions.liveRevisions(user).publishOn(worker, 1)
-                .subscribe(revision -> deliverRevision(session, authentication, user, watch, revision),
-                        failure -> session.close(CloseReason.INTERNAL_ERROR));
+        var subscription = Disposables.composite();
         session.put(SUBSCRIPTION, subscription);
+        subscription.add(revisions.liveRevisions(user).publishOn(worker, 1)
+                .subscribe(revision -> deliverRevision(session, authentication, user, watch, revision),
+                        failure -> session.close(CloseReason.INTERNAL_ERROR)));
+        subscription.add(revisions.liveNotices(user).subscribe(notice -> {
+            if (authorized(session, authentication)) emit(session, Map.of("type", "notice", "body", notice));
+        }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
         if (!session.isOpen()) subscription.dispose();
         else emit(session, Map.of("type", "ready", "revision", revisions.revision(user)));
     }
@@ -176,7 +178,7 @@ class MessagingSocket {
     }
 
     private void deliverRevision(WebSocketSession session, Authentication authentication, UUID user,
-                                 WatchState watch, UserStreamRefresh.LiveRevision revision) {
+                                 WatchState watch, MessagingSync.LiveRevision revision) {
         if (!authorized(session, authentication)) return;
         var frame = new LinkedHashMap<String, Object>();
         frame.put("type", "revision");

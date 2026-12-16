@@ -13,7 +13,7 @@ import com.sadafm.userservice.profile.domain.UserStatus;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import java.sql.Connection;
 import com.sadafm.userservice.shared.model.UserPair;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -37,7 +37,7 @@ class MessagingInvariantsTest extends ApiTestBase {
     @Inject MessagingSync sync;
     @Inject SynchronousTransactionManager<Connection> transactions;
     @Inject JdbcOperations jdbc;
-    @Inject List<UserStreamRefresh> refresh;
+    @Inject MessagingSync refresh;
 
     @Override
     public Map<String, String> getProperties() {
@@ -465,7 +465,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         registerEnabled("observer");
         var sender = id("alex");
         var recipient = id("sam");
-        var sync = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        var sync = refresh;
         var message = new StartConversationRequest(recipient, UUID.randomUUID(), "Hello");
         UUID conversation;
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -574,7 +574,7 @@ class MessagingInvariantsTest extends ApiTestBase {
     void rollbackDoesNotProduceAnOutboxEventOrAdvanceTheUserRevision() {
         registerEnabled("alex");
         UUID user = id("alex");
-        var observer = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        var observer = refresh;
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
             sync.changed(MessagingSync.Kind.READ_CHANGED, user);
             throw new IllegalStateException("rollback");

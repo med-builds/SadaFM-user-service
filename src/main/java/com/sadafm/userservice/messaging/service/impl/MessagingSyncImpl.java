@@ -1,7 +1,7 @@
 package com.sadafm.userservice.messaging.service.impl;
 
 import com.sadafm.userservice.messaging.service.MessagingSync;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.dto.MessagingNotice;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventPublisher;
 import reactor.core.publisher.Flux;
@@ -14,7 +14,7 @@ import java.util.UUID;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
-class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
+class MessagingSyncImpl implements MessagingSync {
     private final JdbcOperations jdbc;
 
     private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
@@ -90,7 +90,7 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
     }
 
     @Override
-    public String eventName() {
-        return "messaging.refresh";
+    public Flux<MessagingNotice> liveNotices(UUID userId) {
+        return signals.liveNotices(userId);
     }
 }
