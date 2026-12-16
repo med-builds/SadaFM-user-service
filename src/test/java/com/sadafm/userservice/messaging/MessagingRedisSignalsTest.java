@@ -116,7 +116,8 @@ class MessagingRedisSignalsTest {
         var signals = new MessagingRedisSignals(null, mapper, metrics);
         var user = UUID.randomUUID();
         var slow = new LimitedSubscriber<MessagingNotice>();
-        signals.liveNotices(user).subscribe(slow);
+        signals.liveEphemeral(user).ofType(MessagingRedisSignals.Notice.class)
+                .map(MessagingRedisSignals.Notice::value).subscribe(slow);
         var notice = new MessagingNotice(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 MessagingNotice.Kind.MESSAGE, MessagingNotice.MediaType.TEXT, false, false);
         var payload = user + ":" + mapper.writeValueAsString(notice);
@@ -124,10 +125,40 @@ class MessagingRedisSignalsTest {
         signals.receiveNotice(payload);
         assertEquals(1, slow.received.size());
         assertEquals(notice, slow.received.getFirst());
-        assertEquals(1, count(metrics, "notice", "backpressure"));
+        assertEquals(1, count(metrics, "ephemeral", "backpressure"));
         assertEquals(List.of("kind", "result"), metrics.getMeters().getFirst().getId().getTags()
                 .stream().map(tag -> tag.getKey()).toList());
         slow.dispose();
+    }
+
+    @Test
+    void typingUsesOnlyRecipientSessionsAndDropsExpiredEvents() {
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
+        var recipient = UUID.randomUUID();
+        var sender = UUID.randomUUID();
+        var conversation = UUID.randomUUID();
+        var first = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var second = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var excluded = new ArrayList<MessagingRedisSignals.Ephemeral>();
+        var one = signals.liveEphemeral(recipient).subscribe(first::add);
+        var two = signals.liveEphemeral(recipient).subscribe(second::add);
+        var other = signals.liveEphemeral(sender).subscribe(excluded::add);
+        try {
+            var event = new MessagingRedisSignals.Typing(recipient, sender, conversation, Long.MAX_VALUE);
+            signals.receiveTyping(event);
+            signals.receiveTyping(new MessagingRedisSignals.Typing(recipient, sender, conversation, 0));
+            assertEquals(List.of(event), first);
+            assertEquals(List.of(event), second);
+            assertEquals(List.of(), excluded);
+            one.dispose();
+            signals.receiveTyping(event);
+            assertEquals(1, first.size());
+            assertEquals(2, second.size());
+        } finally {
+            one.dispose();
+            two.dispose();
+            other.dispose();
+        }
     }
 
     private static double count(SimpleMeterRegistry metrics, String kind, String result) {

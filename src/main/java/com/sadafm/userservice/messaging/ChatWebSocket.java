@@ -65,7 +65,6 @@ import reactor.core.scheduler.Schedulers;
 
 /** Authenticated, account-scoped messaging transport. */
 @ServerWebSocket("/ws/chat")
-@RedisListener
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
@@ -347,7 +346,7 @@ class MessagingRedisSignals {
     private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
-    private final UserSignals<Ephemeral> ephemeral = new UserSignals<>("notice");
+    private final UserSignals<Ephemeral> ephemeral = new UserSignals<>("ephemeral");
     private final RedisPubSubPublisher publisher;
     private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
     MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
@@ -417,7 +416,7 @@ class MessagingRedisSignals {
     @Consumes(MediaType.TEXT_PLAIN)
     @MessageChannel(NOTICE_CHANNEL)
     void receiveNotice(@MessageBody String payload) {
-        if (payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
+        if (payload == null || payload.length() > 512 || payload.length() < 38 || payload.charAt(36) != ':') return;
         try {
             var userId = UUID.fromString(payload.substring(0, 36));
             var notice = mapper.readValue(payload.substring(37), MessagingNotice.class);
@@ -445,10 +444,6 @@ class MessagingRedisSignals {
 
     Flux<Ephemeral> liveEphemeral(UUID userId) {
         return ephemeral.stream(userId);
-    }
-
-    Flux<MessagingNotice> liveNotices(UUID userId) {
-        return liveEphemeral(userId).ofType(Notice.class).map(Notice::value);
     }
 
     private void observe(String kind, Sinks.EmitResult result) {

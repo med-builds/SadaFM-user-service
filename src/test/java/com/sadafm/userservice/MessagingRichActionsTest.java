@@ -66,6 +66,13 @@ class MessagingRichActionsTest extends ApiTestBase {
         var reaction = messages + "/" + original + "/reaction";
         assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "REACT", "reaction", Map.of("emoji", "👍")).getStatus());
         assertEquals(unreadBefore, get(CHAT + "/unread-summary", BOB));
+        var hydrated = conversations.history(id(BOB), UUID.fromString(chat), 10, null).messages();
+        var originalMessage = hydrated.stream().filter(row -> row.id().toString().equals(original)).findFirst().orElseThrow();
+        var replyMessage = hydrated.stream().filter(row -> row.id().toString().equals(reply)).findFirst().orElseThrow();
+        assertEquals(1, originalMessage.reactions().size());
+        assertEquals("👍", originalMessage.reactions().getFirst().emoji());
+        assertTrue(originalMessage.reactions().getFirst().reactedByMe());
+        assertEquals("Edited phrase", replyMessage.reply().text());
         assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "UNREACT", null, null).getStatus());
 
         assertEquals(HttpStatus.NO_CONTENT,
