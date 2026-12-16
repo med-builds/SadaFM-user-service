@@ -1,6 +1,10 @@
 package com.sadafm.userservice.messaging.web;
 
 import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
+import com.sadafm.userservice.messaging.dto.SendMessageRequest;
+import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.ConversationService.PreparedSend;
 import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
 import io.lettuce.core.RedisException;
@@ -20,9 +24,22 @@ import java.util.function.Supplier;
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 final class MessageSendAdmission {
     private final MessagingAdmissionLimiter limiter;
+    private final ConversationService conversations;
 
-    MessageSendAdmission(MessagingAdmissionLimiter limiter) {
+    MessageSendAdmission(MessagingAdmissionLimiter limiter, ConversationService conversations) {
         this.limiter = limiter;
+        this.conversations = conversations;
+    }
+
+    HttpResponse<ConversationMessageResponse> startText(UUID userId, StartConversationRequest request) {
+        return send(userId, conversations.prepareStart(userId, request), () -> true,
+                () -> HttpResponse.created(conversations.start(userId, request)));
+    }
+
+    HttpResponse<ConversationMessageResponse> sendText(UUID userId, UUID conversationId, SendMessageRequest request) {
+        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
+        return send(userId, conversations.prepareSend(userId, conversationId, request.clientMessageId(), body), () -> true,
+                () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
     }
 
     HttpResponse<ConversationMessageResponse> send(UUID senderId, PreparedSend prepared,
