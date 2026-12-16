@@ -40,8 +40,6 @@ class ReadCursorReturningTest extends ApiTestBase {
     void readUpdatesPrivateCursorAndUnreadAndOnlySyncsWithTheReader() throws Exception {
         register("alice");
         register("bob");
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), "alice").getStatus());
         UUID alice = id("alice");
         UUID bob = id("bob");
         var first = conversations.start(bob, new StartConversationRequest(alice, UUID.randomUUID(), "Oldest"));
