@@ -225,7 +225,8 @@ public final class MessagingModels {
             @Nullable String lastMessageKind,
             @Nullable Integer lastMessageDurationMs,
             @Nullable Instant mutedUntil,
-            boolean mutedIndefinitely) {
+            boolean mutedIndefinitely,
+            long lastReadSequence) {
     }
 
     @Introspected
