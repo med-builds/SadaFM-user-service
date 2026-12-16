@@ -39,8 +39,6 @@ class MessagingRichActionsTest extends ApiTestBase {
         register(ALICE);
         register(BOB);
         register(OUTSIDER);
-        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), BOB);
-        send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), ALICE);
         var started = startChat(ALICE,
                 Map.of("recipientId", id(BOB), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var chat = (String) started.get("conversationId");
