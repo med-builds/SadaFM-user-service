@@ -216,7 +216,6 @@ class MessagingMutationTest extends ApiTestBase {
         register("outsider");
         follow("alex", "sam");
         follow("sam", "alex");
-        send(HttpRequest.PUT(BASE + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam");
     }
 
     private static String path(UUID conversation, UUID message) {

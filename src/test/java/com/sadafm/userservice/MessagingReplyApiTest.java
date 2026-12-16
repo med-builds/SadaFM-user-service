@@ -179,8 +179,6 @@ class MessagingReplyApiTest extends ApiTestBase {
 
     private void registerEnabled(String name) {
         register(name);
-        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), name).getStatus());
     }
 
     private static void assertStatus(HttpStatus status, Executable action) {

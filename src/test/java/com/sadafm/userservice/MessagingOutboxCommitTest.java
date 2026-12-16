@@ -1,8 +1,6 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
@@ -64,7 +62,6 @@ class MessagingOutboxCommitTest extends ApiTestBase {
         register("recipient");
         UUID sender = id("sender");
         UUID recipient = id("recipient");
-        conversations.updatePrivacy(recipient, new UpdateMessagingPrivacyRequest(MessagingContactPolicy.ALLOW_REQUESTS));
         var request = new StartConversationRequest(recipient, UUID.randomUUID(), "Hello");
         var rolledBackMessage = new AtomicReference<UUID>();
 

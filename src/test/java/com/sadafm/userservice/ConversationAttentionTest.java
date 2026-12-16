@@ -180,7 +180,6 @@ class ConversationAttentionTest extends ApiTestBase {
     @Test
     void sendReturnsOnlyFreshSenderInboxActivityAndRetriesDoNotReplayIt() {
         registerPeople();
-        send(HttpRequest.PUT(CONVERSATIONS + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "alex");
         follow("alex", "sam");
         follow("sam", "alex");
         var started = startChat("alex", Map.of(
@@ -282,7 +281,6 @@ class ConversationAttentionTest extends ApiTestBase {
     private void registerPeople() {
         register("alex");
         register("sam");
-        send(HttpRequest.PUT(CONVERSATIONS + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam");
     }
 
     private UUID start(String sender) {

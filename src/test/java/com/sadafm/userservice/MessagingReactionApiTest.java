@@ -153,8 +153,6 @@ class MessagingReactionApiTest extends ApiTestBase {
         register(ALICE);
         register(BOB);
         register(OUTSIDER);
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(CHAT + "/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), BOB).getStatus());
         var created = conversations.start(id(ALICE),
                 new StartConversationRequest(id(BOB), UUID.randomUUID(), "A private message"));
         if (accepted) assertTrue(conversations.acceptRequest(id(BOB), created.conversationId()));

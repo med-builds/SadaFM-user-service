@@ -35,14 +35,6 @@ class MessagingExpiryTest extends ApiTestBase {
         register("sam");
         var sender = id("alex");
         var recipient = id("sam");
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                    SELECT id, 'ALLOW_REQUESTS' FROM user_service.users
-                    """)) {
-                return statement.executeUpdate();
-            }
-        });
         var initial = conversations.start(sender, new StartConversationRequest(recipient, UUID.randomUUID(), "Hello"));
         jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""

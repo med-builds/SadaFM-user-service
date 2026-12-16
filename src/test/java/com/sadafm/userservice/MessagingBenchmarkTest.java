@@ -38,10 +38,6 @@ class MessagingBenchmarkTest extends ApiTestBase {
         jdbc.execute(connection -> {
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
-                statement.execute("""
-                        INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                        SELECT id, 'ALLOW_REQUESTS' FROM user_service.users
-                        """);
             }
             return null;
         });

@@ -35,8 +35,6 @@ class MessagingNotificationPreviewTest extends ApiTestBase {
         register("alice");
         register("bob");
         register("observer");
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), "bob").getStatus());
 
         var first = conversations.start(id("alice"),
                 new StartConversationRequest(id("bob"), UUID.randomUUID(), "First private message"));

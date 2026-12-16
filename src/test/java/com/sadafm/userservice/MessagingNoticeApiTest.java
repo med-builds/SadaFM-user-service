@@ -35,8 +35,6 @@ class MessagingNoticeApiTest extends ApiTestBase {
     void committedRequestNotifiesOnlyRecipientAndIsNotAnAlertOrReplayCursor() throws Exception {
         register("notice_sender");
         register("notice_recipient");
-        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), "notice_recipient").getStatus());
         var initialAlerts = alertUnreadCount();
         var visible = UUID.randomUUID();
         var hidden = UUID.randomUUID();
@@ -80,8 +78,6 @@ class MessagingNoticeApiTest extends ApiTestBase {
     void requestNoticeEligibilityHonorsCurrentPreferencesQuietHoursAndSeenState() {
         register("notice_sender");
         register("notice_recipient");
-        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
-                Map.of("contactPolicy", "ALLOW_REQUESTS")), "notice_recipient").getStatus());
         var started = startChat("notice_sender",
                 Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var message = (Map<?, ?>) started.get("message");

@@ -44,14 +44,6 @@ class MessagingWriteStoreTest extends ApiTestBase {
     void returnsAllocatedSequencesAndInsertedRowsAndUpdatesBothMembers() {
         register("alex");
         register("sam");
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                    SELECT id, 'ALLOW_REQUESTS' FROM user_service.users
-                    """)) {
-                return statement.executeUpdate();
-            }
-        });
         var sender = id("alex");
         var recipient = id("sam");
         var low = sender.toString().compareTo(recipient.toString()) < 0 ? sender : recipient;
