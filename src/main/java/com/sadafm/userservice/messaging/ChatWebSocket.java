@@ -1,6 +1,8 @@
 package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
@@ -139,6 +141,17 @@ class ChatWebSocket {
                 case START -> reply(session, id, admission.startText(user, validate(command.start())));
                 case SEND -> reply(session, id, admission.sendText(user, thread(command), validate(command.send())));
                 case READ -> ack(session, id, conversations.advanceRead(user, thread(command), validate(command.read())));
+                case EDIT -> ack(session, id, conversations.edit(user, thread(command), message(command), validate(command.edit())));
+                case REACT -> ack(session, id, conversations.putReaction(user, thread(command), message(command), validate(command.reaction()).emoji()));
+                case UNREACT -> ack(session, id, conversations.removeReaction(user, thread(command), message(command)));
+                case DELETE_FOR_ME -> {
+                    conversations.deleteForMe(user, thread(command), message(command));
+                    ack(session, id, Map.of());
+                }
+                case DELETE_FOR_EVERYONE -> {
+                    conversations.deleteForEveryone(user, thread(command), message(command));
+                    ack(session, id, Map.of());
+                }
                 case CATCH_UP, WATCH -> {
                     if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
                     UUID conversation = thread(command);
@@ -273,6 +286,11 @@ class ChatWebSocket {
         return command.conversationId();
     }
 
+    private static UUID message(Command command) {
+        if (command.messageId() == null) throw invalid();
+        return command.messageId();
+    }
+
     private static ThrowableProblem invalid() {
         return ProblemType.INVALID_INPUT.because("Invalid messaging command");
     }
@@ -320,7 +338,7 @@ class ChatWebSocket {
         });
     }
 
-    enum Operation { START, SEND, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
+    enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
 
     @Serdeable
     record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) {}
@@ -329,7 +347,8 @@ class ChatWebSocket {
     record Command(UUID requestId, Operation operation, @Nullable UUID conversationId,
                    @Nullable StartConversationRequest start, @Nullable SendMessageRequest send,
                    @Nullable AdvanceConversationReadRequest read, @Nullable Long afterSequence,
-                   @Nullable MessagingNotificationActivity activity) {}
+                   @Nullable MessagingNotificationActivity activity, @Nullable UUID messageId,
+                   @Nullable EditChatMessageRequest edit, @Nullable SetMessageReactionRequest reaction) {}
 }
 
 /** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */

@@ -9,17 +9,13 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxRespons
 import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
-import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
-import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
-import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
@@ -218,37 +214,6 @@ class MessagingController {
     HttpResponse<ChatMessageActionsResponse> actions(@CurrentUser UUID actor, @PathVariable UUID conversationId,
                                                     @PathVariable UUID messageId) {
         return HttpResponse.ok(conversations.actions(actor, conversationId, messageId));
-    }
-
-    @Patch("/conversations/{conversationId}/messages/{messageId}")
-    HttpResponse<EditChatMessageResponse> edit(@CurrentUser UUID actor, @PathVariable UUID conversationId,
-                                              @PathVariable UUID messageId, @Body @Valid EditChatMessageRequest request) {
-        return HttpResponse.ok(conversations.edit(actor, conversationId, messageId, request));
-    }
-
-    @Delete("/conversations/{conversationId}/messages/{messageId}/for-me")
-    HttpResponse<?> deleteForMe(@CurrentUser UUID actor, @PathVariable UUID conversationId, @PathVariable UUID messageId) {
-        conversations.deleteForMe(actor, conversationId, messageId);
-        return HttpResponse.noContent();
-    }
-
-    @Delete("/conversations/{conversationId}/messages/{messageId}/for-everyone")
-    HttpResponse<?> deleteForEveryone(@CurrentUser UUID actor, @PathVariable UUID conversationId,
-                                       @PathVariable UUID messageId) {
-        conversations.deleteForEveryone(actor, conversationId, messageId);
-        return HttpResponse.noContent();
-    }
-
-    @Put("/conversations/{conversationId}/messages/{messageId}/reaction")
-    MessageReactionsResponse put(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
-                                 @PathVariable UUID messageId, @Body @Valid SetMessageReactionRequest request) {
-        return conversations.putReaction(actorId, conversationId, messageId, request.emoji());
-    }
-
-    @Delete("/conversations/{conversationId}/messages/{messageId}/reaction")
-    MessageReactionsResponse remove(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
-                                    @PathVariable UUID messageId) {
-        return conversations.removeReaction(actorId, conversationId, messageId);
     }
 
     @Serdeable
