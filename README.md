@@ -7,6 +7,26 @@ When messaging is enabled, any authenticated account with an active profile can 
 
 No profile age field or proof of age is used by this feature. The original Flyway migration remains unchanged for existing databases; its old verification field is no longer consulted.
 
+### Private messaging transport
+
+When messaging is enabled, the authenticated WebSocket at
+`/ws/chat` is the only transport for text sends, starts, read
+watermarks, notification activity and live messaging revisions/notices.
+REST continues to serve initial inbox, paginated history and catch-up, media,
+privacy, requests and message action discovery. Mutations are socket commands. Ordinary notifications retain SSE.
+
+Commands carry a UUID `requestId` and an `operation`. `START`, `SEND`, `READ`
+and `ACTIVITY` use the corresponding nested request record. `EDIT`, `REACT`,
+`UNREACT`, `DELETE_FOR_ME` and `DELETE_FOR_EVERYONE` use `messageId` and, for edits or reactions, the `edit` or `reaction` request record. `WATCH` takes a
+conversationId and afterSequence. Revision frames may include authorized message
+updates; notice frames carry metadata only. `PING` refreshes presence and returns
+the durable revision so clients can detect missed events. Reconnect using the
+confirmed sequence cursor and reuse clientMessageId for uncertain sends.
+
+The previous HTTP text send/start/read/activity routes and messaging SSE events
+have been removed. The HTTP upgrade must authenticate normally (including DPoP
+when required); browser authentication and client migration are release gates.
+
 ### Private messaging media
 
 GIFs and voice notes have no account allowlist. They can be sent in accepted

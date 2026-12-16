@@ -74,7 +74,7 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")
             .should().resideInAnyPackage(ROOT + "profile.*..", ROOT + "social.*..",
-                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "messaging.*..",
+                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "messaging",
                     ROOT + "shared.*..");
 
     @ArchTest
@@ -86,8 +86,8 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging..");
 
     @ArchTest
-    static final ArchRule messaging_http_does_not_bypass_service = noClasses().that().resideInAPackage(ROOT + "messaging.web..")
-            .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging.repository..");
+    static final ArchRule messaging_http_does_not_bypass_service = noClasses().that(simpleName("MessagingController").or(simpleName("ChatWebSocket")))
+            .should().dependOnClassesThat(simpleName("ConversationRepository").or(simpleName("MessageRepository")));
 
     @ArchTest
     static final ArchRule repository_implementations_are_hidden = classes().that().resideInAPackage("..repository")
@@ -96,11 +96,11 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule controllers_are_hidden_and_secured = classes().that().areAnnotatedWith(Controller.class)
-            .should().resideInAPackage("..web").andShould().bePackagePrivate().andShould().beAnnotatedWith(Secured.class);
+            .should().resideInAnyPackage("..web", ROOT + "messaging").andShould().bePackagePrivate().andShould().beAnnotatedWith(Secured.class);
 
     @ArchTest
     static final ArchRule transport_records_live_in_dto = classes().that().haveSimpleNameEndingWith("Request")
-            .or().haveSimpleNameEndingWith("Response").should().resideInAPackage("..dto").andShould().beRecords();
+            .or().haveSimpleNameEndingWith("Response").should().resideInAnyPackage("..dto", ROOT + "messaging").andShould().beRecords();
 
     @ArchTest
     static final ArchRule service_contracts_live_in_service = classes().that().areInterfaces()

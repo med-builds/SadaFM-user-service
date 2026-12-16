@@ -1,10 +1,10 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.repository.MessageReactionStore;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessageRepository.Writes;
+import com.sadafm.userservice.messaging.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpHeaders;
@@ -28,9 +28,9 @@ class MessagingReactionApiTest extends ApiTestBase {
     private static final String BOB = "reaction_bob";
     private static final String OUTSIDER = "reaction_outsider";
 
-    @Inject ConversationService conversations;
-    @Inject MessageReactionStore repository;
-    @Inject List<UserStreamRefresh> refresh;
+    @Inject MessagingService conversations;
+    @Inject Writes repository;
+    @Inject MessagingSync refresh;
     @Inject JdbcOperations jdbc;
 
     @Override
@@ -75,9 +75,9 @@ class MessagingReactionApiTest extends ApiTestBase {
         assertEquals(before.unreadCount(), after.unreadCount());
         assertEquals(before.lastActivityAt(), after.lastActivityAt());
         assertEquals(notices, interruptionCount(target.messageId()));
-        var response = send(HttpRequest.PUT(target.path(), Map.of("emoji", "🔥")), ALICE);
+        var response = messageMutation(target.path(), ALICE, "REACT", "reaction", Map.of("emoji", "🔥"));
         assertEquals(HttpStatus.OK, response.getStatus());
-        assertEquals("private, no-store", response.getHeaders().get(HttpHeaders.CACHE_CONTROL));
+        assertEquals("private, no-store", send(HttpRequest.GET(CHAT + "/" + target.conversationId() + "/messages"), ALICE).getHeaders().get(HttpHeaders.CACHE_CONTROL));
     }
 
     @Test
@@ -138,8 +138,8 @@ class MessagingReactionApiTest extends ApiTestBase {
     @Test
     void databaseRejectsUnsupportedReactionsAndNonMembers() {
         var target = conversation(true);
-        assertSqlState("23514", () -> repository.put(target.conversationId(), target.messageId(), id(ALICE), "💣"));
-        assertSqlState("23503", () -> repository.put(target.conversationId(), target.messageId(), id(OUTSIDER), "👍"));
+        assertSqlState("23514", () -> repository.putReaction(target.conversationId(), target.messageId(), id(ALICE), "💣"));
+        assertSqlState("23503", () -> repository.putReaction(target.conversationId(), target.messageId(), id(OUTSIDER), "👍"));
     }
 
     private static void assertSqlState(String state, org.junit.jupiter.api.function.Executable action) {
@@ -162,11 +162,11 @@ class MessagingReactionApiTest extends ApiTestBase {
     }
 
     private Map<String, Object> putReaction(Target target, String actor, String emoji) {
-        return http.retrieve(withDpop(HttpRequest.PUT(target.path(), Map.of("emoji", emoji)), actor), MAP);
+        return messageMutation(target.path(), actor, "REACT", "reaction", Map.of("emoji", emoji)).getBody().orElseThrow();
     }
 
     private Map<String, Object> removeReaction(Target target, String actor) {
-        return http.retrieve(withDpop(HttpRequest.DELETE(target.path()), actor), MAP);
+        return messageMutation(target.path(), actor, "UNREACT", null, null).getBody().orElseThrow();
     }
 
     private static Map<?, ?> reaction(Map<String, Object> response, String emoji) {
@@ -183,8 +183,7 @@ class MessagingReactionApiTest extends ApiTestBase {
     }
 
     private long revision(String actor) {
-        return refresh.stream().filter(stream -> stream.eventName().equals("messaging.refresh"))
-                .findFirst().orElseThrow().revision(id(actor));
+        return refresh.revision(id(actor));
     }
 
     private long interruptionCount(UUID messageId) {

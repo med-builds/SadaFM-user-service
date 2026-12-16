@@ -1,9 +1,9 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MessagingNotificationPreviewTest extends ApiTestBase {
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
 
     @Override
     public Map<String, String> getProperties() {

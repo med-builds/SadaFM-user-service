@@ -1,19 +1,19 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.repository.MessageWriteStore;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessageRepository;
+import com.sadafm.userservice.messaging.MessageRepository.Writes;
+import com.sadafm.userservice.messaging.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserStatus;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import java.sql.Connection;
 import com.sadafm.userservice.shared.model.UserPair;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -30,14 +30,15 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingInvariantsTest extends ApiTestBase {
-    @Inject ConversationService conversations;
-    @Inject ConversationStore store;
-    @Inject MessageWriteStore writes;
+    @Inject MessagingService conversations;
+    @Inject ConversationRepository store;
+    @Inject MessageRepository messages;
+    @Inject Writes writes;
     @Inject MessagingAdmissionLimiter admission;
     @Inject MessagingSync sync;
     @Inject SynchronousTransactionManager<Connection> transactions;
     @Inject JdbcOperations jdbc;
-    @Inject List<UserStreamRefresh> refresh;
+    @Inject MessagingSync refresh;
 
     @Override
     public Map<String, String> getProperties() {
@@ -77,7 +78,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = pending.conversationId();
         byte[] audio = {1, 2, 3};
-        var voice = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var voice = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.1, 0.9));
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, voice, audio));
         assertTrue(conversations.acceptRequest(sam, conversation));
@@ -108,10 +109,10 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(2_000, preview.lastMessageDurationMs());
         assertArrayEquals(audio, conversations.readVoice(sam, conversation, message.id()).bytes());
         assertThrows(RuntimeException.class, () -> conversations.readVoice(id("observer"), conversation, message.id()));
-        var changedWaveform = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var changedWaveform = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.2));
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changedWaveform, audio));
-        var changed = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var changed = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "VOICE", null, "different-payload-hash", null, null, null, 2_000, "audio/webm");
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changed, audio));
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()), "sam").getStatus());
@@ -193,40 +194,35 @@ class MessagingInvariantsTest extends ApiTestBase {
         UUID alex = id("alex"), sam = id("sam"), first = UUID.randomUUID();
         String root = "/api/v1/conversations";
         var startBody = Map.of("recipientId", sam, "clientMessageId", first, "text", "Hello");
-        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(root, startBody), "alex").getStatus());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "START", null, "start", startBody).getStatus());
         UUID conversation = conversations.withRecipient(alex, sam).conversationId();
         String messages = root + "/" + conversation + "/messages";
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
-                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", UUID.randomUUID(), "text", "More")),
-                        "alex")).getStatus());
+                () -> socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", UUID.randomUUID(), "text", "More"))).getStatus());
         // Exactly 29 of 30 pair reservations should still be available after the denied pending send.
         for (int attempt = 0; attempt < 29; attempt++) assertTrue(admission.reserve(alex, sam).isZero());
         assertFalse(admission.reserve(alex, sam).isZero());
-        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(root, startBody), "alex").getStatus());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "START", null, "start", startBody).getStatus());
 
         assertTrue(conversations.acceptRequest(sam, conversation));
         UUID delivered = UUID.randomUUID();
         conversations.send(alex, conversation, new SendMessageRequest(delivered, "Delivered"));
-        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(messages,
-                Map.of("clientMessageId", delivered, "text", "Delivered")), "alex").getStatus());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", delivered, "text", "Delivered")).getStatus());
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, assertThrows(HttpClientResponseException.class,
-                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", UUID.randomUUID(), "text", "New")),
-                        "alex")).getStatus());
+                () -> socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", UUID.randomUUID(), "text", "New"))).getStatus());
         assertEquals(HttpStatus.CONFLICT, assertThrows(HttpClientResponseException.class,
-                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", delivered, "text", "Changed")),
-                        "alex")).getStatus());
+                () -> socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", delivered, "text", "Changed"))).getStatus());
 
         UUID staleId = UUID.randomUUID();
         var staleSend = new SendMessageRequest(staleId, "Prepare before privacy changes");
         assertTrue(conversations.prepareSend(alex, conversation, staleId,
-                com.sadafm.userservice.messaging.domain.MessagePayload.text(staleSend.text())).committed().isEmpty());
+                com.sadafm.userservice.messaging.MessagingModels.MessagePayload.text(staleSend.text())).committed().isEmpty());
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
                 Map.of("contactPolicy", "OFF")), "sam").getStatus());
         assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation, staleSend));
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
-                () -> send(HttpRequest.POST(messages, Map.of("clientMessageId", delivered, "text", "Delivered")),
-                        "alex")).getStatus());
+                () -> socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", delivered, "text", "Delivered"))).getStatus());
     }
 
     @Test
@@ -238,23 +234,23 @@ class MessagingInvariantsTest extends ApiTestBase {
         var first = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = first.conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
-        var body = com.sadafm.userservice.messaging.domain.MessagePayload.text("After admission");
+        var body = com.sadafm.userservice.messaging.MessagingModels.MessagePayload.text("After admission");
         var preflight = conversations.prepareSend(alex, conversation, clientId, body);
         assertEquals(sam, preflight.recipientId());
         assertTrue(preflight.committed().isEmpty());
         var path = "/api/v1/conversations/" + conversation + "/messages";
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
-                () -> post(path, "observer", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+                () -> sendChat(conversation, "observer", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
 
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()),
                 "sam").getStatus());
         assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation,
                 new SendMessageRequest(clientId, body.text())));
-        assertTrue(store.findMessage(alex, clientId).isEmpty());
+        assertTrue(messages.findMessage(alex, clientId).isEmpty());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
-                () -> post(path, "alex", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+                () -> sendChat(conversation, "alex", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
-                () -> post(path, "sam", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
+                () -> sendChat(conversation, "sam", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
     }
 
     @Test
@@ -265,16 +261,16 @@ class MessagingInvariantsTest extends ApiTestBase {
         UUID conversation = conversations.start(alex,
                 new StartConversationRequest(sam, UUID.randomUUID(), "Hello")).conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
-        var payload = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var payload = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "GIF", null, "example", "https://static.klipy.com/example.gif",
                 "https://static.klipy.com/example.jpg", null, null, null, List.of(),
-                new com.sadafm.userservice.messaging.domain.MessagePayload.GifSize(480, 301),
-                new com.sadafm.userservice.messaging.domain.MessagePayload.GifSize(96, 80));
+                new com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize(480, 301),
+                new com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize(96, 80));
         var original = conversations.sendMedia(alex, conversation, clientId, payload, null);
         String url = "/api/v1/conversations/" + conversation + "/messages/gif";
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(url,
                 Map.of("clientMessageId", clientId, "providerId", "example")), "alex").getStatus());
-        var candidate = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var candidate = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "GIF", null, "example", null, null, null, null, null);
         var retry = conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow();
         assertEquals(original.conversationId(), retry.conversationId());
@@ -368,7 +364,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertTrue(conversations.privacy(id("sam")).eligible());
         assertEquals("OFF", conversations.privacy(id("sam")).contactPolicy().name());
 
-        var denied = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        var denied = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
         assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
 
@@ -381,8 +377,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(1, conversations.pendingRequests(id("sam")).size());
         assertTrue(conversations.acceptRequest(id("sam"), request.conversationId()));
 
-        var reply = assertThrows(HttpClientResponseException.class, () -> post(
-                "/api/v1/conversations/" + request.conversationId() + "/messages", "sam",
+        var reply = assertThrows(HttpClientResponseException.class, () -> sendChat(request.conversationId(), "sam",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Hello back")));
         assertEquals(HttpStatus.FORBIDDEN, reply.getStatus());
         assertEquals(1, conversations.history(id("sam"), request.conversationId(), 10, null).messages().size());
@@ -395,19 +390,16 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(HttpStatus.NO_CONTENT, send(
                 HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "MUTUALS")), "sam").getStatus());
         follow("alex", "sam");
-        var denied = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        var denied = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
         assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
 
         follow("sam", "alex");
         var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("ACTIVE", started.status().name());
-        assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(
-                "/api/v1/conversations/" + started.conversationId() + "/messages",
-                Map.of("clientMessageId", UUID.randomUUID(), "text", "Mutual follow allows sending")), "alex").getStatus());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send", Map.of("clientMessageId", UUID.randomUUID(), "text", "Mutual follow allows sending")).getStatus());
         unfollow("sam", "alex");
-        var deniedReply = assertThrows(HttpClientResponseException.class, () -> post(
-                "/api/v1/conversations/" + started.conversationId() + "/messages", "alex",
+        var deniedReply = assertThrows(HttpClientResponseException.class, () -> sendChat(started.conversationId(), "alex",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Checking in")));
         assertEquals(HttpStatus.FORBIDDEN, deniedReply.getStatus());
     }
@@ -427,11 +419,11 @@ class MessagingInvariantsTest extends ApiTestBase {
                 () -> get("/api/v1/conversations/privacy", "sam"));
         assertEquals(HttpStatus.FORBIDDEN, viewer.getStatus());
 
-        var sender = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        var sender = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", sam.id(), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
         assertEquals(HttpStatus.FORBIDDEN, sender.getStatus());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
-                () -> post("/api/v1/conversations/" + conversation + "/messages", "alex",
+                () -> sendChat(conversation, "alex",
                         Map.of("clientMessageId", UUID.randomUUID(), "text", "Denied after suspension"))).getStatus());
     }
 
@@ -465,7 +457,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         registerEnabled("observer");
         var sender = id("alex");
         var recipient = id("sam");
-        var sync = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        var sync = refresh;
         var message = new StartConversationRequest(recipient, UUID.randomUUID(), "Hello");
         UUID conversation;
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -478,13 +470,13 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(1L, sync.revision(sender));
         assertEquals(1L, sync.revision(recipient));
         assertEquals(0L, sync.revision(id("observer")));
-        assertEquals(1, store.history(conversation, sender, Long.MAX_VALUE, 10).size());
-        var conflict = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        assertEquals(1, messages.history(conversation, sender, Long.MAX_VALUE, 10).size());
+        var conflict = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", recipient, "clientMessageId", message.clientMessageId(), "text", "Different text")));
         assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
 
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + sender + "/block", Map.of()), "sam").getStatus());
-        var forbidden = assertThrows(HttpClientResponseException.class, () -> post("/api/v1/conversations", "alex",
+        var forbidden = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", recipient, "clientMessageId", message.clientMessageId(), "text", message.text())));
         assertEquals(HttpStatus.FORBIDDEN, forbidden.getStatus());
         assertTrue(conversations.pendingRequests(recipient).isEmpty());
@@ -574,7 +566,7 @@ class MessagingInvariantsTest extends ApiTestBase {
     void rollbackDoesNotProduceAnOutboxEventOrAdvanceTheUserRevision() {
         registerEnabled("alex");
         UUID user = id("alex");
-        var observer = refresh.stream().filter(source -> "messaging.refresh".equals(source.eventName())).findFirst().orElseThrow();
+        var observer = refresh;
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
             sync.changed(MessagingSync.Kind.READ_CHANGED, user);
             throw new IllegalStateException("rollback");

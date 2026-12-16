@@ -1,8 +1,8 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import jakarta.inject.Inject;
@@ -16,7 +16,7 @@ import java.util.UUID;
 
 @EnabledIfEnvironmentVariable(named = "SADAFM_MESSAGING_BENCHMARK", matches = "true")
 class MessagingBenchmarkTest extends ApiTestBase {
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
     @Inject JdbcOperations jdbc;
 
     @Override
@@ -32,7 +32,7 @@ class MessagingBenchmarkTest extends ApiTestBase {
 
     /** Run only against a disposable PostgreSQL with pg_stat_statements preloaded. */
     @Test
-    void establishedConversationSend() {
+    void establishedConversationSend() throws Exception {
         register("alex");
         register("sam");
         jdbc.execute(connection -> {
@@ -54,9 +54,19 @@ class MessagingBenchmarkTest extends ApiTestBase {
             conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Warmup"));
         }
         measure("service", () -> conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Synthetic measure")));
-        var path = "/api/v1/conversations/" + conversation + "/messages";
-        for (int i = 0; i < 10; i++) post(path, "alex", Map.of("clientMessageId", UUID.randomUUID(), "text", "HTTP warmup"));
-        measure("http", () -> post(path, "alex", Map.of("clientMessageId", UUID.randomUUID(), "text", "HTTP measure")));
+        try (var client = java.net.http.HttpClient.newHttpClient(); var socket = connectSocket(client, "alex")) {
+            Runnable send = () -> {
+                try {
+                    var frame = socket.command("SEND", conversation, "send",
+                            Map.of("clientMessageId", UUID.randomUUID(), "text", "Socket measure"));
+                    if (statusOf(frame) != 201) throw new AssertionError("Send failed: " + statusOf(frame));
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
+            };
+            for (int i = 0; i < 10; i++) send.run();
+            measure("websocket", send);
+        }
     }
 
     private void measure(String path, Runnable send) {

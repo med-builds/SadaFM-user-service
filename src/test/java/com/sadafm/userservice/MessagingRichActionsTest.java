@@ -1,6 +1,6 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
@@ -20,7 +20,7 @@ class MessagingRichActionsTest extends ApiTestBase {
     private static final String ALICE = "rich_alice";
     private static final String BOB = "rich_bob";
     private static final String OUTSIDER = "rich_outsider";
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
 
     @Override
     public Map<String, String> getProperties() {
@@ -41,15 +41,15 @@ class MessagingRichActionsTest extends ApiTestBase {
         register(OUTSIDER);
         send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), BOB);
         send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), ALICE);
-        var started = post(CHAT, ALICE,
+        var started = startChat(ALICE,
                 Map.of("recipientId", id(BOB), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var chat = (String) started.get("conversationId");
         conversations.acceptRequest(id(BOB), UUID.fromString(chat));
         var messages = CHAT + "/" + chat + "/messages";
         var originalDraft = Map.of("clientMessageId", UUID.randomUUID(), "text", "Original phrase");
-        String original = messageId(post(messages, ALICE, originalDraft));
+        String original = messageId(sendChat(chat, ALICE, originalDraft));
         var replyDraft = Map.of("clientMessageId", UUID.randomUUID(), "text", "My reply", "replyToMessageId", original);
-        String reply = messageId(post(messages, BOB, replyDraft));
+        String reply = messageId(sendChat(chat, BOB, replyDraft));
         assertEquals("Original phrase", quote(messages, BOB, reply).get("text"));
         assertEquals(original, get(messages + "/" + original + "/context", BOB).get("anchorMessageId"));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(messages + "/" + original + "/context", OUTSIDER));
@@ -57,29 +57,29 @@ class MessagingRichActionsTest extends ApiTestBase {
         var patch = new LinkedHashMap<String, Object>();
         patch.put("text", "Edited phrase");
         patch.put("expectedEditedAt", null);
-        assertNotNull(patch(messages + "/" + original, ALICE, patch).get("editedAt"));
+        assertNotNull(editChat(messages + "/" + original, ALICE, patch).get("editedAt"));
         assertEquals("Edited phrase", quote(messages, BOB, reply).get("text"));
-        assertEquals(original, messageId(post(messages, ALICE, originalDraft)));
-        assertEquals(reply, messageId(post(messages, BOB, replyDraft)));
+        assertEquals(original, messageId(sendChat(chat, ALICE, originalDraft)));
+        assertEquals(reply, messageId(sendChat(chat, BOB, replyDraft)));
 
         var unreadBefore = get(CHAT + "/unread-summary", BOB);
         var reaction = messages + "/" + original + "/reaction";
-        assertEquals(HttpStatus.OK, send(HttpRequest.PUT(reaction, Map.of("emoji", "👍")), BOB).getStatus());
+        assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "REACT", "reaction", Map.of("emoji", "👍")).getStatus());
         assertEquals(unreadBefore, get(CHAT + "/unread-summary", BOB));
-        assertEquals(HttpStatus.OK, send(HttpRequest.DELETE(reaction), BOB).getStatus());
+        assertEquals(HttpStatus.OK, messageMutation(reaction, BOB, "UNREACT", null, null).getStatus());
 
         assertEquals(HttpStatus.NO_CONTENT,
-                send(HttpRequest.DELETE(messages + "/" + original + "/for-me"), BOB).getStatus());
+                messageMutation(messages + "/" + original, BOB, "DELETE_FOR_ME", null, null).getStatus());
         var unavailable = quote(messages, BOB, reply);
         assertEquals(false, unavailable.get("available"));
         assertNull(unavailable.get("text"));
         assertNull(unavailable.get("senderId"));
         assertEquals("Edited phrase", quote(messages, ALICE, reply).get("text"));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(messages + "/" + original + "/context", BOB));
-        assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.PUT(reaction, Map.of("emoji", "👏")), BOB));
+        assertStatus(HttpStatus.NOT_FOUND, () -> messageMutation(reaction, BOB, "REACT", "reaction", Map.of("emoji", "👏")));
 
         assertEquals(HttpStatus.NO_CONTENT,
-                send(HttpRequest.DELETE(messages + "/" + original + "/for-everyone"), ALICE).getStatus());
+                messageMutation(messages + "/" + original, ALICE, "DELETE_FOR_EVERYONE", null, null).getStatus());
         assertEquals(false, quote(messages, ALICE, reply).get("available"));
     }
 
