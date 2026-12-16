@@ -73,25 +73,31 @@ class ReadCursorReturningTest extends ApiTestBase {
         String detailsPath = "/api/v1/conversations/" + conversation;
         var peerCursor = get(detailsPath, "bob").get("lastReadSequence");
         assertNotNull(peerCursor);
-        assertEquals(1L, conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(3L)));
+        var result = http.retrieve(withDpop(HttpRequest.PUT(detailsPath + "/read", Map.of("throughSequence", 3)), "alice"), MAP);
+        assertEquals(1L, ((Number) result.get("lastReadSequence")).longValue());
+        assertEquals(1L, ((Number) result.get("unreadCount")).longValue());
         assertEquals(1L, conversations.inbox(alice, 10, null, null).items().getFirst().unreadCount());
         assertEquals(revision + 1, sync.revision(alice));
         assertEquals(peerRevision, sync.revision(bob));
-        assertEquals(1L, conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(0L)));
+        var repeated = conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(0L));
+        assertEquals(1L, repeated.lastReadSequence());
+        assertEquals(1L, repeated.unreadCount());
         assertEquals(revision + 1, sync.revision(alice));
 
         var go = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var low = pool.submit(() -> {
                 assertTrue(go.await(3, TimeUnit.SECONDS));
-                return conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(1L));
+                return conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(1L)).lastReadSequence();
             });
             var high = pool.submit(() -> {
                 assertTrue(go.await(3, TimeUnit.SECONDS));
                 return conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(100L));
             });
             go.countDown();
-            assertEquals(4L, high.get(5, TimeUnit.SECONDS));
+            var latest = high.get(5, TimeUnit.SECONDS);
+            assertEquals(4L, latest.lastReadSequence());
+            assertEquals(0L, latest.unreadCount());
             long observedLow = low.get(5, TimeUnit.SECONDS);
             assertTrue(observedLow == 1 || observedLow == 4);
         }

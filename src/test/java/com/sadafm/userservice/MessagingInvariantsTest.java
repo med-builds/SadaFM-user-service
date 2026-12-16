@@ -459,8 +459,8 @@ class MessagingInvariantsTest extends ApiTestBase {
             conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Message " + i));
         }
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
-            var later = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(20L)));
-            var earlier = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(15L)));
+            var later = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(20L)).lastReadSequence());
+            var earlier = threads.submit(() -> conversations.advanceRead(recipient, conversation, new AdvanceConversationReadRequest(15L)).lastReadSequence());
             var send = threads.submit(() -> conversations.send(sender, conversation, new SendMessageRequest(UUID.randomUUID(), "Last")));
             assertEquals(20L, later.get());
             assertTrue(earlier.get() >= 15L);

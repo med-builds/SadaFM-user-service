@@ -9,16 +9,22 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 @Singleton
 class KlipyLookup {
     private static final Pattern PICKER_SLUG_SUFFIX = Pattern.compile("[A-Za-z0-9]{1,32}");
+    private static final int MAX_RESPONSE_BYTES = 131_072;
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(4);
     private static final int CACHE_CAPACITY = 256;
     private static final long CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
     private record Cached(MessagePayload payload, long expiresAt) {}
@@ -58,13 +64,28 @@ class KlipyLookup {
 
     private Optional<MessagePayload> lookup(String slug) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create("https://api.klipy.com/api/v1/" + key + "/gifs/items?slugs=" + slug))
-                .timeout(Duration.ofSeconds(4)).header("Accept", "application/json").GET().build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        try (var body = response.body()) {
-            if (response.statusCode() != 200) throw new IOException("Provider unavailable");
-            byte[] jsonBytes = body.readNBytes(131_073);
-            if (jsonBytes.length > 131_072) throw new IOException("Provider response exceeded limits");
-            return parseResponse(slug, json.readValue(jsonBytes, Map.class));
+                .timeout(REQUEST_TIMEOUT).header("Accept", "application/json").GET().build();
+        var response = fetchBounded(http, request, REQUEST_TIMEOUT);
+        if (response.statusCode() != 200) throw new IOException("Provider unavailable");
+        return parseResponse(slug, json.readValue(response.body(), Map.class));
+    }
+
+    static HttpResponse<byte[]> fetchBounded(HttpClient client, HttpRequest request, Duration timeout)
+            throws IOException, InterruptedException {
+        var pending = client.sendAsync(request,
+                HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES));
+        try {
+            // HttpRequest's timeout can end after the headers; this deadline also covers downloading the body.
+            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException slowBody) {
+            pending.cancel(true);
+            throw new HttpTimeoutException("Provider response exceeded deadline");
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof IOException io) throw io;
+            throw new IOException("Provider unavailable", failed.getCause());
         }
     }
 

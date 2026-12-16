@@ -73,7 +73,7 @@ class MessagingNotificationPreviewTest extends ApiTestBase {
                         "timezone", "UTC"))));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(secondPath, "bob"));
         assertEquals(second.message().sequence(), conversations.advanceRead(
-                id("bob"), chat, new AdvanceConversationReadRequest(second.message().sequence())));
+                id("bob"), chat, new AdvanceConversationReadRequest(second.message().sequence())).lastReadSequence());
     }
 
     private static void assertStatus(HttpStatus status, org.junit.jupiter.api.function.Executable action) {

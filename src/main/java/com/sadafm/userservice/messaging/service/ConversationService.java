@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
@@ -64,7 +65,7 @@ public interface ConversationService {
     boolean acceptRequest(UUID recipientId, UUID conversationId);
     void declineRequest(UUID recipientId, UUID conversationId);
     void reportMessage(UUID reporterId, UUID conversationId, UUID messageId, ReportMessageRequest request);
-    long advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request);
+    ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request);
 }
 
 

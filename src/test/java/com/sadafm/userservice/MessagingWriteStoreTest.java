@@ -1,6 +1,7 @@
 package com.sadafm.userservice;
 
 import com.sadafm.userservice.messaging.domain.ConversationStatus;
+import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.transaction.SynchronousTransactionManager;
@@ -11,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -54,31 +58,65 @@ class MessagingWriteStoreTest extends ApiTestBase {
         });
 
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
-            var sequence = conversations.allocateSequence(conversationId, at).orElseThrow();
-            assertEquals(1L, sequence);
-            conversations.insertMessageReturning(UUID.randomUUID(), conversationId, sequence, sender,
-                    clientMessageId, "Rolled back", at).orElseThrow();
+            var rolledBack = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
+                    clientMessageId, MessagePayload.text("Rolled back"), at).orElseThrow();
+            assertEquals(1L, rolledBack.sequence());
             assertEquals(2, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
             throw new IllegalStateException("Simulated failure after writes");
         }));
         assertTrue(conversations.findMessage(sender, clientMessageId).isEmpty());
 
         transactions.executeWrite(status -> {
-            var sequence = conversations.allocateSequence(conversationId, at).orElseThrow();
-            assertEquals(1L, sequence, "rollback also restores sequence allocation");
             var messageId = UUID.randomUUID();
-            var inserted = conversations.insertMessageReturning(messageId, conversationId, sequence, sender,
-                    clientMessageId, "Hello", at).orElseThrow();
+            var inserted = conversations.appendMessageReturning(messageId, conversationId, sender,
+                    clientMessageId, MessagePayload.text("Hello"), at).orElseThrow();
+            assertEquals(1L, inserted.sequence(), "rollback also restores sequence allocation");
             assertEquals(messageId, inserted.id());
             assertEquals("Hello", inserted.text());
             assertEquals(2, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
-            var nextSequence = conversations.allocateSequence(conversationId, at).orElseThrow();
-            assertEquals(2L, nextSequence);
-            assertTrue(conversations.insertMessageReturning(UUID.randomUUID(), conversationId, nextSequence, sender,
-                    clientMessageId, "Different", at).isEmpty());
+            assertTrue(conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
+                    clientMessageId, MessagePayload.text("Different"), at).isEmpty());
+            var following = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
+                    UUID.randomUUID(), MessagePayload.text("Following"), at).orElseThrow();
+            assertEquals(2L, following.sequence(), "a client ID collision does not consume a sequence");
             return null;
         });
         assertEquals(1, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
         assertEquals(0, conversations.inbox(sender, null, null, 10).getFirst().unreadCount());
+    }
+
+    @Test
+    void concurrentCounterWritersAllocateOneSequencePerCommittedMessage() throws Exception {
+        register("alex");
+        register("sam");
+        UUID sender = id("alex"), recipient = id("sam"), thread = UUID.randomUUID();
+        var pair = com.sadafm.userservice.shared.model.UserPair.of(sender, recipient);
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        transactions.executeWrite(status -> {
+            conversations.createConversation(thread, pair.low(), pair.high(), ConversationStatus.ACTIVE, at);
+            conversations.addMember(thread, sender, at);
+            conversations.addMember(thread, recipient, at);
+            return null;
+        });
+        int unique = 12;
+        var ready = new CountDownLatch(1);
+        var duplicate = UUID.randomUUID();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var sends = new java.util.ArrayList<java.util.concurrent.Future<java.util.Optional<Long>>>();
+            for (int i = 0; i <= unique; i++) {
+                UUID clientId = i < 2 ? duplicate : UUID.randomUUID();
+                sends.add(executor.submit(() -> {
+                    assertTrue(ready.await(5, TimeUnit.SECONDS));
+                    return transactions.executeWrite(status -> conversations.appendMessageReturning(
+                            UUID.randomUUID(), thread, sender, clientId, MessagePayload.text("Concurrent"), at)
+                            .map(com.sadafm.userservice.messaging.domain.ChatMessageRow::sequence));
+                }));
+            }
+            ready.countDown();
+            var allocated = new java.util.ArrayList<Long>();
+            for (var sent : sends) sent.get(10, TimeUnit.SECONDS).ifPresent(allocated::add);
+            assertEquals(java.util.stream.LongStream.rangeClosed(1, unique).boxed().toList(),
+                    allocated.stream().sorted().toList());
+        }
     }
 }

@@ -260,14 +260,14 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
     int refreshUnreadCount(UUID conversationId, UUID recipientId);
 
     @Query(value = INBOX_SELECT + """
-            ORDER BY member.last_activity_at DESC, c.id DESC
+            ORDER BY member.last_activity_at DESC, member.conversation_id DESC
             LIMIT :limit
             """, nativeQuery = true)
     List<ConversationInboxRow> findInbox(UUID userId, int limit, boolean unreadOnly, String query);
 
     @Query(value = INBOX_SELECT + """
-              AND (member.last_activity_at, c.id) < (:beforeActivityAt, :beforeConversationId)
-            ORDER BY member.last_activity_at DESC, c.id DESC
+              AND (member.last_activity_at, member.conversation_id) < (:beforeActivityAt, :beforeConversationId)
+            ORDER BY member.last_activity_at DESC, member.conversation_id DESC
             LIMIT :limit
             """, nativeQuery = true)
     List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit, boolean unreadOnly, String query);

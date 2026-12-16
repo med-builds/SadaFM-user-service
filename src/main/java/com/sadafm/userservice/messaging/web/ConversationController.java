@@ -147,8 +147,7 @@ class ConversationController {
             @CurrentUser UUID userId,
             @PathVariable UUID conversationId,
             @Body @Valid AdvanceConversationReadRequest request) {
-        return HttpResponse.ok(new ConversationReadResponse(
-                conversations.advanceRead(userId, conversationId, request)));
+        return HttpResponse.ok(conversations.advanceRead(userId, conversationId, request));
     }
 }
 

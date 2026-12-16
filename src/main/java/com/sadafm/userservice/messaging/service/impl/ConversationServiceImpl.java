@@ -16,6 +16,7 @@ import com.sadafm.userservice.messaging.dto.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
@@ -482,7 +483,7 @@ class ConversationServiceImpl implements ConversationService {
 
     @Override
     @Transactional
-    public long advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
+    public ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
         requireActiveUsers(userId);
         ConversationRow before = findMember(conversationId, userId);
         UUID peer = before.otherParticipant(userId);
@@ -496,7 +497,7 @@ class ConversationServiceImpl implements ConversationService {
         var advance = store.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(ConversationServiceImpl::conversationNotFound);
         if (advance.moved()) sync.changed(MessagingSync.Kind.READ_CHANGED, userId);
-        return advance.sequence();
+        return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
     }
 
     private ConversationMessageResponse sendNewMessage(UUID senderId, ConversationRow conversation,
@@ -516,11 +517,11 @@ class ConversationServiceImpl implements ConversationService {
 
         requireVisibleReplyTarget(senderId, conversation, body);
         Instant createdAt = clock.instant();
-        long sequence = store.allocateSequence(conversation.id(), createdAt)
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
-        ChatMessageRow message = store.insertMessageReturning(UUID.randomUUID(), conversation.id(), sequence,
-                senderId, clientMessageId, body, createdAt)
-                .orElseThrow(() -> ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
+        ChatMessageRow message = store.appendMessageReturning(UUID.randomUUID(), conversation.id(), senderId,
+                clientMessageId, body, createdAt)
+                .orElseThrow(() -> store.findForMember(conversation.id(), senderId).isEmpty()
+                        ? conversationNotFound()
+                        : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         if (bytes != null) store.saveVoice(message.id(), bytes, body.mediaType());
         UUID recipientId = conversation.otherParticipant(senderId);
         if (store.updateMemberActivity(conversation.id(), senderId, recipientId, createdAt,

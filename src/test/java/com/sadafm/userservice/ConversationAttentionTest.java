@@ -60,6 +60,39 @@ class ConversationAttentionTest extends ApiTestBase {
     }
 
     @Test
+    void inboxKeysetHasNoDuplicatesOrGapsWhenActivityTimesAreTied() {
+        registerPeople();
+        register("taylor");
+        follow("alex", "sam");
+        follow("sam", "alex");
+        follow("taylor", "sam");
+        follow("sam", "taylor");
+        start("alex");
+        start("taylor");
+        var viewer = id("sam");
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    UPDATE user_service.conversation_member
+                    SET last_activity_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'
+                    WHERE user_id = ?
+                    """)) {
+                statement.setObject(1, viewer);
+                assertEquals(2, statement.executeUpdate());
+                return null;
+            }
+        });
+
+        var all = conversations.inbox(viewer, 3, null, null);
+        assertEquals(2, all.items().size());
+        var first = conversations.inbox(viewer, 1, null, null);
+        var second = conversations.inbox(viewer, 1, first.nextBeforeActivityAt(), first.nextBeforeConversationId());
+        assertEquals(all.items().getFirst().conversationId(), first.items().getFirst().conversationId());
+        assertEquals(all.items().getLast().conversationId(), second.items().getFirst().conversationId());
+        assertNull(second.nextBeforeConversationId());
+        assertEquals(1, conversations.inbox(id("alex"), 3, null, null).items().size());
+    }
+
+    @Test
     void muteBelongsToTheCurrentMemberAndKeepsUnreadCounts() {
         registerPeople();
         register("taylor");

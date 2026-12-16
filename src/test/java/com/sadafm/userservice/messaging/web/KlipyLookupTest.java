@@ -1,7 +1,18 @@
 package com.sadafm.userservice.messaging.web;
 
 import com.sadafm.userservice.messaging.domain.MessagePayload.GifSize;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import java.util.List;
 import java.util.Map;
@@ -10,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class KlipyLookupTest {
     @Test
@@ -54,6 +66,43 @@ class KlipyLookupTest {
         assertNull(payload.gifSize());
         assertEquals("https://static.klipy.com/still.jpg", payload.previewUrl());
         assertNull(payload.previewSize());
+    }
+
+    @Test
+    void refusesOversizedProviderBodyAndTimesOutStalledBodyAfterHeaders() throws IOException, InterruptedException {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var releaseBody = new CountDownLatch(1);
+        server.createContext("/too-large", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write(new byte[131_073]);
+            }
+        });
+        server.createContext("/stalled", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write(1);
+                exchange.getResponseBody().flush();
+                try {
+                    releaseBody.await(7, TimeUnit.SECONDS);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        server.start();
+        try (var client = HttpClient.newHttpClient()) {
+            String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+            var tooLarge = HttpRequest.newBuilder(URI.create(origin + "/too-large"))
+                    .timeout(Duration.ofSeconds(5)).build();
+            assertThrows(IOException.class, () -> KlipyLookup.fetchBounded(client, tooLarge, Duration.ofSeconds(5)));
+            var stalled = HttpRequest.newBuilder(URI.create(origin + "/stalled"))
+                    .timeout(Duration.ofSeconds(1)).build();
+            assertThrows(HttpTimeoutException.class, () -> KlipyLookup.fetchBounded(client, stalled, Duration.ofSeconds(1)));
+        } finally {
+            releaseBody.countDown();
+            server.stop(0);
+        }
     }
 
     private static Map<?, ?> item(Map<String, ?> formats) {

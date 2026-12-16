@@ -26,57 +26,53 @@ class MessageWriteRepository {
         this.waveformCodec = waveformCodec;
     }
 
-    Optional<Long> allocateSequence(UUID conversationId, Instant at) {
-        return jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    UPDATE user_service.conversation SET next_sequence = next_sequence + 1, updated_at = ?
-                    WHERE id = ? RETURNING next_sequence - 1
-                    """)) {
-                statement.setObject(1, at.atOffset(ZoneOffset.UTC));
-                statement.setObject(2, conversationId);
-                try (var rows = statement.executeQuery()) {
-                    return rows.next() ? Optional.of(rows.getLong(1)) : Optional.empty();
-                }
-            }
-        });
-    }
-
-    Optional<ChatMessageRow> insertMessage(UUID id, UUID conversationId, long sequence, UUID senderId,
+    Optional<ChatMessageRow> appendMessage(UUID id, UUID conversationId, UUID senderId,
                                           UUID clientMessageId, MessagePayload body, Instant at) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.message AS message
-                        (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at, reply_to_message_id)
-                    VALUES (?, ?, ?, ?, ?, ?, jsonb_strip_nulls(jsonb_build_object(
-                        'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
-                        'durationMs', ?::integer, 'mediaType', ?::text,  'waveform', ?::jsonb,
-                        'gifWidth', ?::integer, 'gifHeight', ?::integer,
-                        'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?, ?)
-                    ON CONFLICT (sender_id, client_message_id) DO NOTHING
+                    WITH locked_thread AS (
+                        SELECT id, next_sequence FROM user_service.conversation
+                        WHERE id = ? FOR NO KEY UPDATE
+                    ), inserted AS (
+                        INSERT INTO user_service.message AS message
+                            (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at, reply_to_message_id)
+                        SELECT ?, locked_thread.id, locked_thread.next_sequence, ?, ?, ?,
+                            jsonb_strip_nulls(jsonb_build_object(
+                                'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
+                                'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb,
+                                'gifWidth', ?::integer, 'gifHeight', ?::integer,
+                                'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?, ?
+                        FROM locked_thread
+                        ON CONFLICT (sender_id, client_message_id) DO NOTHING
+                        RETURNING message.*
+                    )
+                    UPDATE user_service.conversation AS thread
+                    SET next_sequence = message.sequence + 1, updated_at = message.created_at
+                    FROM inserted AS message
+                    WHERE thread.id = message.conversation_id
                     RETURNING
                     """ + MessageSql.PROJECTION)) {
-                statement.setObject(1, id);
-                statement.setObject(2, conversationId);
-                statement.setLong(3, sequence);
-                statement.setObject(4, senderId);
-                statement.setObject(5, clientMessageId);
-                statement.setString(6, body.kind());
-                statement.setString(7, body.text());
-                statement.setString(8, body.reference());
-                statement.setString(9, body.url());
-                statement.setString(10, body.previewUrl());
-                statement.setString(11, body.altText());
-                statement.setObject(12, body.durationMs());
-                statement.setString(13, body.mediaType());
-                statement.setString(14, waveformCodec.serialize(body.waveform()));
+                statement.setObject(1, conversationId);
+                statement.setObject(2, id);
+                statement.setObject(3, senderId);
+                statement.setObject(4, clientMessageId);
+                statement.setString(5, body.kind());
+                statement.setString(6, body.text());
+                statement.setString(7, body.reference());
+                statement.setString(8, body.url());
+                statement.setString(9, body.previewUrl());
+                statement.setString(10, body.altText());
+                statement.setObject(11, body.durationMs());
+                statement.setString(12, body.mediaType());
+                statement.setString(13, waveformCodec.serialize(body.waveform()));
                 var gif = body.gifSize();
                 var preview = body.previewSize();
-                statement.setObject(15, gif == null ? null : gif.width());
-                statement.setObject(16, gif == null ? null : gif.height());
-                statement.setObject(17, preview == null ? null : preview.width());
-                statement.setObject(18, preview == null ? null : preview.height());
-                statement.setObject(19, at.atOffset(ZoneOffset.UTC));
-                statement.setObject(20, body.replyToMessageId());
+                statement.setObject(14, gif == null ? null : gif.width());
+                statement.setObject(15, gif == null ? null : gif.height());
+                statement.setObject(16, preview == null ? null : preview.width());
+                statement.setObject(17, preview == null ? null : preview.height());
+                statement.setObject(18, at.atOffset(ZoneOffset.UTC));
+                statement.setObject(19, body.replyToMessageId());
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
@@ -194,7 +190,8 @@ class MessageWriteRepository {
                         )
                     FROM boundary
                     WHERE member.conversation_id = boundary.conversation_id AND member.user_id = boundary.user_id
-                    RETURNING member.last_read_sequence, member.last_read_sequence > boundary.previous_sequence
+                    RETURNING member.last_read_sequence, member.unread_count,
+                              member.last_read_sequence > boundary.previous_sequence
                     """)) {
                 statement.setLong(1, throughSequence);
                 statement.setLong(2, throughSequence);
@@ -202,7 +199,7 @@ class MessageWriteRepository {
                 statement.setObject(4, userId);
                 try (var rows = statement.executeQuery()) {
                     return rows.next()
-                            ? Optional.of(new ConversationStore.ReadAdvance(rows.getLong(1), rows.getBoolean(2)))
+                            ? Optional.of(new ConversationStore.ReadAdvance(rows.getLong(1), rows.getLong(2), rows.getBoolean(3)))
                             : Optional.empty();
                 }
             }

@@ -119,16 +119,6 @@ public class ConversationStore {
         return conversations.updateConversationStatus(conversationId, status, updatedAt);
     }
 
-    public Optional<Long> allocateSequence(UUID conversationId, Instant createdAt) {
-        return writes.allocateSequence(conversationId, createdAt);
-    }
-
-    public Optional<ChatMessageRow> insertMessageReturning(UUID id, UUID conversationId, long sequence, UUID senderId,
-                                                            UUID clientMessageId, String text, Instant createdAt) {
-        return insertMessageReturning(id, conversationId, sequence, senderId, clientMessageId,
-                MessagePayload.text(text), createdAt);
-    }
-
     public void saveVoice(UUID messageId, byte[] bytes, String mediaType) {
         writes.saveVoice(messageId, bytes, mediaType);
     }
@@ -137,9 +127,13 @@ public class ConversationStore {
         return writes.readVoice(messageId);
     }
 
-    public Optional<ChatMessageRow> insertMessageReturning(UUID id, UUID conversationId, long sequence, UUID senderId,
+    /**
+     * Locks the conversation counter and advances it only when this message is actually inserted.
+     * Joins the enclosing send transaction, which also writes member state and durable sync.
+     */
+    public Optional<ChatMessageRow> appendMessageReturning(UUID id, UUID conversationId, UUID senderId,
                                                             UUID clientMessageId, MessagePayload body, Instant createdAt) {
-        return writes.insertMessage(id, conversationId, sequence, senderId, clientMessageId, body, createdAt);
+        return writes.appendMessage(id, conversationId, senderId, clientMessageId, body, createdAt);
     }
 
     public Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId) {
@@ -204,7 +198,7 @@ public class ConversationStore {
         return conversations.findLastReadSequence(conversationId, userId);
     }
 
-    public record ReadAdvance(long sequence, boolean moved) {}
+    public record ReadAdvance(long sequence, long unreadCount, boolean moved) {}
 
     public Optional<ReadAdvance> advanceRead(UUID conversationId, UUID userId, long throughSequence) {
         return writes.advanceRead(conversationId, userId, throughSequence);
