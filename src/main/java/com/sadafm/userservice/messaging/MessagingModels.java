@@ -376,6 +376,11 @@ public final class MessagingModels {
     }
 
     @Serdeable
+    public record ConversationThreadResponse(ConversationDetailsResponse details,
+                                             List<ChatMessageResponse> messages,
+                                             @Nullable Long nextBeforeSequence) {}
+
+    @Serdeable
     public record PendingMessageRequestsPage(List<PendingMessageRequestResponse> items,
                                              @Nullable Instant nextExpiresAt,
                                              @Nullable UUID nextConversationId) {}
