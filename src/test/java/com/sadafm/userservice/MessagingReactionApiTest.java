@@ -4,7 +4,7 @@ import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.MessageReactionStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpHeaders;
@@ -30,7 +30,7 @@ class MessagingReactionApiTest extends ApiTestBase {
 
     @Inject ConversationService conversations;
     @Inject MessageReactionStore repository;
-    @Inject List<UserStreamRefresh> refresh;
+    @Inject MessagingSync refresh;
     @Inject JdbcOperations jdbc;
 
     @Override
@@ -183,8 +183,7 @@ class MessagingReactionApiTest extends ApiTestBase {
     }
 
     private long revision(String actor) {
-        return refresh.stream().filter(stream -> stream.eventName().equals("messaging.refresh"))
-                .findFirst().orElseThrow().revision(id(actor));
+        return refresh.revision(id(actor));
     }
 
     private long interruptionCount(UUID messageId) {

@@ -55,7 +55,7 @@ class ConversationAttentionTest extends ApiTestBase {
         });
         assertSummary("sam", 1, 1, 0);
 
-        send(HttpRequest.PUT(CONVERSATIONS + "/" + active + "/read", Map.of("throughSequence", 1)), "sam");
+        readChat(active, "sam", 1);
         assertSummary("sam", 0, 0, 0);
         conversations.send(id("alex"), active,
                 new com.sadafm.userservice.messaging.dto.SendMessageRequest(UUID.randomUUID(), "Again"));
@@ -154,8 +154,9 @@ class ConversationAttentionTest extends ApiTestBase {
         register("taylor");
         follow("alex", "sam");
         follow("sam", "alex");
-        var path = CONVERSATIONS + "/" + start("alex");
-        send(HttpRequest.PUT(path + "/read", Map.of("throughSequence", 1)), "sam");
+        var conversationId = start("alex");
+        var path = CONVERSATIONS + "/" + conversationId;
+        readChat(conversationId, "sam", 1);
         send(HttpRequest.PUT(path + "/mute", Map.of("duration", "INDEFINITE")), "sam");
 
         var sam = get(path, "sam");
@@ -182,25 +183,24 @@ class ConversationAttentionTest extends ApiTestBase {
         send(HttpRequest.PUT(CONVERSATIONS + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "alex");
         follow("alex", "sam");
         follow("sam", "alex");
-        var started = post(CONVERSATIONS, "alex", Map.of(
+        var started = startChat("alex", Map.of(
                 "recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "First"));
         assertEquals("ACTIVE", started.get("status"));
         assertEquals(0L, ((Number) ((Map<?, ?>) started.get("inboxUpdate")).get("unreadCount")).longValue());
 
         var path = CONVERSATIONS + "/" + started.get("conversationId") + "/messages";
-        post(path, "sam", Map.of("clientMessageId", UUID.randomUUID(), "text", "Another message"));
+        sendChat(started.get("conversationId"), "sam", Map.of("clientMessageId", UUID.randomUUID(), "text", "Another message"));
         var payload = Map.of("clientMessageId", UUID.randomUUID(), "text", "Sender hasn’t read the other message");
-        var fresh = post(path, "sam", payload);
+        var fresh = sendChat(started.get("conversationId"), "sam", payload);
         var activity = (Map<?, ?>) fresh.get("inboxUpdate");
         assertEquals(1L, ((Number) activity.get("unreadCount")).longValue());
         assertEquals(2L, ((Number) inboxFirst("alex").get("unreadCount")).longValue());
         assertEquals(inboxFirst("sam").get("lastActivityAt"), activity.get("lastActivityAt"));
         assertEquals(inboxFirst("sam").get("unreadCount"), activity.get("unreadCount"));
 
-        send(HttpRequest.PUT(CONVERSATIONS + "/" + started.get("conversationId") + "/read",
-                Map.of("throughSequence", 1)), "sam");
+        readChat(started.get("conversationId"), "sam", 1);
         assertEquals(0L, ((Number) inboxFirst("sam").get("unreadCount")).longValue());
-        var retry = post(path, "sam", payload);
+        var retry = sendChat(started.get("conversationId"), "sam", payload);
         assertEquals(fresh.get("message"), retry.get("message"));
         assertFalse(retry.containsKey("inboxUpdate"));
         assertEquals(2L, ((Number) inboxFirst("alex").get("unreadCount")).longValue());
@@ -209,7 +209,7 @@ class ConversationAttentionTest extends ApiTestBase {
     @Test
     void pendingRequestResponseDoesNotClaimAnInboxUpdate() {
         registerPeople();
-        var pending = post(CONVERSATIONS, "alex", Map.of(
+        var pending = startChat("alex", Map.of(
                 "recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         assertEquals("PENDING", pending.get("status"));
         assertFalse(pending.containsKey("inboxUpdate"));

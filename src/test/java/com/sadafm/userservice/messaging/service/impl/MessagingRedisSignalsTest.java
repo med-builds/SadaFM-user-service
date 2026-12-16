@@ -1,9 +1,8 @@
 package com.sadafm.userservice.messaging.service.impl;
 
 import com.sadafm.userservice.messaging.dto.MessagingNotice;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.service.MessagingSync;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import io.micronaut.http.sse.Event;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -14,7 +13,6 @@ import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 class MessagingRedisSignalsTest {
     private static final String METRIC = "sadafm.messaging.redis.hint.outcomes";
@@ -28,19 +26,19 @@ class MessagingRedisSignalsTest {
         signals.receiveRevision(user + ":1");
         assertEquals(1, count(metrics, "revision", "fail_zero_subscriber"));
 
-        var slow = new LimitedSubscriber<UserStreamRefresh.LiveRevision>();
+        var slow = new LimitedSubscriber<MessagingSync.LiveRevision>();
         signals.liveRevisions(user).subscribe(slow);
-        var fast = new ArrayList<UserStreamRefresh.LiveRevision>();
-        var other = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var fast = new ArrayList<MessagingSync.LiveRevision>();
+        var other = new ArrayList<MessagingSync.LiveRevision>();
         var fastTab = signals.liveRevisions(user).subscribe(fast::add);
         var otherTab = signals.liveRevisions(another).subscribe(other::add);
         signals.receiveRevision(user + ":2");
         signals.receiveRevision(another + ":7!");
         signals.receiveRevision(user + ":3!");
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null)), slow.received);
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null),
-                new UserStreamRefresh.LiveRevision(3, true, null)), fast);
-        assertEquals(List.of(new UserStreamRefresh.LiveRevision(7, true, null)), other);
+        assertEquals(List.of(new MessagingSync.LiveRevision(2, false, null)), slow.received);
+        assertEquals(List.of(new MessagingSync.LiveRevision(2, false, null),
+                new MessagingSync.LiveRevision(3, true, null)), fast);
+        assertEquals(List.of(new MessagingSync.LiveRevision(7, true, null)), other);
         assertEquals(1, count(metrics, "revision", "backpressure"));
         slow.dispose();
         fastTab.dispose();
@@ -53,15 +51,15 @@ class MessagingRedisSignalsTest {
         var user = UUID.randomUUID();
         var observer = UUID.randomUUID();
         var conversation = UUID.randomUUID();
-        var received = new ArrayList<UserStreamRefresh.LiveRevision>();
-        var excluded = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var received = new ArrayList<MessagingSync.LiveRevision>();
+        var excluded = new ArrayList<MessagingSync.LiveRevision>();
         var subscriber = signals.liveRevisions(user).subscribe(received::add);
         var otherSubscriber = signals.liveRevisions(observer).subscribe(excluded::add);
         try {
             signals.receiveRevision(user + ":12:" + conversation);
             signals.receiveRevision(user + ":13!");
-            assertEquals(List.of(new UserStreamRefresh.LiveRevision(12, false, conversation),
-                    new UserStreamRefresh.LiveRevision(13, true, null)), received);
+            assertEquals(List.of(new MessagingSync.LiveRevision(12, false, conversation),
+                    new MessagingSync.LiveRevision(13, true, null)), received);
             assertEquals(List.of(), excluded);
         } finally {
             subscriber.dispose();
@@ -75,14 +73,14 @@ class MessagingRedisSignalsTest {
         var first = UUID.randomUUID();
         var second = UUID.randomUUID();
         var conversation = UUID.randomUUID();
-        var a = new ArrayList<UserStreamRefresh.LiveRevision>();
-        var b = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var a = new ArrayList<MessagingSync.LiveRevision>();
+        var b = new ArrayList<MessagingSync.LiveRevision>();
         var one = signals.liveRevisions(first).subscribe(a::add);
         var two = signals.liveRevisions(second).subscribe(b::add);
         try {
             signals.receiveRevision(first + ":1:" + conversation + "\n" + second + ":2!\ninvalid");
-            assertEquals(List.of(new UserStreamRefresh.LiveRevision(1, false, conversation)), a);
-            assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, true, null)), b);
+            assertEquals(List.of(new MessagingSync.LiveRevision(1, false, conversation)), a);
+            assertEquals(List.of(new MessagingSync.LiveRevision(2, true, null)), b);
         } finally {
             one.dispose();
             two.dispose();
@@ -100,11 +98,11 @@ class MessagingRedisSignalsTest {
         tab.dispose();
         signals.receiveRevision(user + ":1");
         assertEquals(1, count(metrics, "revision", "fail_zero_subscriber"));
-        var received = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var received = new ArrayList<MessagingSync.LiveRevision>();
         var reconnected = signals.liveRevisions(user).subscribe(received::add);
         try {
             signals.receiveRevision(user + ":2");
-            assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null)), received);
+            assertEquals(List.of(new MessagingSync.LiveRevision(2, false, null)), received);
         } finally {
             reconnected.dispose();
             unrelated.dispose();
@@ -117,7 +115,7 @@ class MessagingRedisSignalsTest {
         var metrics = new SimpleMeterRegistry();
         var signals = new MessagingRedisSignals(null, mapper, metrics);
         var user = UUID.randomUUID();
-        var slow = new LimitedSubscriber<Event<?>>();
+        var slow = new LimitedSubscriber<MessagingNotice>();
         signals.liveNotices(user).subscribe(slow);
         var notice = new MessagingNotice(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 MessagingNotice.Kind.MESSAGE, MessagingNotice.MediaType.TEXT, false, false);
@@ -125,8 +123,7 @@ class MessagingRedisSignalsTest {
         signals.receiveNotice(payload);
         signals.receiveNotice(payload);
         assertEquals(1, slow.received.size());
-        assertEquals("messaging.notice", slow.received.getFirst().getName());
-        assertNull(slow.received.getFirst().getId());
+        assertEquals(notice, slow.received.getFirst());
         assertEquals(1, count(metrics, "notice", "backpressure"));
         assertEquals(List.of("kind", "result"), metrics.getMeters().getFirst().getId().getTags()
                 .stream().map(tag -> tag.getKey()).toList());
