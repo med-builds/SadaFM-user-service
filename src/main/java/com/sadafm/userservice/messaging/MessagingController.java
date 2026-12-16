@@ -106,6 +106,16 @@ class MessagingController {
                 beforeConversationId, unreadOnly, query == null ? "" : query));
     }
 
+    @Get("/conversations/bootstrap")
+    HttpResponse<MessagingService.InboxBootstrap> bootstrap(
+            @CurrentUser UUID userId,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
+            @QueryValue(defaultValue = "false") boolean unreadOnly,
+            @Nullable @QueryValue @Size(max = 80) String query) {
+        return HttpResponse.ok(conversations.bootstrap(userId, size, unreadOnly, query == null ? "" : query));
+    }
+
     @Get("/conversations/unread-summary")
     HttpResponse<ConversationUnreadSummaryResponse> unreadSummary(@CurrentUser UUID userId) {
         return HttpResponse.ok(conversations.unreadSummary(userId));
@@ -136,6 +146,15 @@ class MessagingController {
     HttpResponse<?> updatePrivacy(@CurrentUser UUID userId, @Body @Valid UpdateMessagingPrivacyRequest request) {
         conversations.updatePrivacy(userId, request);
         return HttpResponse.noContent();
+    }
+
+    @Get("/conversations/{conversationId}/thread")
+    HttpResponse<MessagingService.ThreadSnapshot> thread(
+            @CurrentUser UUID userId,
+            @PathVariable UUID conversationId,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size) {
+        return HttpResponse.ok(conversations.thread(userId, conversationId, size));
     }
 
     @Get("/conversations/{conversationId}/messages")
