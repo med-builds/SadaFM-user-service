@@ -105,6 +105,8 @@ otel:
 sadafm:
   messaging:
     enabled: ${SADAFM_MESSAGING_ENABLED:false}
+    socket:
+      enabled: ${SADAFM_MESSAGING_SOCKET_ENABLED:false}
     klipy:
       key: ${SADAFM_MESSAGING_KLIPY_KEY:}
     voice:

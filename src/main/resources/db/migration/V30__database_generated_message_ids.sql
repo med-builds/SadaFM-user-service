@@ -7,5 +7,5 @@ BEGIN
     ELSE
         ALTER TABLE user_service.message ALTER COLUMN id SET DEFAULT gen_random_uuid();
     END IF;
-END
+END;
 $$;
