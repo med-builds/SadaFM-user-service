@@ -287,18 +287,27 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             """, nativeQuery = true)
     List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit, boolean unreadOnly, String query);
 
-    @Query(value = "SELECT " + MessageSql.PROJECTION + """
+    String VIEWER_HISTORY = "SELECT " + MessageSql.PROJECTION + """
             FROM user_service.message message
             JOIN user_service.conversation_member member
               ON member.conversation_id = message.conversation_id AND member.user_id = :userId
             WHERE message.conversation_id = :conversationId
-              AND message.sequence < :beforeSequence
               AND
-            """ + MessageSql.VIEWER_VISIBILITY + """
+            """ + MessageSql.VIEWER_VISIBILITY;
+
+    @Query(value = VIEWER_HISTORY + """
+            AND message.sequence < :beforeSequence
             ORDER BY message.sequence DESC
             LIMIT :limit
             """, nativeQuery = true)
     List<ChatMessageRow> findHistory(UUID conversationId, UUID userId, long beforeSequence, int limit);
+
+    @Query(value = VIEWER_HISTORY + """
+            AND message.sequence > :afterSequence
+            ORDER BY message.sequence ASC
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<ChatMessageRow> findNewerMessages(UUID conversationId, UUID userId, long afterSequence, int limit);
 
     @Query(value = """
             SELECT message.id AS message_id, message.sender_id, message.type AS kind,

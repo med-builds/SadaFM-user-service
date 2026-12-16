@@ -7,6 +7,7 @@ import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.dto.ChatMessageUpdatesResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.dto.ConversationDetailsResponse;
@@ -127,6 +128,16 @@ class ConversationController {
             @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size,
             @Nullable @QueryValue @Min(1) Long beforeSequence) {
         return HttpResponse.ok(conversations.history(userId, conversationId, size, beforeSequence));
+    }
+
+    @Get("/{conversationId}/messages/after")
+    HttpResponse<ChatMessageUpdatesResponse> newerMessages(
+            @CurrentUser UUID userId,
+            @PathVariable UUID conversationId,
+            @QueryValue @Min(0) long afterSequence,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size) {
+        return HttpResponse.ok(conversations.newerMessages(userId, conversationId, size, afterSequence));
     }
 
     @Get("/{conversationId}/messages/{messageId}/context")

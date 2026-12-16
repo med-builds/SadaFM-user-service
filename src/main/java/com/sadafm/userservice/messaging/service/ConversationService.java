@@ -18,6 +18,7 @@ import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
+import com.sadafm.userservice.messaging.dto.ChatMessageUpdatesResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.domain.MessageQuoteRow;
 import com.sadafm.userservice.messaging.dto.ChatMessageResponse;
@@ -325,13 +326,7 @@ public class ConversationService {
     }
 
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
-        requireActiveUsers(userId);
-        ConversationRow conversation = findMember(conversationId, userId);
-        requireActiveUsers(conversation.otherParticipant(userId));
-        requireNotBlocked(userId, conversation.otherParticipant(userId));
-        if (conversation.status() == ConversationStatus.RESTRICTED) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
-        }
+        requireHistoryAccess(userId, conversationId);
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
         List<ChatMessageRow> rows = store.history(conversationId, userId, cursor, size + 1);
         boolean hasNext = rows.size() > size;
@@ -339,6 +334,24 @@ public class ConversationService {
         Long nextBeforeSequence = hasNext ? page.getLast().sequence() : null;
         return new ChatMessageHistoryResponse(messageResponses(userId, conversationId, page.reversed()),
                 nextBeforeSequence);
+    }
+
+    public ChatMessageUpdatesResponse newerMessages(UUID userId, UUID conversationId, int size, long afterSequence) {
+        requireHistoryAccess(userId, conversationId);
+        var rows = store.newerMessages(conversationId, userId, afterSequence, size + 1);
+        var page = rows.subList(0, Math.min(size, rows.size()));
+        return new ChatMessageUpdatesResponse(messageResponses(userId, conversationId, page), rows.size() > size);
+    }
+
+    private void requireHistoryAccess(UUID userId, UUID conversationId) {
+        requireActiveUsers(userId);
+        var conversation = findMember(conversationId, userId);
+        UUID peer = conversation.otherParticipant(userId);
+        requireActiveUsers(peer);
+        requireNotBlocked(userId, peer);
+        if (conversation.status() == ConversationStatus.RESTRICTED) {
+            throw conversationNotFound();
+        }
     }
 
     public ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID anchorMessageId) {
