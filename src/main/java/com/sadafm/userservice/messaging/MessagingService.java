@@ -950,14 +950,14 @@ public class MessagingService {
     public MessageReactionsResponse putReaction(UUID actorId, UUID conversationId, UUID messageId, String emoji) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                writes.putReaction(conversationId, messageId, actorId, emoji));
+                messages.upsertReaction(conversationId, messageId, actorId, emoji) == 1);
     }
 
     @Transactional
     public MessageReactionsResponse removeReaction(UUID actorId, UUID conversationId, UUID messageId) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                writes.removeReaction(conversationId, messageId, actorId));
+                messages.deleteReaction(conversationId, messageId, actorId) == 1);
     }
 
     private UUID authorizeReaction(UUID actor, UUID conversation, UUID message) {
@@ -984,7 +984,7 @@ public class MessagingService {
         return eligibility.eligible(userId, messageId)
                 .filter(MessagingNotice::previewAllowed)
                 .filter(notice -> conversationId.equals(notice.conversationId()))
-                .flatMap(notice -> writes.findNotificationPreview(userId, conversationId, messageId));
+                .flatMap(notice -> messages.findNotificationPreview(userId, conversationId, messageId));
     }
 
     @Singleton
