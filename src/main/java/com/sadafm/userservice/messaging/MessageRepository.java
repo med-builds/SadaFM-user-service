@@ -2,22 +2,25 @@ package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageRow;
 import com.sadafm.userservice.messaging.MessagingModels.Conversation;
+import com.sadafm.userservice.messaging.MessagingModels.MessageEnrichment;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.MessageQuoteRow;
-import com.sadafm.userservice.messaging.MessagingModels.MessageEnrichment;
 import com.sadafm.userservice.messaging.MessagingModels.MessageReactionSummary;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
+import io.micronaut.core.annotation.Introspected;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.annotation.TypeDef;
-import io.micronaut.data.model.DataType;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.data.model.DataType;
 import io.micronaut.data.model.query.builder.sql.Dialect;
 import io.micronaut.data.repository.GenericRepository;
+import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
+
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -317,7 +320,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """ + VIEWER_VISIBILITY, nativeQuery = true)
     Optional<VoiceMedia> findVisibleVoice(UUID conversationId, UUID userId, UUID messageId);
 
-    @io.micronaut.transaction.annotation.Transactional
+    @Transactional
     @Query(value = """
             WITH eligible_message AS (
                 SELECT message.id FROM user_service.message message
@@ -338,7 +341,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     boolean report(UUID reporterId, UUID conversationId, UUID messageId, String reason, Instant createdAt);
 
-    @io.micronaut.transaction.annotation.Transactional
+    @Transactional
     @Query(value = """
             WITH boundary AS (
                 SELECT member.conversation_id, member.user_id,
@@ -401,7 +404,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
     @Singleton
     public static class Writes {
         public record AppendedMessage(ChatMessageRow message, long senderUnread) {}
-        @io.micronaut.core.annotation.Introspected
+        @Introspected
         public record ReadAdvance(long sequence, long unreadCount, boolean moved) {}
 
         private final JdbcOperations jdbc;
@@ -503,7 +506,5 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                 }
             });
         }
-
-
     }
 }
