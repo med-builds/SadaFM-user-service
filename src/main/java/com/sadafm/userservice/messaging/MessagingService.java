@@ -84,6 +84,7 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.TaskScheduler;
 import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.serde.ObjectMapper;
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.transaction.TransactionDefinition;
 import io.micronaut.transaction.annotation.Transactional;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
@@ -314,7 +315,10 @@ public class MessagingService {
     }
 
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
-        var state = visibleAccess(userId, conversationId);
+        return details(conversationId, visibleAccess(userId, conversationId));
+    }
+
+    private ConversationDetailsResponse details(UUID conversationId, SendPreflight state) {
         var summary = profiles.getSummaries(List.of(state.recipientId())).stream().findFirst()
                 .orElseThrow(MessagingService::conversationNotFound);
         return new ConversationDetailsResponse(conversationId, state.status(), summary,
@@ -405,8 +409,33 @@ public class MessagingService {
                 last == null ? null : last.conversationId());
     }
 
+    @Serdeable
+    public record InboxBootstrap(long revision, ConversationInboxResponse conversations,
+                                 ConversationUnreadSummaryResponse unreadSummary) {}
+
+    @Serdeable
+    public record ThreadSnapshot(ConversationDetailsResponse details, ChatMessageHistoryResponse history) {}
+
+    /** The inbox, counts and revision must describe the same database snapshot. */
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public InboxBootstrap bootstrap(UUID userId, int size, boolean unreadOnly, String query) {
+        var page = inbox(userId, size, null, null, unreadOnly, query);
+        return new InboxBootstrap(store.revision(userId), page, store.unreadSummary(userId, clock.instant()));
+    }
+
+    /** Authorize once and use a consistent snapshot for the initial thread and its history. */
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public ThreadSnapshot thread(UUID userId, UUID conversationId, int size) {
+        var detail = details(conversationId, visibleAccess(userId, conversationId));
+        return new ThreadSnapshot(detail, historyPage(userId, conversationId, size, null));
+    }
+
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         requireHistoryAccess(userId, conversationId);
+        return historyPage(userId, conversationId, size, beforeSequence);
+    }
+
+    private ChatMessageHistoryResponse historyPage(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
         List<ChatMessageRow> rows = messages.history(conversationId, userId, cursor, size + 1);
         boolean hasNext = rows.size() > size;
