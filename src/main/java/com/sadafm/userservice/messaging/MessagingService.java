@@ -1901,22 +1901,6 @@ class MessagingOutboxPublisher {
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @Slf4j
 class MessagingNoticePublisher {
-    private static final String CLAIM = """
-            WITH next_job AS (
-                SELECT message_id FROM user_service.messaging_interruption_outbox
-                 WHERE finished_at IS NULL AND (claimed_until IS NULL OR claimed_until < CURRENT_TIMESTAMP)
-                   AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
-                 ORDER BY created_at, message_id LIMIT 1 FOR UPDATE SKIP LOCKED
-            )
-            UPDATE user_service.messaging_interruption_outbox j
-               SET claim_id = ?, claimed_until = CURRENT_TIMESTAMP + INTERVAL '30 seconds'
-              FROM next_job WHERE j.message_id = next_job.message_id
-             RETURNING j.message_id, j.user_id, j.kind,
-                       j.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 seconds' AS push_ready,
-                       (EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - j.created_at)) * 1000)::bigint AS age_ms
-            """;
-
-    private final JdbcOperations jdbc;
     private final ConversationRepository store;
     private final MessagingActivity activity;
     private final MessagingNoticeEligibility eligibility;
@@ -1929,10 +1913,9 @@ class MessagingNoticePublisher {
     private final AtomicBoolean graceScheduled = new AtomicBoolean();
     private final ExecutorService executor;
 
-    MessagingNoticePublisher(JdbcOperations jdbc, ConversationRepository store, MessagingActivity activity, MessagingNoticeEligibility eligibility,
+    MessagingNoticePublisher(ConversationRepository store, MessagingActivity activity, MessagingNoticeEligibility eligibility,
                             MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
                             MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
-        this.jdbc = jdbc;
         this.store = store;
         this.activity = activity;
         this.eligibility = eligibility;
@@ -2046,24 +2029,15 @@ class MessagingNoticePublisher {
     }
 
     private Optional<Job> claim() {
-        UUID claimId = UUID.randomUUID();
-        return jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement(CLAIM)) {
-                stmt.setObject(1, claimId);
-                try (var rows = stmt.executeQuery()) {
-                    if (!rows.next()) return Optional.empty();
-                    return Optional.of(new Job(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class),
-                            MessagingNotice.Kind.valueOf(rows.getString(3)), claimId, rows.getBoolean(4), rows.getLong(5)));
-                }
-            }
-        });
+        return store.claimNotice(UUID.randomUUID());
     }
 
     private boolean finish(Job job) {
         return store.finishNotice(job.messageId(), job.claimId()) == 1;
     }
 
-    private record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
+    @io.micronaut.core.annotation.Introspected
+    record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}
 }
 
 record MessagingOutboxWake() {}
