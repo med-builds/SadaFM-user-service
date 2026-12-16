@@ -2,6 +2,8 @@ package com.sadafm.userservice;
 
 import com.sadafm.userservice.messaging.domain.MessagePayload;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.dto.SendMessageRequest;
+import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -95,6 +97,27 @@ class MessagingMutationTest extends ApiTestBase {
         assertNull(tombstone.voice());
         assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.GET(voicePath + "/voice"), "sam"));
         assertEquals(0, count("SELECT count(*) FROM user_service.message_voice WHERE message_id = ?", voice.id()));
+    }
+
+    @Test
+    void deletingReadHiddenOrOwnMessagesNeverDecrementsAnUnrelatedUnreadMessage() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var first = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Already read"));
+        var thread = first.conversationId();
+        conversations.advanceRead(sam, thread, new AdvanceConversationReadRequest(first.message().sequence()));
+        var hidden = conversations.send(alex, thread, new SendMessageRequest(UUID.randomUUID(), "Hide me")).message();
+        var remaining = conversations.send(alex, thread, new SendMessageRequest(UUID.randomUUID(), "Keep unread")).message();
+        assertEquals(2, unread("sam"));
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, hidden.id()) + "/for-me"), "sam").getStatus());
+        assertEquals(1, unread("sam"));
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, hidden.id()) + "/for-everyone"), "alex").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, first.message().id()) + "/for-everyone"), "alex").getStatus());
+        assertEquals(1, unread("sam"));
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(path(thread, remaining.id()) + "/for-me"), "alex").getStatus());
+        assertEquals(1, unread("sam"));
+        assertEquals(0, unread("alex"));
     }
 
     private void prepareUsers() {

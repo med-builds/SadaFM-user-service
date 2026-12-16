@@ -75,7 +75,6 @@ public class MessageMutationService {
         lockActiveConversation(actor, conversation);
         findTarget(actor, conversation, message);
         if (conversations.hideMessage(message, actor)) {
-            conversations.refreshUnreadCount(conversation, actor);
             sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor);
         }
     }
@@ -88,8 +87,6 @@ public class MessageMutationService {
         if (target.deleted()) return;
         if (target.hidden()) throw notFound();
         if (conversations.tombstoneMessage(conversation, message, actor, clock.instant())) {
-            if ("VOICE".equals(target.kind())) conversations.removePrivateVoice(message);
-            conversations.refreshUnreadCount(conversation, peer);
             sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
         }
     }

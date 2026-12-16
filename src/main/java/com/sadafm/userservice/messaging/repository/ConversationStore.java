@@ -43,16 +43,13 @@ public class ConversationStore {
     }
 
     public boolean hideMessage(UUID messageId, UUID actorId) {
-        return mutations.hide(messageId, actorId) == 1;
+        return mutations.hide(messageId, actorId);
     }
 
     public boolean tombstoneMessage(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt) {
-        return mutations.tombstone(conversationId, messageId, actorId, deletedAt) == 1;
+        return mutations.tombstone(conversationId, messageId, actorId, deletedAt);
     }
 
-    public void removePrivateVoice(UUID messageId) {
-        mutations.removeVoice(messageId);
-    }
 
     public boolean matchesOriginalText(UUID messageId, String originalText) {
         return mutations.matchesOriginalText(messageId, originalText);
