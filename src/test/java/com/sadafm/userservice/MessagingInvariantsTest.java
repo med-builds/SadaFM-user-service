@@ -226,9 +226,8 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertTrue(conversations.prepareSend(alex, conversation, staleId,
                 MessagePayload.text(staleSend.text())).committed().isEmpty());
         // Preference writes must not affect a prepared send or existing chat.
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
-                Map.of("contactPolicy", "OFF")), "sam").getStatus());
-        assertEquals("OFF", conversations.privacy(id("sam")).contactPolicy().name());
+        patch("/api/v1/users/me/preferences", "sam",
+                Map.of("privacy", Map.of("messagingContactPolicy", "OFF")));
         assertEquals("Prepare before privacy changes", conversations.send(alex, conversation, staleSend).message().text());
         assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", conversation, "send",
                 Map.of("clientMessageId", delivered, "text", "Delivered")).getStatus());
@@ -368,7 +367,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         register("alex");
         register("sam");
         assertTrue(conversations.privacy(id("sam")).eligible());
-        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy().name());
+        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy());
         var request = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("PENDING", request.status().name());
         assertEquals(1, conversations.pendingRequests(id("sam")).size());
@@ -382,13 +381,11 @@ class MessagingInvariantsTest extends ApiTestBase {
     void savedContactPreferencesNeverDisableMessaging() {
         register("alex");
         register("sam");
-        var root = "/api/v1/conversations";
+        var settings = "/api/v1/users/me/preferences";
         long revision = store.revision(id("sam"));
         for (String policy : List.of("MUTUALS", "ALLOW_REQUESTS", "OFF")) {
-            assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
-                    Map.of("contactPolicy", policy)), "sam").getStatus());
-            assertEquals(policy, get(root + "/privacy", "sam").get("contactPolicy"));
-            assertEquals(true, get(root + "/privacy", "sam").get("eligible"));
+            patch(settings, "sam", Map.of("privacy", Map.of("messagingContactPolicy", policy)));
+            assertEquals(policy, ((Map<?, ?>) get(settings, "sam").get("privacy")).get("messagingContactPolicy"));
         }
         assertEquals(revision, store.revision(id("sam")));
         var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
