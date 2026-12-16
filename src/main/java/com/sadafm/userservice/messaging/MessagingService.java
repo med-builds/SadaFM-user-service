@@ -261,9 +261,9 @@ public class MessagingService {
 
     private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                       MessagePayload body, @Nullable byte[] bytes) {
-        requireActiveUsers(senderId);
-        var before = findMember(conversationId, senderId);
-        UUID recipientId = before.otherParticipant(senderId);
+        var before = access(conversationId, senderId, null);
+        requireActive(before.senderActive());
+        UUID recipientId = before.recipientId();
         pairGuard.lockWithinTransaction(senderId, recipientId);
 
         // Lock the recipient's policy before taking the authoritative send snapshot.
@@ -275,7 +275,8 @@ public class MessagingService {
         requireActive(current.recipientActive());
         requireCanReceive(current, policy);
         rejectBlock(current.blocked());
-        var conversation = new ConversationRow(before.id(), before.userLow(), before.userHigh(), current.status());
+        var pair = UserPair.of(senderId, recipientId);
+        var conversation = new ConversationRow(conversationId, pair.low(), pair.high(), current.status());
         requireMediaConversation(current.status(), body);
         if (current.retryCandidate()) {
             var retry = findRetriedSend(senderId, conversation, clientMessageId, body);
