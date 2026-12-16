@@ -1,14 +1,14 @@
 package com.sadafm.userservice.messaging.service;
 
-import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageMutationTarget;
 import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
 import com.sadafm.userservice.messaging.dto.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.dto.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.dto.EditChatMessageResponse;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
+import com.sadafm.userservice.messaging.repository.MessageReactionStore;
+import com.sadafm.userservice.messaging.dto.MessageReactionsResponse;
 import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
-import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import com.sadafm.userservice.social.service.SocialRelationships;
@@ -31,7 +31,7 @@ public class MessageMutationService {
     private static final long EDIT_WINDOW_MINUTES = 15;
 
     private final ConversationStore conversations;
-    private final ProfileDirectory profiles;
+    private final MessageReactionStore reactions;
     private final SocialRelationships relationships;
     private final SocialPairGuard pairGuard;
     private final MessagingSync sync;
@@ -101,13 +101,7 @@ public class MessageMutationService {
     }
 
     private UUID requireActiveConversation(UUID actor, UUID conversation) {
-        var row = conversations.findForMember(conversation, actor).orElseThrow(MessageMutationService::notFound);
-        UUID peer = row.otherParticipant(actor);
-        if (row.status() != ConversationStatus.ACTIVE) throw notFound();
-        var active = profiles.activeStatusesFromDatabase(List.of(actor, peer));
-        if (!Boolean.TRUE.equals(active.get(actor)) || !Boolean.TRUE.equals(active.get(peer))
-                || relationships.blockedBetween(actor, peer)) throw notFound();
-        return peer;
+        return conversations.findActivePeer(conversation, actor).orElseThrow(MessageMutationService::notFound);
     }
 
     private boolean canSend(UUID actor, UUID peer, boolean locked) {
@@ -128,5 +122,38 @@ public class MessageMutationService {
 
     private static RuntimeException notFound() {
         return ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
+    }
+
+    @Transactional
+    public MessageReactionsResponse putReaction(UUID actorId, UUID conversationId, UUID messageId, String emoji) {
+        UUID peer = authorizeReaction(actorId, conversationId, messageId);
+        return finishReaction(actorId, peer, conversationId, messageId,
+                reactions.put(conversationId, messageId, actorId, emoji));
+    }
+
+    @Transactional
+    public MessageReactionsResponse removeReaction(UUID actorId, UUID conversationId, UUID messageId) {
+        UUID peer = authorizeReaction(actorId, conversationId, messageId);
+        return finishReaction(actorId, peer, conversationId, messageId,
+                reactions.remove(conversationId, messageId, actorId));
+    }
+
+    private UUID authorizeReaction(UUID actor, UUID conversation, UUID message) {
+        UUID peer = lockActiveConversation(actor, conversation);
+        if (!conversations.isMessageVisible(conversation, actor, message)) throw notFound();
+        return peer;
+    }
+
+    private MessageReactionsResponse finishReaction(UUID actorId, UUID peer, UUID conversationId, UUID messageId,
+                                             boolean changed) {
+        if (changed) {
+            if (conversations.isMessageVisible(conversationId, peer, messageId)) {
+                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId, peer);
+            } else {
+                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
+            }
+        }
+        return new MessageReactionsResponse(reactions.summaries(List.of(messageId), actorId)
+                .getOrDefault(messageId, List.of()));
     }
 }

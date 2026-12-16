@@ -78,6 +78,10 @@ public class ConversationStore {
         return conversations.findForMember(conversationId, userId);
     }
 
+    public Optional<UUID> findActivePeer(UUID conversationId, UUID userId) {
+        return conversations.findActivePeer(conversationId, userId);
+    }
+
     public Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId) {
         return conversations.findSendPreflight(conversationId, senderId, clientMessageId);
     }

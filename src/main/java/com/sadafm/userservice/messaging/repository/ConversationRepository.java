@@ -103,6 +103,22 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
     Optional<ConversationRow> findForMember(UUID conversationId, UUID userId);
 
     @Query(value = """
+            SELECT peer.id
+            FROM user_service.conversation c
+            JOIN user_service.conversation_member member
+              ON member.conversation_id = c.id AND member.user_id = :userId
+            JOIN user_service.users actor ON actor.id = member.user_id AND actor.status = 'ACTIVE'
+            JOIN user_service.users peer ON peer.id = CASE WHEN c.user_low = :userId
+                THEN c.user_high ELSE c.user_low END AND peer.status = 'ACTIVE'
+            WHERE c.id = :conversationId AND c.status = 'ACTIVE'
+              AND NOT EXISTS (SELECT 1 FROM user_service.social_block_pairs block
+                              WHERE (block.blocker_id = :userId AND block.blocked_id = peer.id)
+                                 OR (block.blocked_id = :userId AND block.blocker_id = peer.id))
+            """, nativeQuery = true)
+    Optional<UUID> findActivePeer(UUID conversationId, UUID userId);
+
+
+    @Query(value = """
             WITH pair AS (
                 SELECT thread.status, CASE WHEN thread.user_low = :senderId
                     THEN thread.user_high ELSE thread.user_low END AS recipient_id
