@@ -51,6 +51,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -80,6 +82,7 @@ class ChatWebSocket {
     private final Validator validator;
     private final MessagingRedisSignals signals;
     private final Scheduler worker;
+    private final ConcurrentHashMap<DeliveryKey, CompletableFuture<ChatMessageUpdatesResponse>> inFlight = new ConcurrentHashMap<>();
 
     ChatWebSocket(MessagingService conversations, MessageSendAdmission admission, MessagingActivity activity,
                     StatefulRedisConnection<String, String> redis, MessagingSync revisions, Validator validator,
@@ -216,8 +219,7 @@ class ChatWebSocket {
             try {
                 // The sender's acknowledgement may contain a reply preview hidden from this viewer.
                 // Use the existing viewer-authorized history query instead of broadcasting that DTO.
-                var updates = conversations.newerMessages(user, cursor.conversationId(),
-                        MessagingConstants.MAX_PAGE_SIZE, cursor.sequence());
+                var updates = sharedUpdates(new DeliveryKey(user, cursor, revision.value()));
                 if (watch.cursor.get() == cursor) {
                     frame.put("updates", updates);
                     if (!updates.hasMore()) watch.cursor.compareAndSet(cursor,
@@ -232,6 +234,34 @@ class ChatWebSocket {
         }
         if (authorized(session, authentication)) emit(session, frame);
     }
+
+    // Share only overlapping requests for the same authorized viewer, cursor and revision.
+    // Never cache completed private history or use a result for a different account.
+    private ChatMessageUpdatesResponse sharedUpdates(DeliveryKey key) {
+        var pending = new CompletableFuture<ChatMessageUpdatesResponse>();
+        var existing = inFlight.putIfAbsent(key, pending);
+        if (existing != null) {
+            try {
+                return existing.join();
+            } catch (CompletionException failed) {
+                if (failed.getCause() instanceof RuntimeException cause) throw cause;
+                throw failed;
+            }
+        }
+        try {
+            var page = conversations.newerMessages(key.userId(), key.cursor().conversationId(),
+                    MessagingConstants.MAX_PAGE_SIZE, key.cursor().sequence());
+            pending.complete(page);
+            return page;
+        } catch (RuntimeException | Error failure) {
+            pending.completeExceptionally(failure);
+            throw failure;
+        } finally {
+            inFlight.remove(key, pending);
+        }
+    }
+
+    private record DeliveryKey(UUID userId, WatchCursor cursor, long revision) {}
 
     private static long lastSequence(ChatMessageUpdatesResponse updates, long fallback) {
         return updates.messages().isEmpty() ? fallback : updates.messages().getLast().sequence();
