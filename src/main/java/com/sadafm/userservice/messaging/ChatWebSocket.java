@@ -133,8 +133,19 @@ class ChatWebSocket {
                 }
             }
         }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
-        if (!session.isOpen()) subscription.dispose();
-        else emit(session, new ReadyFrame("ready", revisions.revision(user)));
+        if (!session.isOpen()) {
+            subscription.dispose();
+            return;
+        }
+        try {
+            var state = conversations.readyInboxState(user);
+            if (authorized(session, authentication))
+                emit(session, new ReadyFrame("ready", state.revision(), true, state));
+        } catch (RuntimeException unavailable) {
+            // Older clients and transient snapshot failures retain revision-based recovery.
+            if (authorized(session, authentication))
+                emit(session, new ReadyFrame("ready", revisions.revision(user)));
+        }
     }
 
     @OnMessage(maxPayloadLength = 32768)
@@ -372,8 +383,10 @@ class ChatWebSocket {
     }
 
     @Serdeable
-    record ReadyFrame(String type, long revision, boolean mutationUpdates) {
-        ReadyFrame(String type, long revision) { this(type, revision, true); }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ReadyFrame(String type, long revision, boolean mutationUpdates,
+                      @Nullable MessagingService.LiveInboxState inboxState) {
+        ReadyFrame(String type, long revision) { this(type, revision, true, null); }
     }
 
     @Serdeable
