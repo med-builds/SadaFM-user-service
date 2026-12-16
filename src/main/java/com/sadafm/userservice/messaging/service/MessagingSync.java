@@ -8,6 +8,9 @@ public interface MessagingSync {
     /** The append statement already persisted both outboxes; wake workers only after commit. */
     void messagePersisted();
 
+    /** A read or another atomic write already persisted its revision. */
+    void revisionPersisted();
+
     /** Called inside the transaction that changed these users' messaging state. */
     void changed(Kind kind, UUID... recipients);
 }

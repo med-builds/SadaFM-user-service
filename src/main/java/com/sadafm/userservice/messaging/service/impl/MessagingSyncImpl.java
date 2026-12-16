@@ -55,13 +55,19 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
                 ids.free();
             }
         });
+        revisionPersisted();
+    }
+
+    @Override
+    @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+    public void revisionPersisted() {
         publisher.publishEvent(new MessagingOutboxWake());
     }
 
     @Override
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
     public void messagePersisted() {
-        publisher.publishEvent(new MessagingOutboxWake());
+        revisionPersisted();
         noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
     }
 

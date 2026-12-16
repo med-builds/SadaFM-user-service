@@ -509,7 +509,7 @@ public class ConversationService {
         }
         var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(ConversationService::conversationNotFound);
-        if (advance.moved()) sync.changed(MessagingSync.Kind.READ_CHANGED, userId);
+        if (advance.moved()) sync.revisionPersisted();
         return new ConversationReadResponse(advance.sequence(), advance.unreadCount());
     }
 
