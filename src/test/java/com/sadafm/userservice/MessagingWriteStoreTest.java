@@ -1,22 +1,27 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
-import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.ConversationRepository;
 import com.sadafm.userservice.messaging.MessageRepository.Writes;
 import com.sadafm.userservice.messaging.MessageRepository;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.shared.model.UserPair;
 import com.sadafm.userservice.support.ApiTestBase;
-import io.micronaut.transaction.SynchronousTransactionManager;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.transaction.SynchronousTransactionManager;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -93,7 +98,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
         register("alex");
         register("sam");
         UUID sender = id("alex"), recipient = id("sam"), thread = UUID.randomUUID();
-        var pair = com.sadafm.userservice.shared.model.UserPair.of(sender, recipient);
+        var pair = UserPair.of(sender, recipient);
         Instant at = Instant.parse("2026-01-01T00:00:00Z");
         transactions.executeWrite(status -> {
             conversations.createConversation(thread, pair.low(), pair.high(), ConversationStatus.ACTIVE, at);
@@ -104,7 +109,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
         var ready = new CountDownLatch(1);
         var duplicate = UUID.randomUUID();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var sends = new java.util.ArrayList<java.util.concurrent.Future<java.util.Optional<Long>>>();
+            var sends = new ArrayList<Future<Optional<Long>>>();
             for (int i = 0; i <= unique; i++) {
                 UUID clientId = i < 2 ? duplicate : UUID.randomUUID();
                 sends.add(executor.submit(() -> {
@@ -115,9 +120,9 @@ class MessagingWriteStoreTest extends ApiTestBase {
                 }));
             }
             ready.countDown();
-            var allocated = new java.util.ArrayList<Long>();
+            var allocated = new ArrayList<Long>();
             for (var sent : sends) sent.get(10, TimeUnit.SECONDS).ifPresent(allocated::add);
-            assertEquals(java.util.stream.LongStream.rangeClosed(1, unique).boxed().toList(),
+            assertEquals(LongStream.rangeClosed(1, unique).boxed().toList(),
                     allocated.stream().sorted().toList());
         }
         assertEquals(unique, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
