@@ -346,17 +346,8 @@ public final class MessagingModels {
     @Serdeable
     public record ConversationMuteResponse(@Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
 
-    // Stored preference only; never consulted by messaging authorization.
-    public enum MessagingContactPolicy { OFF, MUTUALS, ALLOW_REQUESTS }
-
-    @Introspected
-    public record MessagingAccountPolicy(MessagingContactPolicy contactPolicy) {}
-
     @Serdeable
-    public record UpdateMessagingPrivacyRequest(@NotNull MessagingContactPolicy contactPolicy) {}
-
-    @Serdeable
-    public record MessagingPrivacyResponse(boolean eligible, MessagingContactPolicy contactPolicy, boolean readSnapshots) {}
+    public record MessagingPrivacyResponse(boolean eligible, String contactPolicy, boolean readSnapshots) {}
 
     @Serdeable
     public record SetMessageReactionRequest(
