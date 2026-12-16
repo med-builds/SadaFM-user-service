@@ -29,7 +29,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
 
     @Query(value = """
             SELECT user_id, revision, kind IN ('MESSAGE_CHANGED', 'RESTRICTION_CHANGED') AS invalidate_history,
-                   CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END AS conversation_id
+                   CASE WHEN kind = 'MESSAGE_CREATED' THEN conversation_id END AS conversation_id,
+                   CASE WHEN kind = 'READ_CHANGED' THEN conversation_id END AS read_conversation_id
             FROM user_service.messaging_event_outbox
             WHERE published_at IS NULL ORDER BY created_at, user_id, revision LIMIT :limit
             """, nativeQuery = true)
@@ -111,7 +112,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                    preview.text AS last_message_preview, member.last_activity_at AS last_activity_at,
                    member.unread_count AS unread_count,
                    preview.kind AS last_message_kind, preview.duration_ms AS last_message_duration_ms,
-                   member.muted_until, member.muted_indefinitely
+                   member.muted_until, member.muted_indefinitely, member.last_read_sequence
             FROM user_service.conversation_member member
             JOIN user_service.conversation c ON c.id = member.conversation_id
             JOIN user_service.conversation_member other
