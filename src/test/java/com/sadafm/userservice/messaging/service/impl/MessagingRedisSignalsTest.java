@@ -22,7 +22,7 @@ class MessagingRedisSignalsTest {
     @Test
     void partialRevisionDropIsMeasuredAndDoesNotAffectOtherTabsOrAccounts() {
         var metrics = new SimpleMeterRegistry();
-        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), metrics);
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), metrics);
         var user = UUID.randomUUID();
         var another = UUID.randomUUID();
         signals.receiveRevision(user + ":1");
@@ -49,7 +49,7 @@ class MessagingRedisSignalsTest {
 
     @Test
     void routesScopedHintsOnlyToTheirAccountAndKeepsLegacyFrames() {
-        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
         var user = UUID.randomUUID();
         var observer = UUID.randomUUID();
         var conversation = UUID.randomUUID();
@@ -70,9 +70,29 @@ class MessagingRedisSignalsTest {
     }
 
     @Test
+    void boundedRevisionBatchRoutesEachHintToTheCorrectAccount() {
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), new SimpleMeterRegistry());
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        var conversation = UUID.randomUUID();
+        var a = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var b = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var one = signals.liveRevisions(first).subscribe(a::add);
+        var two = signals.liveRevisions(second).subscribe(b::add);
+        try {
+            signals.receiveRevision(first + ":1:" + conversation + "\n" + second + ":2!\ninvalid");
+            assertEquals(List.of(new UserStreamRefresh.LiveRevision(1, false, conversation)), a);
+            assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, true, null)), b);
+        } finally {
+            one.dispose();
+            two.dispose();
+        }
+    }
+
+    @Test
     void lastDisconnectedTabIsRemovedAndAReconnectedAccountGetsOnlyNewHints() {
         var metrics = new SimpleMeterRegistry();
-        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), metrics);
+        var signals = new MessagingRedisSignals(null, ObjectMapper.getDefault(), metrics);
         var user = UUID.randomUUID();
         var observer = UUID.randomUUID();
         var unrelated = signals.liveRevisions(observer).subscribe();
@@ -95,7 +115,7 @@ class MessagingRedisSignalsTest {
     void noticesRemainEphemeralAndMeasureSlowSubscriberDropWithoutUserTags() throws IOException {
         var mapper = ObjectMapper.getDefault();
         var metrics = new SimpleMeterRegistry();
-        var signals = new MessagingRedisSignals(null, null, mapper, metrics);
+        var signals = new MessagingRedisSignals(null, mapper, metrics);
         var user = UUID.randomUUID();
         var slow = new LimitedSubscriber<Event<?>>();
         signals.liveNotices(user).subscribe(slow);
