@@ -1,23 +1,26 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.support.ApiTestBase;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
-import jakarta.inject.Inject;
+import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
 
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingRealtimeDeliveryTest extends ApiTestBase {
     private static final String CHAT = "/api/v1/conversations";
@@ -114,7 +117,7 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
                 HttpRequest.POST(CHAT + "/" + conversation + "/messages", Map.of()),
                 HttpRequest.PUT(CHAT + "/" + conversation + "/read", Map.of()),
                 HttpRequest.PUT(CHAT + "/notification-activity", Map.of()))) {
-            var failure = assertThrows(io.micronaut.http.client.exceptions.HttpClientResponseException.class,
+            var failure = assertThrows(HttpClientResponseException.class,
                     () -> send(request, SENDER));
             assertTrue(failure.getStatus() == HttpStatus.NOT_FOUND
                     || failure.getStatus() == HttpStatus.METHOD_NOT_ALLOWED);
