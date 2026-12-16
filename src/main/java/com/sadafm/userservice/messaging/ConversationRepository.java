@@ -26,6 +26,38 @@ import java.util.UUID;
 @JdbcRepository(dialect = Dialect.POSTGRES)
 public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
+    @Query(value = """
+            DELETE FROM user_service.messaging_event_outbox event
+            USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
+                   WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                   ORDER BY published_at LIMIT 10000) expired
+            WHERE event.user_id = expired.user_id AND event.revision = expired.revision
+            """, nativeQuery = true)
+    int deleteOldPublications();
+
+    @Query(value = """
+            UPDATE user_service.messaging_interruption_outbox
+            SET claimed_until = created_at + INTERVAL '2 seconds'
+            WHERE message_id = :messageId AND claim_id = :claimId AND finished_at IS NULL
+            """, nativeQuery = true)
+    int postponeNotice(UUID messageId, UUID claimId);
+
+    @Query(value = """
+            UPDATE user_service.messaging_interruption_outbox SET finished_at = CURRENT_TIMESTAMP
+            WHERE message_id = :messageId AND claim_id = :claimId AND finished_at IS NULL
+            """, nativeQuery = true)
+    int finishNotice(UUID messageId, UUID claimId);
+
+    @Query(value = """
+            DELETE FROM user_service.messaging_interruption_outbox
+            WHERE message_id IN (
+                SELECT message_id FROM user_service.messaging_interruption_outbox
+                WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                ORDER BY created_at LIMIT 10000
+            )
+            """, nativeQuery = true)
+    int deleteOldNotices();
+
     @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
     long revision(UUID userId);
 
