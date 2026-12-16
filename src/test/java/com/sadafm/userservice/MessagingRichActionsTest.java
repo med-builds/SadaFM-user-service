@@ -1,6 +1,6 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
@@ -20,7 +20,7 @@ class MessagingRichActionsTest extends ApiTestBase {
     private static final String ALICE = "rich_alice";
     private static final String BOB = "rich_bob";
     private static final String OUTSIDER = "rich_outsider";
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
 
     @Override
     public Map<String, String> getProperties() {

@@ -4,7 +4,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingMutationTest extends ApiTestBase {
     private static final String BASE = "/api/v1/conversations";
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
     @Inject JdbcOperations jdbc;
 
     @Override

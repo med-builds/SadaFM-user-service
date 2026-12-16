@@ -3,17 +3,17 @@ package com.sadafm.userservice;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.repository.MessageWriteStore;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessageRepository;
+import com.sadafm.userservice.messaging.MessageRepository.Writes;
+import com.sadafm.userservice.messaging.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.MessagingAdmissionLimiter;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserStatus;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import java.sql.Connection;
 import com.sadafm.userservice.shared.model.UserPair;
-import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -30,9 +30,10 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingInvariantsTest extends ApiTestBase {
-    @Inject ConversationService conversations;
-    @Inject ConversationStore store;
-    @Inject MessageWriteStore writes;
+    @Inject MessagingService conversations;
+    @Inject ConversationRepository store;
+    @Inject MessageRepository messages;
+    @Inject Writes writes;
     @Inject MessagingAdmissionLimiter admission;
     @Inject MessagingSync sync;
     @Inject SynchronousTransactionManager<Connection> transactions;
@@ -245,7 +246,7 @@ class MessagingInvariantsTest extends ApiTestBase {
                 "sam").getStatus());
         assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation,
                 new SendMessageRequest(clientId, body.text())));
-        assertTrue(store.findMessage(alex, clientId).isEmpty());
+        assertTrue(messages.findMessage(alex, clientId).isEmpty());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
                 () -> sendChat(conversation, "alex", Map.of("clientMessageId", clientId, "text", body.text()))).getStatus());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
@@ -469,7 +470,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(1L, sync.revision(sender));
         assertEquals(1L, sync.revision(recipient));
         assertEquals(0L, sync.revision(id("observer")));
-        assertEquals(1, store.history(conversation, sender, Long.MAX_VALUE, 10).size());
+        assertEquals(1, messages.history(conversation, sender, Long.MAX_VALUE, 10).size());
         var conflict = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
                 Map.of("recipientId", recipient, "clientMessageId", message.clientMessageId(), "text", "Different text")));
         assertEquals(HttpStatus.CONFLICT, conflict.getStatus());

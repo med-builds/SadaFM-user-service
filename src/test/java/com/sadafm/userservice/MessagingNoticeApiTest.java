@@ -1,6 +1,6 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.service.MessagingNoticeEligibility;
+import com.sadafm.userservice.messaging.MessagingService.MessagingNoticeEligibility;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;

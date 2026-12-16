@@ -1,7 +1,7 @@
 package com.sadafm.userservice;
 
 import com.sadafm.userservice.support.ApiTestBase;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import jakarta.inject.Inject;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;

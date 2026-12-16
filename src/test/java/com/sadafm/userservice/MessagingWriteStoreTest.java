@@ -2,8 +2,9 @@ package com.sadafm.userservice;
 
 import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.repository.MessageWriteStore;
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessageRepository.Writes;
+import com.sadafm.userservice.messaging.MessageRepository;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.transaction.SynchronousTransactionManager;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -23,9 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingWriteStoreTest extends ApiTestBase {
     @Inject
-    ConversationStore conversations;
+    ConversationRepository conversations;
 
-    @Inject MessageWriteStore writes;
+    @Inject Writes writes;
+    @Inject MessageRepository messages;
 
     @Inject
     SynchronousTransactionManager<Connection> transactions;
@@ -66,7 +68,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
             assertEquals(0L, rolledBack.senderUnread());
             throw new IllegalStateException("Simulated failure after writes");
         }));
-        assertTrue(conversations.findMessage(sender, clientMessageId).isEmpty());
+        assertTrue(messages.findMessage(sender, clientMessageId).isEmpty());
 
         transactions.executeWrite(status -> {
             var inserted = writes.appendMessage(conversationId, sender, recipient,

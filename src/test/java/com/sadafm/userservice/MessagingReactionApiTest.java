@@ -2,9 +2,9 @@ package com.sadafm.userservice;
 
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.repository.MessageReactionStore;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.MessageRepository.Writes;
+import com.sadafm.userservice.messaging.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpHeaders;
@@ -28,8 +28,8 @@ class MessagingReactionApiTest extends ApiTestBase {
     private static final String BOB = "reaction_bob";
     private static final String OUTSIDER = "reaction_outsider";
 
-    @Inject ConversationService conversations;
-    @Inject MessageReactionStore repository;
+    @Inject MessagingService conversations;
+    @Inject Writes repository;
     @Inject MessagingSync refresh;
     @Inject JdbcOperations jdbc;
 
@@ -138,8 +138,8 @@ class MessagingReactionApiTest extends ApiTestBase {
     @Test
     void databaseRejectsUnsupportedReactionsAndNonMembers() {
         var target = conversation(true);
-        assertSqlState("23514", () -> repository.put(target.conversationId(), target.messageId(), id(ALICE), "💣"));
-        assertSqlState("23503", () -> repository.put(target.conversationId(), target.messageId(), id(OUTSIDER), "👍"));
+        assertSqlState("23514", () -> repository.putReaction(target.conversationId(), target.messageId(), id(ALICE), "💣"));
+        assertSqlState("23503", () -> repository.putReaction(target.conversationId(), target.messageId(), id(OUTSIDER), "👍"));
     }
 
     private static void assertSqlState(String state, org.junit.jupiter.api.function.Executable action) {

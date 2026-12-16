@@ -3,8 +3,8 @@ package com.sadafm.userservice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
-import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.MessagingService;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.transaction.SynchronousTransactionManager;
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingOutboxCommitTest extends ApiTestBase {
     @Inject MessagingSync sync;
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
     @Inject JdbcOperations jdbc;
     @Inject SynchronousTransactionManager<Connection> transactions;
 

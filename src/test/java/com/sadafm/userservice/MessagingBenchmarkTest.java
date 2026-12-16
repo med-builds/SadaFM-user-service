@@ -2,7 +2,7 @@ package com.sadafm.userservice;
 
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import jakarta.inject.Inject;
@@ -16,7 +16,7 @@ import java.util.UUID;
 
 @EnabledIfEnvironmentVariable(named = "SADAFM_MESSAGING_BENCHMARK", matches = "true")
 class MessagingBenchmarkTest extends ApiTestBase {
-    @Inject ConversationService conversations;
+    @Inject MessagingService conversations;
     @Inject JdbcOperations jdbc;
 
     @Override
