@@ -42,10 +42,8 @@ import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRe
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.messaging.domain.VoiceWaveform;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.repository.MessageReactionStore;
-import com.sadafm.userservice.messaging.repository.MessageWriteStore;
-import com.sadafm.userservice.messaging.repository.MessagingNotificationPreviewStore;
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessageRepository;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.profile.service.ProfileDirectory;
 import com.sadafm.userservice.shared.config.ProblemType;
@@ -77,9 +75,9 @@ public class MessagingService {
 
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\b)\\S*");
 
-    private final ConversationStore store;
-    private final MessageWriteStore writes;
-    private final MessageReactionStore messageReactions;
+    private final ConversationRepository store;
+    private final MessageRepository messages;
+    private final MessageRepository.Writes writes;
     private final ProfileDirectory profiles;
     private final SocialRelationships relationships;
     private final SocialPairGuard pairGuard;
@@ -87,7 +85,6 @@ public class MessagingService {
     private final MessagingSync sync;
     private final VoiceWaveform waveformCodec;
     private final MessagingNoticeEligibility eligibility;
-    private final MessagingNotificationPreviewStore previews;
     private static final long EDIT_WINDOW_MINUTES = 15;
 
     public MessagingPrivacyResponse privacy(UUID userId) {
@@ -120,7 +117,7 @@ public class MessagingService {
         UUID recipientId = request.recipientId();
         requireDifferentParticipants(senderId, recipientId);
         requireSendAuthorization(senderId, recipientId, false);
-        if (store.findMessage(senderId, request.clientMessageId()).isPresent()) {
+        if (messages.findMessage(senderId, request.clientMessageId()).isPresent()) {
             pairGuard.lockWithinTransaction(senderId, recipientId);
             requireSendAuthorization(senderId, recipientId, true);
             var committed = findRetriedStart(senderId, recipientId, request.clientMessageId(), request.text());
@@ -161,7 +158,7 @@ public class MessagingService {
         }
         requireOpenForSend(status);
         if (body.replyToMessageId() != null
-                && !store.isMessageVisible(conversationId, senderId, body.replyToMessageId())) {
+                && !messages.isMessageVisible(conversationId, senderId, body.replyToMessageId())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
         return new PreparedSend(recipientId, Optional.empty());
@@ -191,7 +188,7 @@ public class MessagingService {
         requireActiveUsers(actorId, peer);
         requireNotBlocked(actorId, peer);
         if (conversation.status() != ConversationStatus.ACTIVE
-                || !store.isMessageVisible(conversationId, actorId, messageId)) {
+                || !messages.isMessageVisible(conversationId, actorId, messageId)) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
         return writes.readVoice(messageId)
@@ -231,7 +228,7 @@ public class MessagingService {
 
     private Optional<ConversationMessageResponse> findRetriedSend(UUID senderId, ConversationRow conversation,
                                                                   UUID clientMessageId, MessagePayload body) {
-        return store.findMessage(senderId, clientMessageId)
+        return messages.findMessage(senderId, clientMessageId)
                 .map(message -> retryResponse(conversation, senderId, message, body));
     }
 
@@ -362,7 +359,7 @@ public class MessagingService {
     public ChatMessageHistoryResponse history(UUID userId, UUID conversationId, int size, @Nullable Long beforeSequence) {
         requireHistoryAccess(userId, conversationId);
         long cursor = beforeSequence == null ? Long.MAX_VALUE : beforeSequence;
-        List<ChatMessageRow> rows = store.history(conversationId, userId, cursor, size + 1);
+        List<ChatMessageRow> rows = messages.history(conversationId, userId, cursor, size + 1);
         boolean hasNext = rows.size() > size;
         List<ChatMessageRow> page = rows.subList(0, Math.min(size, rows.size()));
         Long nextBeforeSequence = hasNext ? page.getLast().sequence() : null;
@@ -372,7 +369,7 @@ public class MessagingService {
 
     public ChatMessageUpdatesResponse newerMessages(UUID userId, UUID conversationId, int size, long afterSequence) {
         requireHistoryAccess(userId, conversationId);
-        var rows = store.newerMessages(conversationId, userId, afterSequence, size + 1);
+        var rows = messages.newerMessages(conversationId, userId, afterSequence, size + 1);
         var page = rows.subList(0, Math.min(size, rows.size()));
         return new ChatMessageUpdatesResponse(messageResponses(userId, conversationId, page), rows.size() > size);
     }
@@ -391,7 +388,7 @@ public class MessagingService {
     public ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID anchorMessageId) {
         requireVisibleConversation(userId, findMember(conversationId, userId));
         int eachSide = 8;
-        var rows = store.context(conversationId, userId, anchorMessageId, eachSide + 1);
+        var rows = messages.context(conversationId, userId, anchorMessageId, eachSide + 1);
         var anchorIndex = java.util.stream.IntStream.range(0, rows.size())
                 .filter(index -> rows.get(index).id().equals(anchorMessageId)).findFirst()
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
@@ -542,7 +539,7 @@ public class MessagingService {
 
         // Under the pair lock, the visible quote also validates the target for this write.
         MessageQuoteRow quote = body.replyToMessageId() == null ? null
-                : store.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
+                : messages.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
@@ -563,7 +560,7 @@ public class MessagingService {
 
     private Optional<ConversationMessageResponse> findRetriedStart(UUID senderId, UUID recipientId,
                                                                      UUID clientMessageId, String text) {
-        return store.findMessage(senderId, clientMessageId).map(message -> {
+        return messages.findMessage(senderId, clientMessageId).map(message -> {
             ConversationRow conversation = findMember(message.conversationId(), senderId);
             if (!conversation.otherParticipant(senderId).equals(recipientId)) {
                 throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
@@ -578,12 +575,12 @@ public class MessagingService {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
         }
         if (conversation.status() == ConversationStatus.RESTRICTED ||
-                !store.isMessageVisible(conversation.id(), senderId, message.id())) {
+                !messages.isMessageVisible(conversation.id(), senderId, message.id())) {
             throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
         }
         boolean exactText = message.editedAt() == null
                 ? java.util.Objects.equals(body.text(), message.text())
-                : body.text() != null && store.matchesOriginalText(message.id(), body.text());
+                : body.text() != null && messages.matchesOriginalText(message.id(), body.text());
         if (!body.matches(message, waveformCodec.parse(message.waveformJson()), exactText)) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
         }
@@ -755,9 +752,9 @@ public class MessagingService {
     private List<ChatMessageResponse> messageResponses(UUID viewerId, UUID conversationId, List<ChatMessageRow> rows) {
         var ids = rows.stream().map(ChatMessageRow::replyToMessageId).filter(java.util.Objects::nonNull).distinct().toList();
         var quotes = new HashMap<UUID, MessageQuoteRow>();
-        store.quotes(conversationId, viewerId, ids).forEach(quote -> quotes.put(quote.messageId(), quote));
+        messages.quotes(conversationId, viewerId, ids).forEach(quote -> quotes.put(quote.messageId(), quote));
         var visibleMessages = rows.stream().filter(message -> message.deletedAt() == null).map(ChatMessageRow::id).toList();
-        var reactions = messageReactions.summaries(visibleMessages, viewerId);
+        var reactions = writes.summaries(visibleMessages, viewerId);
         return rows.stream().map(message -> messageResponse(message, quotes.get(message.replyToMessageId()),
                 reactions.getOrDefault(message.id(), List.of()))).toList();
     }
@@ -814,7 +811,7 @@ public class MessagingService {
         if (target.editedAt() != null && !editedAt.isAfter(target.editedAt())) {
             editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
         }
-        if (!store.updateMessageText(conversation, message, actor, request.text(), editedAt)) throw notFound();
+        if (!messages.updateMessageText(conversation, message, actor, request.text(), editedAt)) throw notFound();
         sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
         return new EditChatMessageResponse(editedAt);
     }
@@ -823,7 +820,7 @@ public class MessagingService {
     public void deleteForMe(UUID actor, UUID conversation, UUID message) {
         lockActiveConversation(actor, conversation);
         findTarget(actor, conversation, message);
-        if (store.hideMessage(message, actor)) {
+        if (messages.hideMessage(message, actor)) {
             sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor);
         }
     }
@@ -835,7 +832,7 @@ public class MessagingService {
         if (!actor.equals(target.senderId())) throw notFound();
         if (target.deleted()) return;
         if (target.hidden()) throw notFound();
-        if (store.tombstoneMessage(conversation, message, actor, clock.instant())) {
+        if (messages.tombstoneMessage(conversation, message, actor, clock.instant())) {
             sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
         }
     }
@@ -858,7 +855,7 @@ public class MessagingService {
     }
 
     private MessageMutationTarget findTarget(UUID actor, UUID conversation, UUID message) {
-        return store.findMutationTarget(conversation, message, actor).orElseThrow(MessagingService::notFound);
+        return messages.findMutationTarget(conversation, message, actor).orElseThrow(MessagingService::notFound);
     }
 
     private static boolean canEdit(MessageMutationTarget target, Instant now) {
@@ -874,32 +871,32 @@ public class MessagingService {
     public MessageReactionsResponse putReaction(UUID actorId, UUID conversationId, UUID messageId, String emoji) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                messageReactions.put(conversationId, messageId, actorId, emoji));
+                writes.putReaction(conversationId, messageId, actorId, emoji));
     }
 
     @Transactional
     public MessageReactionsResponse removeReaction(UUID actorId, UUID conversationId, UUID messageId) {
         UUID peer = authorizeReaction(actorId, conversationId, messageId);
         return finishReaction(actorId, peer, conversationId, messageId,
-                messageReactions.remove(conversationId, messageId, actorId));
+                writes.removeReaction(conversationId, messageId, actorId));
     }
 
     private UUID authorizeReaction(UUID actor, UUID conversation, UUID message) {
         UUID peer = lockActiveConversation(actor, conversation);
-        if (!store.isMessageVisible(conversation, actor, message)) throw notFound();
+        if (!messages.isMessageVisible(conversation, actor, message)) throw notFound();
         return peer;
     }
 
     private MessageReactionsResponse finishReaction(UUID actorId, UUID peer, UUID conversationId, UUID messageId,
                                              boolean changed) {
         if (changed) {
-            if (store.isMessageVisible(conversationId, peer, messageId)) {
+            if (messages.isMessageVisible(conversationId, peer, messageId)) {
                 sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId, peer);
             } else {
                 sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
             }
         }
-        return new MessageReactionsResponse(messageReactions.summaries(List.of(messageId), actorId)
+        return new MessageReactionsResponse(writes.summaries(List.of(messageId), actorId)
                 .getOrDefault(messageId, List.of()));
     }
 
@@ -908,6 +905,6 @@ public class MessagingService {
         return eligibility.eligible(userId, messageId)
                 .filter(MessagingNotice::previewAllowed)
                 .filter(notice -> conversationId.equals(notice.conversationId()))
-                .flatMap(notice -> previews.find(userId, conversationId, messageId));
+                .flatMap(notice -> writes.findNotificationPreview(userId, conversationId, messageId));
     }
 }

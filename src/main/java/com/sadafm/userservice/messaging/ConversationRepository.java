@@ -1,4 +1,4 @@
-package com.sadafm.userservice.messaging.repository;
+package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ConversationMemberState;
 import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @JdbcRepository(dialect = Dialect.POSTGRES)
-public interface ConversationStore extends GenericRepository<Conversation, UUID> {
+public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
     @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
             nativeQuery = true)
@@ -266,12 +266,6 @@ public interface ConversationStore extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     int updateStatus(UUID conversationId, ConversationStatus status, Instant updatedAt);
 
-    @Query(value = "SELECT " + MessageSql.PROJECTION + """
-            FROM user_service.message
-            WHERE sender_id = :senderId AND client_message_id = :clientMessageId
-            """, nativeQuery = true)
-    Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId);
-
     @Query(value = """
             UPDATE user_service.conversation_member member
             SET unread_count = (
@@ -304,155 +298,6 @@ public interface ConversationStore extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     List<ConversationInboxRow> findInboxBefore(UUID userId, Instant beforeActivityAt, UUID beforeConversationId, int limit, boolean unreadOnly, String query);
 
-    String VIEWER_HISTORY = "SELECT " + MessageSql.PROJECTION + """
-            FROM user_service.message message
-            JOIN user_service.conversation_member member
-              ON member.conversation_id = message.conversation_id AND member.user_id = :userId
-            WHERE message.conversation_id = :conversationId
-              AND
-            """ + MessageSql.VIEWER_VISIBILITY;
-
-    @Query(value = VIEWER_HISTORY + """
-            AND message.sequence < :beforeSequence
-            ORDER BY message.sequence DESC
-            LIMIT :limit
-            """, nativeQuery = true)
-    List<ChatMessageRow> history(UUID conversationId, UUID userId, long beforeSequence, int limit);
-
-    @Query(value = VIEWER_HISTORY + """
-            AND message.sequence > :afterSequence
-            ORDER BY message.sequence ASC
-            LIMIT :limit
-            """, nativeQuery = true)
-    List<ChatMessageRow> newerMessages(UUID conversationId, UUID userId, long afterSequence, int limit);
-
-    @Query(value = """
-            SELECT message.id AS message_id, message.sender_id, message.type AS kind,
-                   CASE WHEN message.type = 'TEXT' THEN left(message.content->>'text', 160) END AS text
-              FROM user_service.message message
-              JOIN user_service.conversation_member member
-                ON member.conversation_id = message.conversation_id AND member.user_id = :userId
-             WHERE message.conversation_id = :conversationId AND message.id IN (:messageIds)
-               AND message.deleted_at IS NULL AND
-            """ + MessageSql.VIEWER_VISIBILITY, nativeQuery = true)
-    List<MessageQuoteRow> findQuotes(UUID conversationId, UUID userId, List<UUID> messageIds);
-
-    @Query(value = """
-            WITH member AS (
-                SELECT conversation_id, user_id, cleared_before_sequence
-                FROM user_service.conversation_member WHERE conversation_id = :conversationId AND user_id = :userId
-            ), anchor AS (
-                SELECT message.* FROM user_service.message message CROSS JOIN member
-                 WHERE message.conversation_id = :conversationId AND message.id = :messageId
-                   AND message.deleted_at IS NULL AND
-            """ + MessageSql.VIEWER_VISIBILITY + """
-            ), surrounding AS (
-                (SELECT message.* FROM user_service.message message CROSS JOIN member CROSS JOIN anchor
-                  WHERE message.conversation_id = :conversationId AND message.sequence < anchor.sequence AND
-            """ + MessageSql.VIEWER_VISIBILITY + """
-                  ORDER BY message.sequence DESC LIMIT :sideLimit)
-                UNION ALL
-                (SELECT message.* FROM user_service.message message CROSS JOIN member CROSS JOIN anchor
-                  WHERE message.conversation_id = :conversationId AND message.sequence > anchor.sequence AND
-            """ + MessageSql.VIEWER_VISIBILITY + """
-                  ORDER BY message.sequence ASC LIMIT :sideLimit)
-                UNION ALL SELECT * FROM anchor
-            )
-            SELECT
-            """ + MessageSql.PROJECTION + """
-            FROM surrounding message ORDER BY message.sequence
-            """, nativeQuery = true)
-    List<ChatMessageRow> context(UUID conversationId, UUID userId, UUID messageId, int sideLimit);
-
-    @Query(value = """
-            SELECT EXISTS (
-                SELECT 1 FROM user_service.message message
-                JOIN user_service.conversation_member member
-                  ON member.conversation_id = message.conversation_id AND member.user_id = :userId
-                WHERE message.id = :messageId AND message.conversation_id = :conversationId
-                  AND message.sequence > member.cleared_before_sequence AND message.deleted_at IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility hidden
-                                  WHERE hidden.message_id = message.id AND hidden.user_id = :userId)
-            )
-            """, nativeQuery = true)
-    boolean isMessageVisible(UUID conversationId, UUID userId, UUID messageId);
-
-    @Query(value = """
-            SELECT m.sender_id, m.type AS kind, m.content ->> 'text' AS text, m.created_at, m.edited_at,
-                   m.deleted_at IS NOT NULL AS deleted,
-                   EXISTS (SELECT 1 FROM user_service.message_visibility visibility
-                           WHERE visibility.message_id = m.id AND visibility.user_id = member.user_id) AS hidden
-            FROM user_service.message m
-            JOIN user_service.conversation_member member
-              ON member.conversation_id = m.conversation_id AND member.user_id = :viewerId
-            WHERE m.id = :messageId AND m.conversation_id = :conversationId
-              AND m.sequence > member.cleared_before_sequence
-            """, nativeQuery = true)
-    Optional<MessageMutationTarget> findMutationTarget(UUID conversationId, UUID messageId, UUID viewerId);
-
-    @Query(value = """
-            UPDATE user_service.message
-            SET original_text_digest = COALESCE(original_text_digest, sha256(convert_to(content ->> 'text', 'UTF8'))),
-                content = jsonb_set(content, '{text}', to_jsonb(CAST(:text AS text))), edited_at = :editedAt
-            WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
-              AND deleted_at IS NULL AND type = 'TEXT'
-            """, nativeQuery = true)
-    int updateMessageTextRow(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
-
-    @Query(value = """
-            WITH hidden AS (
-                INSERT INTO user_service.message_visibility (message_id, user_id)
-                VALUES (:messageId, :actorId)
-                ON CONFLICT (message_id, user_id) DO NOTHING
-                RETURNING message_id, user_id
-            ), adjusted AS (
-                UPDATE user_service.conversation_member member
-                SET unread_count = member.unread_count - 1
-                FROM hidden JOIN user_service.message message ON message.id = hidden.message_id
-                WHERE member.conversation_id = message.conversation_id AND member.user_id = hidden.user_id
-                  AND member.unread_count > 0 AND message.sender_id <> member.user_id
-                  AND message.deleted_at IS NULL
-                  AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
-            )
-            SELECT EXISTS (SELECT 1 FROM hidden)
-            """, nativeQuery = true)
-    boolean hideMessage(UUID messageId, UUID actorId);
-
-    @Query(value = """
-            WITH tombstoned AS (
-                UPDATE user_service.message
-                SET deleted_at = :deletedAt, content = '{}'::jsonb, original_text_digest = NULL
-                WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
-                  AND deleted_at IS NULL
-                RETURNING id, conversation_id, sender_id, sequence
-            ), adjusted AS (
-                UPDATE user_service.conversation_member member
-                SET unread_count = member.unread_count - 1
-                FROM tombstoned message
-                WHERE member.conversation_id = message.conversation_id AND member.user_id <> message.sender_id
-                  AND member.unread_count > 0
-                  AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
-                  AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility visibility
-                                  WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id)
-            ), removed_audio AS (
-                DELETE FROM user_service.message_voice voice
-                USING tombstoned message WHERE voice.message_id = message.id
-            )
-            SELECT EXISTS (SELECT 1 FROM tombstoned)
-            """, nativeQuery = true)
-    boolean tombstoneMessage(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt);
-
-    @Query(value = """
-            SELECT EXISTS (SELECT 1 FROM user_service.message
-                           WHERE id = :messageId AND deleted_at IS NULL
-                             AND original_text_digest = sha256(convert_to(:originalText, 'UTF8')))
-            """, nativeQuery = true)
-    boolean matchesOriginalText(UUID messageId, String originalText);
-
-    default boolean updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt) {
-        return updateMessageTextRow(conversationId, messageId, actorId, text, editedAt) == 1;
-    }
-
     default void addMembers(UUID conversationId, UUID userLow, UUID userHigh, Instant createdAt) {
         if (insertMembers(conversationId, userLow, userHigh, createdAt) != 2) {
             throw new IllegalStateException("Expected exactly two new conversation members");
@@ -479,7 +324,4 @@ public interface ConversationStore extends GenericRepository<Conversation, UUID>
                 : findInboxBefore(userId, beforeActivityAt, beforeConversationId, limit, unreadOnly, query);
     }
 
-    default List<MessageQuoteRow> quotes(UUID conversationId, UUID userId, List<UUID> ids) {
-        return ids.isEmpty() ? List.of() : findQuotes(conversationId, userId, ids);
-    }
 }
