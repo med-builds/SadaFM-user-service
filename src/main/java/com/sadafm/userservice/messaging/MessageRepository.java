@@ -87,6 +87,19 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     List<ChatMessageRow> newerMessages(UUID conversationId, UUID userId, long afterSequence, int limit);
 
+    @Query(value = """
+            SELECT message.conversation_id FROM user_service.message message
+            JOIN user_service.conversation_member member
+              ON member.conversation_id = message.conversation_id AND member.user_id = :userId
+            WHERE message.id = :messageId
+            """, nativeQuery = true)
+    Optional<UUID> findMutationConversation(UUID userId, UUID messageId);
+
+    @Query(value = VIEWER_HISTORY + """
+            AND message.id = :messageId
+            """, nativeQuery = true)
+    Optional<ChatMessageRow> findVisibleMessage(UUID conversationId, UUID userId, UUID messageId);
+
     // Page IDs are already bounded; recheck viewer visibility and quote visibility in the same snapshot.
     @Query(value = """
             SELECT message.id AS message_id, quote.id AS quote_id,
