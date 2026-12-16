@@ -138,6 +138,15 @@ class MessagingController {
         return HttpResponse.noContent();
     }
 
+    @Get("/conversations/{conversationId}/thread")
+    HttpResponse<MessagingModels.ConversationThreadResponse> thread(
+            @CurrentUser UUID userId,
+            @PathVariable UUID conversationId,
+            @QueryValue(defaultValue = "" + MessagingConstants.DEFAULT_PAGE_SIZE)
+            @Min(1) @Max(MessagingConstants.MAX_PAGE_SIZE) int size) {
+        return HttpResponse.ok(conversations.thread(userId, conversationId, size));
+    }
+
     @Get("/conversations/{conversationId}/messages")
     HttpResponse<ChatMessageHistoryResponse> history(
             @CurrentUser UUID userId,
