@@ -3,6 +3,8 @@ package com.sadafm.userservice.messaging;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationInboxItem;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
@@ -240,9 +242,26 @@ class ChatWebSocket {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
+        // Optional state projections use the same viewer-authorized reads as REST.
+        // Never label a newer snapshot with an older revision.
+        ConversationInboxItem inboxItem = null;
+        ConversationUnreadSummaryResponse unreadSummary = null;
+        try {
+            if (!invalidateHistory && revision.conversationId() != null) {
+                inboxItem = conversations.inboxItem(user, revision.conversationId()).orElse(null);
+            }
+            unreadSummary = conversations.unreadSummary(user);
+            if (revisions.revision(user) != revision.value()) {
+                inboxItem = null;
+                unreadSummary = null;
+            }
+        } catch (RuntimeException unavailable) {
+            inboxItem = null;
+            unreadSummary = null;
+        }
         if (authorized(session, authentication)) {
             emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
-                    revision.conversationId(), includedUpdates));
+                    revision.conversationId(), includedUpdates, inboxItem, unreadSummary));
         }
     }
 
@@ -361,7 +380,14 @@ class ChatWebSocket {
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record RevisionFrame(String type, long revision, boolean invalidateHistory,
-                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
+                          @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates,
+                          @Nullable ConversationInboxItem inboxItem,
+                          @Nullable ConversationUnreadSummaryResponse unreadSummary) {
+        RevisionFrame(String type, long revision, boolean invalidateHistory,
+                      @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {
+            this(type, revision, invalidateHistory, conversationId, updates, null, null);
+        }
+    }
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
