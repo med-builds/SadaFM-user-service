@@ -1,13 +1,14 @@
 package com.sadafm.userservice.messaging;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
-import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingService.MessagingActivity;
 import com.sadafm.userservice.messaging.MessagingService.MessagingSync.LiveRevision;
@@ -15,9 +16,9 @@ import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.shared.config.ProblemType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micronaut.configuration.lettuce.pubsub.annotation.RedisPubSubClient;
 import io.micronaut.configuration.lettuce.pubsub.annotation.MessageChannel;
 import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
+import io.micronaut.configuration.lettuce.pubsub.annotation.RedisPubSubClient;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpHeaders;
@@ -33,7 +34,6 @@ import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.serde.ObjectMapper;
 import io.micronaut.serde.annotation.Serdeable;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnClose;
@@ -42,8 +42,17 @@ import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 import jakarta.inject.Named;
 import jakarta.validation.Validator;
+import org.zalando.problem.ThrowableProblem;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
@@ -52,17 +61,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
-import org.zalando.problem.ThrowableProblem;
-import reactor.core.Disposable;
-import reactor.core.Disposables;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
-import reactor.core.scheduler.Scheduler;
-import reactor.core.scheduler.Schedulers;
 
 /** Authenticated, account-scoped messaging transport. */
 @ServerWebSocket("/ws/chat")
@@ -74,6 +77,10 @@ class ChatWebSocket {
     private static final String LAST_PING = "messaging.last-ping";
     private static final String LAST_TYPING = "messaging.last-typing";
     private static final String WATCH = "messaging.watch";
+    private static final Duration PING_INTERVAL = Duration.ofSeconds(20);
+    private static final Duration TYPING_INTERVAL = Duration.ofSeconds(3);
+    private static final Duration TYPING_TTL = Duration.ofSeconds(5);
+    private static final long PRESENCE_TTL_SECONDS = 60;
     private final MessagingService conversations;
     private final MessageSendAdmission admission;
     private final MessagingActivity activity;
@@ -141,60 +148,31 @@ class ChatWebSocket {
         try {
             switch (command.operation()) {
                 case START -> reply(session, id, admission.startText(user, validate(command.start())));
-                case SEND -> reply(session, id, admission.sendText(user, thread(command), validate(command.send())));
-                case READ -> ack(session, id, conversations.advanceRead(user, thread(command), validate(command.read())));
-                case EDIT -> ack(session, id, conversations.edit(user, thread(command), message(command), validate(command.edit())));
-                case REACT -> ack(session, id, conversations.putReaction(user, thread(command), message(command), validate(command.reaction()).emoji()));
-                case UNREACT -> ack(session, id, conversations.removeReaction(user, thread(command), message(command)));
+                case SEND -> reply(session, id, admission.sendText(user, conversationId(command), validate(command.send())));
+                case READ -> ack(session, id, conversations.advanceRead(user, conversationId(command), validate(command.read())));
+                case EDIT -> ack(session, id, conversations.edit(user, conversationId(command), messageId(command), validate(command.edit())));
+                case REACT -> ack(session, id, conversations.putReaction(user, conversationId(command), messageId(command), validate(command.reaction()).emoji()));
+                case UNREACT -> ack(session, id, conversations.removeReaction(user, conversationId(command), messageId(command)));
                 case DELETE_FOR_ME -> {
-                    conversations.deleteForMe(user, thread(command), message(command));
+                    conversations.deleteForMe(user, conversationId(command), messageId(command));
                     reply(session, id, HttpResponse.noContent());
                 }
                 case DELETE_FOR_EVERYONE -> {
-                    conversations.deleteForEveryone(user, thread(command), message(command));
+                    conversations.deleteForEveryone(user, conversationId(command), messageId(command));
                     reply(session, id, HttpResponse.noContent());
                 }
-                case CATCH_UP, WATCH -> {
-                    if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
-                    UUID conversation = thread(command);
-                    var watch = session.get(WATCH, WatchState.class).orElseThrow();
-                    var cursor = new WatchCursor(conversation, command.afterSequence());
-                    boolean watching = command.operation() == Operation.WATCH;
-                    // Register before the read, so a concurrent commit cannot fall between
-                    // the initial page and subscription. Overlap is harmless: sequence IDs deduplicate it.
-                    if (watching) watch.cursor.set(cursor);
-                    try {
-                        var page = conversations.newerMessages(user, conversation,
-                                MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
-                        if (watching && !page.hasMore()) watch.cursor.compareAndSet(cursor,
-                                new WatchCursor(conversation, lastSequence(page, cursor.sequence())));
-                        ack(session, id, page);
-                    } catch (RuntimeException failure) {
-                        if (watching) watch.cursor.compareAndSet(cursor, null);
-                        throw failure;
-                    }
-                }
+                case CATCH_UP, WATCH -> catchUp(session, user, id, command);
                 case UNWATCH -> {
                     session.get(WATCH, WatchState.class).ifPresent(watch -> watch.cursor.set(null));
                     ack(session, id, Map.of());
                 }
                 case INBOX -> ack(session, id, conversations.inbox(user, MessagingConstants.DEFAULT_PAGE_SIZE, null, null));
-                case TYPING -> typing(session, user, thread(command));
+                case TYPING -> typing(session, user, conversationId(command));
                 case ACTIVITY -> {
                     activity.update(user, validate(command.activity()));
                     ack(session, id, Map.of());
                 }
-                case PING -> {
-                    long now = System.nanoTime();
-                    long previous = session.get(LAST_PING, Long.class).orElse(0L);
-                    if (now - previous < 20_000_000_000L) {
-                        emit(session, new AckFrame("ack", id, 429, null, null, null));
-                        return;
-                    }
-                    session.put(LAST_PING, now);
-                    presence(user);
-                    ack(session, id, Map.of("revision", revisions.revision(user)));
-                }
+                case PING -> ping(session, user, id);
             }
         } catch (ThrowableProblem problem) {
             emit(session, new AckFrame("ack", id, problem.getStatus().getStatusCode(),
@@ -202,6 +180,39 @@ class ChatWebSocket {
         } catch (RuntimeException unavailable) {
             // A failed response never proves that a write did not commit. Retry with the same client ID.
             emit(session, new AckFrame("ack", id, 503, null, null, null));
+        }
+    }
+
+    private void ping(WebSocketSession session, UUID user, UUID id) {
+        long now = System.nanoTime();
+        long previous = session.get(LAST_PING, Long.class).orElse(0L);
+        if (now - previous < PING_INTERVAL.toNanos()) {
+            emit(session, new AckFrame("ack", id, 429, null, null, null));
+            return;
+        }
+        session.put(LAST_PING, now);
+        presence(user);
+        ack(session, id, Map.of("revision", revisions.revision(user)));
+    }
+
+    private void catchUp(WebSocketSession session, UUID user, UUID id, Command command) {
+        if (command.afterSequence() == null || command.afterSequence() < 0) throw invalid();
+        UUID conversation = conversationId(command);
+        var watch = session.get(WATCH, WatchState.class).orElseThrow();
+        var cursor = new WatchCursor(conversation, command.afterSequence());
+        boolean watching = command.operation() == Operation.WATCH;
+        // Register before the read, so a concurrent commit cannot fall between
+        // the initial page and subscription. Overlap is harmless: sequence IDs deduplicate it.
+        if (watching) watch.cursor.set(cursor);
+        try {
+            var page = conversations.newerMessages(user, conversation,
+                    MessagingConstants.MAX_PAGE_SIZE, command.afterSequence());
+            if (watching && !page.hasMore()) watch.cursor.compareAndSet(cursor,
+                    new WatchCursor(conversation, lastSequence(page, cursor.sequence())));
+            ack(session, id, page);
+        } catch (RuntimeException failure) {
+            if (watching) watch.cursor.compareAndSet(cursor, null);
+            throw failure;
         }
     }
 
@@ -271,11 +282,11 @@ class ChatWebSocket {
     private void typing(WebSocketSession session, UUID user, UUID conversation) {
         long now = System.nanoTime();
         var previous = session.get(LAST_TYPING, Long.class);
-        if (previous.isPresent() && now - previous.get() < 3_000_000_000L) return;
+        if (previous.isPresent() && now - previous.get() < TYPING_INTERVAL.toNanos()) return;
         session.put(LAST_TYPING, now);
         var recipient = conversations.typingRecipient(user, conversation);
         signals.publishTyping(new MessagingRedisSignals.Typing(recipient, user, conversation,
-                Instant.now().plusSeconds(5).getEpochSecond()));
+                Instant.now().plus(TYPING_TTL).getEpochSecond()));
     }
 
     @OnClose
@@ -285,7 +296,7 @@ class ChatWebSocket {
     }
 
     private void presence(UUID user) {
-        redis.sync().setex("sadafm:messaging:presence:" + user, 60, "1");
+        redis.sync().setex("sadafm:messaging:presence:" + user, PRESENCE_TTL_SECONDS, "1");
     }
 
     private <T> T validate(@Nullable T payload) {
@@ -293,12 +304,12 @@ class ChatWebSocket {
         return payload;
     }
 
-    private static UUID thread(Command command) {
+    private static UUID conversationId(Command command) {
         if (command.conversationId() == null) throw invalid();
         return command.conversationId();
     }
 
-    private static UUID message(Command command) {
+    private static UUID messageId(Command command) {
         if (command.messageId() == null) throw invalid();
         return command.messageId();
     }
@@ -408,7 +419,7 @@ class MessagingRedisSignals {
         }
     }
 
-    private void publish(String kind, java.util.function.LongSupplier send) {
+    private void publish(String kind, LongSupplier send) {
         try {
             if (send.getAsLong() == 0) record(kind, "no_redis_subscriber");
         } catch (RuntimeException failure) {
