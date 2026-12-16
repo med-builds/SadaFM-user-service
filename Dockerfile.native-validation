@@ -13,25 +13,40 @@ RUN --mount=type=cache,target=/root/.gradle \
     (cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max 2>/dev/null || true) && \
     NATIVE_IMAGE_OPTIONS="$NATIVE_BUILD_OPTIONS" ./gradlew --no-daemon --console=plain --build-cache --max-workers=2 \
         -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8" \
-        nativeOptimizedCompile && \
-    mkdir -p /native && \
-    find build/native/nativeOptimizedCompile -maxdepth 1 -type f -executable -exec cp {} /native/ \; && \
-    test "$(find /native -maxdepth 1 -type f | wc -l)" -eq 1 && \
-    mv /native/* /native/application && \
-    test "$(od -An -tx1 -N4 /native/application | tr -d ' \n')" = 7f454c46
+        nativeOptimizedCompile
+
+# Keep compilation in its own cacheable layer. Copy the exact binary and all companion libraries.
+RUN set -eux; \
+    out=build/native/nativeOptimizedCompile; \
+    ls -lah "$out"; \
+    mkdir -p /native; \
+    test -x "$out/user-service"; \
+    cp "$out/user-service" /native/application; \
+    find "$out" -maxdepth 1 -name '*.so*' -exec cp -P {} /native/ \; ; \
+    test "$(od -An -tx1 -N4 /native/application | tr -d '[:space:]')" = 7f454c46; \
+    ls -lah /native
 
 # Match the JVM image's Ubuntu generation and retain voice-note processing.
 FROM ubuntu:24.04
 WORKDIR /home/app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libstdc++6 zlib1g ffmpeg postgresql-16 redis-server curl && \
+    ca-certificates libstdc++6 zlib1g ffmpeg postgresql-16 redis-server curl \
+    libfontconfig1 libfreetype6 libx11-6 libxext6 libxi6 libxrender1 libxtst6 libasound2t64 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 app && \
     useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
-COPY --from=build --chown=10001:10001 /native/application /home/app/application
-RUN ldd /home/app/application > /tmp/native-libs && \
-    ! grep -q 'not found' /tmp/native-libs && rm /tmp/native-libs && \
-    /usr/bin/ffprobe -version > /dev/null && /usr/bin/ffmpeg -version > /dev/null
+COPY --from=build --chown=10001:10001 /native/ /home/app/
+RUN set -eu; \
+    for artifact in /home/app/application /home/app/*.so*; do \
+        [ -e "$artifact" ] || continue; \
+        LD_LIBRARY_PATH=/home/app ldd "$artifact" > /tmp/native-libs; \
+        cat /tmp/native-libs; \
+        if grep -q 'not found' /tmp/native-libs; then exit 1; fi; \
+    done; \
+    rm -f /tmp/native-libs; \
+    /usr/bin/ffprobe -version > /dev/null; \
+    /usr/bin/ffmpeg -version > /dev/null
+ENV LD_LIBRARY_PATH=/home/app
 COPY --chown=10001:10001 native-validation/start.sh /home/app/start.sh
 USER 10001:10001
 ENV MICRONAUT_ENVIRONMENTS=cloud \
