@@ -268,7 +268,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
     @Query(value = """
             SELECT sender.display_name AS sender_name, sender.avatar_url AS sender_avatar_url,
                    CASE WHEN msg.type = 'TEXT'
-                        THEN left(btrim(regexp_replace(msg.content ->> 'text', '[[:space:]]+', ' ', 'g')), 140)
+                        THEN left(btrim(regexp_replace(msg.content ->> 'text', E'\\\\s+', ' ', 'g')), 140)
                    END AS text,
                    CASE WHEN msg.type = 'VOICE' AND msg.content ->> 'durationMs' ~ '^[0-9]{1,5}$'
                         THEN LEAST((msg.content ->> 'durationMs')::integer, 60000)
