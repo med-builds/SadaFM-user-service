@@ -121,7 +121,6 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import reactor.core.publisher.Flux;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
@@ -977,15 +976,13 @@ public class MessagingService {
         private final ConversationRepository store;
 
         private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
-        private final MessagingRedisSignals signals;
         private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
 
         MessagingSync(JdbcOperations jdbc, ConversationRepository store, ApplicationEventPublisher<MessagingOutboxWake> publisher,
-                          MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
+                          ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
             this.jdbc = jdbc;
             this.store = store;
             this.publisher = publisher;
-            this.signals = signals;
             this.noticePublisher = noticePublisher;
         }
 
@@ -1026,10 +1023,6 @@ public class MessagingService {
         public void messagePersisted() {
             revisionPersisted();
             noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
-        }
-
-        public Flux<LiveRevision> liveRevisions(UUID userId) {
-            return signals.liveRevisions(userId);
         }
 
         public long revision(UUID userId) {

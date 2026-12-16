@@ -138,11 +138,15 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
                     .buildAsync(socketUri(), new WebSocket.Listener() {}).get(6, TimeUnit.SECONDS));
             try (var sender = connectSocket(client, SENDER);
                  var recipient = connectSocket(client, RECIPIENT);
+                 var secondTab = connectSocket(client, RECIPIENT);
                  var excluded = connectSocket(client, outsider)) {
                 var watch = UUID.randomUUID();
                 recipient.send(Map.of("requestId", watch, "operation", "WATCH",
                         "conversationId", conversation, "afterSequence", 1));
                 assertEquals(200, statusOf(recipient.ack(watch)));
+                secondTab.send(Map.of("requestId", watch, "operation", "WATCH",
+                        "conversationId", conversation, "afterSequence", 1));
+                assertEquals(200, statusOf(secondTab.ack(watch)));
                 var denied = UUID.randomUUID();
                 excluded.send(Map.of("requestId", denied, "operation", "WATCH",
                         "conversationId", conversation, "afterSequence", 0));
@@ -160,6 +164,10 @@ class MessagingRealtimeDeliveryTest extends ApiTestBase {
                         && updates.get("messages") instanceof List<?> messages
                         && messages.stream().anyMatch(row -> saved.get("id").equals(((Map<?, ?>) row).get("id"))));
                 assertEquals(conversation, pushed.get("conversationId"));
+                var secondPush = secondTab.next(frame -> frame.get("updates") instanceof Map<?, ?> updates
+                        && updates.get("messages") instanceof List<?> messages
+                        && messages.stream().anyMatch(row -> saved.get("id").equals(((Map<?, ?>) row).get("id"))));
+                assertEquals(pushed.get("updates"), secondPush.get("updates"));
 
                 var retry = UUID.randomUUID();
                 sender.send(Map.of("requestId", retry, "operation", "SEND",

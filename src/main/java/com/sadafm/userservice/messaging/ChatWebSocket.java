@@ -110,7 +110,7 @@ class ChatWebSocket {
         // slow consumers; the durable revision in PING detects a dropped final hint.
         var subscription = Disposables.composite();
         session.put(SUBSCRIPTION, subscription);
-        subscription.add(revisions.liveRevisions(user).publishOn(worker, 1)
+        subscription.add(signals.liveRevisions(user).publishOn(worker, 1)
                 .subscribe(revision -> deliverRevision(session, authentication, user, watch, revision),
                         failure -> session.close(CloseReason.INTERNAL_ERROR)));
         subscription.add(signals.liveEphemeral(user).subscribe(event -> {
