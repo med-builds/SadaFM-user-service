@@ -8,14 +8,16 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.scheduling.TaskScheduler;
+import io.micronaut.scheduling.TaskExecutors;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.scheduling.annotation.Scheduled;
 import io.micronaut.transaction.annotation.TransactionalEventListener;
-import jakarta.annotation.PreDestroy;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import java.time.Duration;
 import java.util.Optional;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.UUID;
@@ -49,11 +51,11 @@ class MessagingNoticePublisher {
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean pending = new AtomicBoolean();
     private final AtomicBoolean graceScheduled = new AtomicBoolean();
-    private final java.util.concurrent.ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService executor;
 
     MessagingNoticePublisher(JdbcOperations jdbc, RedisMessagingActivity activity, MessagingNoticeEligibility eligibility,
                             MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
-                            MeterRegistry metrics) {
+                            MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.jdbc = jdbc;
         this.activity = activity;
         this.eligibility = eligibility;
@@ -61,6 +63,7 @@ class MessagingNoticePublisher {
         this.push = push;
         this.scheduler = scheduler;
         this.metrics = metrics;
+        this.executor = executor;
     }
 
     @TransactionalEventListener
@@ -73,7 +76,7 @@ class MessagingNoticePublisher {
         pending.set(true);
         if (!running.compareAndSet(false, true)) return;
         try {
-            executor.submit(() -> {
+            executor.execute(PropagatedContext.empty().wrap(() -> {
                 try {
                     pending.set(false);
                     drain();
@@ -83,15 +86,10 @@ class MessagingNoticePublisher {
                     running.set(false);
                     if (pending.get()) scheduleDrain();
                 }
-            });
+            }));
         } catch (RejectedExecutionException shuttingDown) {
             running.set(false);
         }
-    }
-
-    @PreDestroy
-    void stop() {
-        executor.shutdownNow();
     }
 
     private void drain() {
