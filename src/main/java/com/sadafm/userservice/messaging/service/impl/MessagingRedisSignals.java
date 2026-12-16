@@ -8,6 +8,8 @@ import io.micronaut.http.sse.Event;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import io.lettuce.core.LettuceFutures;
+import io.lettuce.core.RedisFuture;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.pubsub.RedisPubSubAdapter;
 import io.lettuce.core.pubsub.StatefulRedisPubSubConnection;
@@ -22,6 +24,7 @@ import reactor.core.publisher.Sinks;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
 @Singleton
@@ -70,9 +73,25 @@ class MessagingRedisSignals implements UserStreamNotice {
         subscriber.async().unsubscribe(CHANNEL, NOTICE_CHANNEL);
     }
 
-    void publish(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
+    RedisFuture<Long> publishRevision(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
         String suffix = invalidateHistory ? "!" : conversationId == null ? "" : ":" + conversationId;
-        publish("revision", CHANNEL, userId + ":" + revision + suffix);
+        try {
+            return commands.async().publish(CHANNEL, userId + ":" + revision + suffix);
+        } catch (RuntimeException failure) {
+            record("revision", "publish_failed");
+            throw failure;
+        }
+    }
+
+    void awaitRevision(RedisFuture<Long> publication) {
+        try {
+            if (LettuceFutures.awaitOrCancel(publication, commands.getTimeout().toNanos(), TimeUnit.NANOSECONDS) == 0) {
+                record("revision", "no_redis_subscriber");
+            }
+        } catch (RuntimeException failure) {
+            record("revision", "publish_failed");
+            throw failure;
+        }
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
