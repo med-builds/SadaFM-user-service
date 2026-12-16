@@ -398,15 +398,40 @@ public class MessagingService {
         }
         Instant now = clock.instant();
         List<ConversationInboxItem> items = page.stream()
-                .map(row -> new ConversationInboxItem(row.conversationId(), row.status(),
-                        participants.get(row.participantId()), row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(),
-                        row.lastMessageKind(), row.lastMessageDurationMs(),
-                        activeMuteExpiry(row.mutedUntil(), now), row.mutedIndefinitely()))
+                .map(row -> inboxItem(row, participants.get(row.participantId()), now))
                 .toList();
         ConversationInboxRow last = hasNext ? page.getLast() : null;
         return new ConversationInboxResponse(items,
                 last == null ? null : last.lastActivityAt(),
                 last == null ? null : last.conversationId());
+    }
+
+    private ConversationInboxItem inboxItem(ConversationInboxRow row, UserSummaryResponse participant, Instant now) {
+        return new ConversationInboxItem(row.conversationId(), row.status(), participant,
+                row.lastMessagePreview(), row.lastActivityAt(), row.unreadCount(), row.lastMessageKind(),
+                row.lastMessageDurationMs(), activeMuteExpiry(row.mutedUntil(), now), row.mutedIndefinitely());
+    }
+
+    @Serdeable
+    public record LiveInboxState(long revision, @Nullable ConversationInboxItem item,
+                                 ConversationUnreadSummaryResponse unreadSummary) {}
+
+    /** A hint can be stale by the time it is delivered. Never label newer state with an older revision. */
+    @Nullable
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public LiveInboxState liveInboxState(UUID userId, long revision, @Nullable UUID conversationId) {
+        requireActiveUsers(userId);
+        if (store.revision(userId) != revision) return null;
+        Instant now = clock.instant();
+        ConversationInboxItem item = null;
+        if (conversationId != null) {
+            var row = store.findInboxItem(userId, conversationId, false, "").orElse(null);
+            if (row != null) {
+                var participant = profiles.getSummaries(List.of(row.participantId())).stream().findFirst().orElse(null);
+                if (participant != null) item = inboxItem(row, participant, now);
+            }
+        }
+        return new LiveInboxState(revision, item, store.unreadSummary(userId, now));
     }
 
     @Serdeable
