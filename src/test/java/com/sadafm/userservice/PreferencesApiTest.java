@@ -125,6 +125,23 @@ class PreferencesApiTest extends ApiTestBase {
     }
 
     @Test
+    void savesContactPreferenceAsOrdinaryAccountSettings() {
+        register("alice");
+        register("bobby");
+        assertEquals("ALLOW_REQUESTS", ((Map<?, ?>) get(PATH, "alice").get("privacy")).get("messagingContactPolicy"));
+        patch(PATH, "alice", Map.of("privacy", Map.of("allowRoomInvites", "FOLLOWING")));
+        for (String choice : List.of("OFF", "MUTUALS", "ALLOW_REQUESTS")) {
+            patch(PATH, "alice", Map.of("privacy", Map.of("messagingContactPolicy", choice)));
+            var privacy = (Map<?, ?>) get(PATH, "alice").get("privacy");
+            assertEquals(choice, privacy.get("messagingContactPolicy"));
+            assertEquals("FOLLOWING", privacy.get("allowRoomInvites"));
+            assertEquals("ALLOW_REQUESTS", ((Map<?, ?>) get(PATH, "bobby").get("privacy")).get("messagingContactPolicy"));
+        }
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(HttpClientResponseException.class,
+                () -> patch(PATH, "alice", Map.of("privacy", Map.of("messagingContactPolicy", "INVALID")))).getStatus());
+    }
+
+    @Test
     void patchesAndResetsAccountPreferences() {
         register("alice");
         register("bobby");
