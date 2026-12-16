@@ -17,6 +17,7 @@ import lombok.RequiredArgsConstructor;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Singleton
@@ -69,6 +70,15 @@ class UserPreferencesServiceImpl implements UserPreferencesService, Notification
         var settings = store.find(recipient).notifications();
         return new MessageAppearance(Boolean.TRUE.equals(settings.messagePreviews()),
                 Boolean.TRUE.equals(settings.messageSounds()));
+    }
+
+    @Override
+    public Optional<MessageAppearance> allowedMessageAppearance(UUID recipient, Kind kind, UUID actorId) {
+        return switch (kind) {
+            case PRIVATE_MESSAGE -> store.allowedMessageAppearance(recipient, "privateMessages");
+            case MESSAGE_REQUEST -> store.allowedMessageAppearance(recipient, "messageRequests");
+            default -> NotificationPreferences.super.allowedMessageAppearance(recipient, kind, actorId);
+        };
     }
 
     @Override

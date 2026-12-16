@@ -6,7 +6,6 @@ import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import jakarta.inject.Singleton;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -66,12 +65,9 @@ class MessagingNoticeEligibilityImpl implements MessagingNoticeEligibility {
             var senderId = candidate.senderId();
             var flag = candidate.kind() == MessagingNotice.Kind.REQUEST
                     ? NotificationPreferences.Kind.MESSAGE_REQUEST : NotificationPreferences.Kind.PRIVATE_MESSAGE;
-            if (notificationPreferences.filterAllowedRecipients(List.of(recipientId), flag, senderId).isEmpty()) {
-                return Optional.empty();
-            }
-            var notificationSettings = notificationPreferences.messageAppearance(recipientId);
-            return Optional.of(new MessagingNotice(messageId, candidate.conversationId(), messageId, candidate.kind(),
-                    candidate.mediaType(), notificationSettings.previews(), notificationSettings.sounds()));
+            return notificationPreferences.allowedMessageAppearance(recipientId, flag, senderId)
+                    .map(settings -> new MessagingNotice(messageId, candidate.conversationId(), messageId,
+                            candidate.kind(), candidate.mediaType(), settings.previews(), settings.sounds()));
         });
     }
 
