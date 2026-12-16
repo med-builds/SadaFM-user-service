@@ -162,14 +162,21 @@ class NotificationController {
                     .map(_ -> Event.of("").comment("ping"));
 
             Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
-                    .flatMap(source -> Flux.merge(source.liveRevisions(userId),
+                    .flatMap(source -> Flux.merge(
+                                    source.liveRevisions(userId).map(value -> new RefreshHint(value, true)),
                                     Flux.interval(Duration.ZERO, Duration.ofSeconds(60)).onBackpressureDrop()
                                             .concatMap(_ -> Mono.fromCallable(() -> source.revision(userId))
                                                     .subscribeOn(blockingScheduler)
+                                                    .map(value -> new RefreshHint(value, false))
                                                     .onErrorResume(failure -> Mono.empty()), 1))
-                            .scan(Math::max)
-                            .distinctUntilChanged()
-                            .<Event<?>>map(revision -> Event.of(Long.toString(revision)).name(source.eventName())));
+                            .scan((current, next) -> next.revision() > current.revision() ? next : current)
+                            .distinctUntilChanged(RefreshHint::revision)
+                            .<Event<?>>map(hint -> {
+                                var event = Event.of(Long.toString(hint.revision())).name(source.eventName());
+                                // Keep the version frame compatible with older clients; only live hints can
+                                // trigger chat announcements. Periodic/initial reconciliation stays silent.
+                                return hint.live() ? event.comment("live") : event;
+                            }));
 
             // The hint deliberately carries no notification cursor or message content.
             Flux<Event<?>> notices = Flux.fromIterable(noticeSources).flatMap(source -> source.liveNotices(userId));
@@ -199,4 +206,6 @@ class NotificationController {
         }
         notifications.removePushDeviceToken(userId, targetToken);
     }
+    private record RefreshHint(long revision, boolean live) {}
+
 }

@@ -60,16 +60,48 @@ class MessagingNoticeApiTest extends ApiTestBase {
             assertEquals(200, stream.statusCode());
             try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(stream.body()))) {
                 assertTrue(executor.submit(reader::readLine).get(4, TimeUnit.SECONDS).contains("connected"));
+                // Allow the initial snapshot to finish before publishing the fresh message.
+                assertTrue(executor.submit(() -> {
+                    boolean refresh = false;
+                    boolean live = false;
+                    for (String line; (line = reader.readLine()) != null;) {
+                        if (line.isEmpty()) {
+                            if (refresh && !live) return true;
+                            refresh = live = false;
+                        } else if (line.startsWith("event:")) {
+                            refresh = line.substring(6).trim().equals("messaging.refresh");
+                        } else if (line.startsWith(":")) {
+                            live = line.substring(1).trim().equals("live");
+                        }
+                    }
+                    return false;
+                }).get(5, TimeUnit.SECONDS));
                 var body = Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Secret text");
                 var started = post(CHAT, "notice_sender", body);
                 var message = (Map<?, ?>) started.get("message");
                 var messageId = UUID.fromString((String) message.get("id"));
                 String notice = executor.submit(() -> {
                     boolean inNotice = false;
+                    boolean markedLive = false;
+                    boolean inRefresh = false;
+                    boolean sawLiveRefresh = false;
+                    String noticeData = "";
                     for (String line; (line = reader.readLine()) != null;) {
-                        if (line.equals("event:messaging.notice") || line.equals("event: messaging.notice")) inNotice = true;
-                        else if (inNotice && line.startsWith("id:")) fail("Ephemeral event must not modify the replay cursor");
-                        else if (inNotice && line.startsWith("data:")) return line;
+                        if (line.isEmpty()) {
+                            sawLiveRefresh |= inRefresh && markedLive;
+                            inNotice = inRefresh = markedLive = false;
+                            if (!noticeData.isEmpty() && sawLiveRefresh) return noticeData;
+                        } else if (line.startsWith(":") && line.substring(1).trim().equals("live")) {
+                            markedLive = true;
+                        } else if (line.startsWith("event:")) {
+                            var event = line.substring(6).trim();
+                            inNotice = event.equals("messaging.notice");
+                            inRefresh = event.equals("messaging.refresh");
+                        } else if (inNotice && line.startsWith("id:")) {
+                            fail("Ephemeral event must not modify the replay cursor");
+                        } else if (inNotice && line.startsWith("data:")) {
+                            noticeData = line;
+                        }
                     }
                     return "";
                 }).get(8, TimeUnit.SECONDS);
