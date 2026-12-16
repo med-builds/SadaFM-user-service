@@ -66,7 +66,7 @@ micronaut:
           allowed-origins-regex: ${CORS_ALLOWED_ORIGINS:.*}
           allowed-methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
           # DPoP: the browser sends its proof in this header, so cross-origin calls must be allowed to send it.
-          allowed-headers: [Authorization, Content-Type, DPoP, Last-Event-ID, If-None-Match]
+          allowed-headers: [Authorization, Content-Type, DPoP, Last-Event-ID, If-None-Match, traceparent, tracestate]
           exposed-headers: [ETag]
           max-age: 3600
 
@@ -109,7 +109,7 @@ otel:
 sadafm:
   messaging:
     enabled: ${SADAFM_MESSAGING_ENABLED:false}
-    socket-origins: ${SADAFM_MESSAGING_SOCKET_ORIGINS:`https://sadafm.com,https://www.sadafm.com`}
+    socket-origins: ${SADAFM_MESSAGING_SOCKET_ORIGINS:`https://sadafm.com,https://www.sadafm.com,https://jtalk-mocha.vercel.app`}
     klipy:
       key: ${SADAFM_MESSAGING_KLIPY_KEY:}
     voice:
