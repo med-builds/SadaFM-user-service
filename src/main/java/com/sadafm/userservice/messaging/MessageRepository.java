@@ -392,7 +392,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                 RETURNING user_id, revision
             ), events AS (
                 INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
-                SELECT user_id, revision, 'READ_CHANGED', NULL FROM revisions
+                SELECT user_id, revision, 'READ_CHANGED', :conversationId FROM revisions
             )
             SELECT last_read_sequence AS sequence, unread_count, TRUE AS moved FROM advanced
             UNION ALL
