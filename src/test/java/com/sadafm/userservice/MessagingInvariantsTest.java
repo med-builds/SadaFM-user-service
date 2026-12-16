@@ -77,24 +77,12 @@ class MessagingInvariantsTest extends ApiTestBase {
         return properties;
     }
 
-    private void registerEnabled(String name) {
-        register(name);
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                    VALUES (?, 'ALLOW_REQUESTS')
-                    """)) {
-                statement.setObject(1, id(name));
-                return statement.executeUpdate();
-            }
-        });
-    }
 
     @Test
     void mediaRequiresAcceptanceAndVoiceIsPrivateAndIdempotent() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("observer");
+        register("alex");
+        register("sam");
+        register("observer");
         UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
         var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = pending.conversationId();
@@ -142,8 +130,8 @@ class MessagingInvariantsTest extends ApiTestBase {
     void acceptsAuthenticatedVoiceMultipartAndReturnsPrivateAudio() throws IOException {
         Assumptions.assumeTrue(Files.isExecutable(Path.of("/usr/bin/ffprobe"))
                 && Files.isExecutable(Path.of("/usr/bin/ffmpeg")));
-        registerEnabled("alex");
-        registerEnabled("sam");
+        register("alex");
+        register("sam");
         UUID alex = id("alex"), sam = id("sam");
         var pending = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = pending.conversationId();
@@ -208,8 +196,8 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void textAuthorizationPrecedesAdmissionAndCommittedRetriesDoNotUseAnExhaustedBudget() {
-        registerEnabled("alex");
-        registerEnabled("sam");
+        register("alex");
+        register("sam");
         UUID alex = id("alex"), sam = id("sam"), first = UUID.randomUUID();
         String root = "/api/v1/conversations";
         var startBody = Map.of("recipientId", sam, "clientMessageId", first, "text", "Hello");
@@ -239,16 +227,16 @@ class MessagingInvariantsTest extends ApiTestBase {
                 MessagePayload.text(staleSend.text())).committed().isEmpty());
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
                 Map.of("contactPolicy", "OFF")), "sam").getStatus());
-        assertThrows(RuntimeException.class, () -> conversations.send(alex, conversation, staleSend));
-        assertEquals(HttpStatus.FORBIDDEN, assertThrows(HttpClientResponseException.class,
-                () -> socketResponse("alex", "SEND", conversation, "send", Map.of("clientMessageId", delivered, "text", "Delivered"))).getStatus());
+        assertEquals("Prepare before privacy changes", conversations.send(alex, conversation, staleSend).message().text());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", conversation, "send",
+                Map.of("clientMessageId", delivered, "text", "Delivered")).getStatus());
     }
 
     @Test
     void existingConversationPreflightRejectsNonMembersAndRechecksABlockBeforeWriting() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("observer");
+        register("alex");
+        register("sam");
+        register("observer");
         UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
         var first = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = first.conversationId();
@@ -274,8 +262,8 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void exactGifRetryNeedsNoProviderAndStillChecksAuthorization() {
-        registerEnabled("alex");
-        registerEnabled("sam");
+        register("alex");
+        register("sam");
         UUID alex = id("alex"), sam = id("sam"), clientId = UUID.randomUUID();
         UUID conversation = conversations.start(alex,
                 new StartConversationRequest(sam, UUID.randomUUID(), "Hello")).conversationId();
@@ -317,9 +305,9 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void detailsResolveOutsideInboxAndRecheckVisibilityAndConsent() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("lina");
+        register("alex");
+        register("sam");
+        register("lina");
         UUID alex = id("alex"), sam = id("sam"), lina = id("lina");
         var old = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Hello"));
         UUID conversation = old.conversationId();
@@ -346,7 +334,7 @@ class MessagingInvariantsTest extends ApiTestBase {
 
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
                 Map.of("contactPolicy", "OFF")), "sam").getStatus());
-        assertFalse(conversations.details(alex, conversation).canSend());
+        assertTrue(conversations.details(alex, conversation).canSend());
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block",
                 Map.of()), "sam").getStatus());
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
@@ -355,9 +343,9 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void inboxFiltersBeforePaginationAndExcludesBlockedPeers() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("lina");
+        register("alex");
+        register("sam");
+        register("lina");
         UUID alex = id("alex"), sam = id("sam"), lina = id("lina");
         var older = conversations.start(sam, new StartConversationRequest(alex, UUID.randomUUID(), "Hello"));
         assertTrue(conversations.acceptRequest(alex, older.conversationId()));
@@ -376,67 +364,40 @@ class MessagingInvariantsTest extends ApiTestBase {
     }
 
     @Test
-    void activeAccountsCanSetPrivacyAndOffOnlyAffectsIncomingMessages() {
+    void allActiveAccountsCanStartAndReplyWithoutAnyPolicyRow() {
         register("alex");
         register("sam");
         assertTrue(conversations.privacy(id("sam")).eligible());
-        assertEquals("OFF", conversations.privacy(id("sam")).contactPolicy().name());
-
-        var denied = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
-                Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
-        assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
-
-        assertEquals(HttpStatus.NO_CONTENT, send(
-                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "sam").getStatus());
         assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy().name());
-
         var request = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("PENDING", request.status().name());
         assertEquals(1, conversations.pendingRequests(id("sam")).size());
         assertTrue(conversations.acceptRequest(id("sam"), request.conversationId()));
-
-        var reply = assertThrows(HttpClientResponseException.class, () -> sendChat(request.conversationId(), "sam",
-                Map.of("clientMessageId", UUID.randomUUID(), "text", "Hello back")));
-        assertEquals(HttpStatus.FORBIDDEN, reply.getStatus());
-        assertEquals(1, conversations.history(id("sam"), request.conversationId(), 10, null).messages().size());
+        assertEquals(HttpStatus.CREATED, socketResponse("sam", "SEND", request.conversationId(), "send",
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Hello back")).getStatus());
+        assertEquals(2, conversations.history(id("sam"), request.conversationId(), 10, null).messages().size());
     }
 
     @Test
-    void mutualsPreferenceRequiresBothFollowDirections() {
+    void unfollowingDoesNotRemoveEstablishedMessagingAccess() {
         register("alex");
         register("sam");
-        assertEquals(HttpStatus.NO_CONTENT, send(
-                HttpRequest.PUT("/api/v1/conversations/privacy", Map.of("contactPolicy", "MUTUALS")), "sam").getStatus());
         follow("alex", "sam");
-        var denied = assertThrows(HttpClientResponseException.class, () -> startChat("alex",
-                Map.of("recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello")));
-        assertEquals(HttpStatus.FORBIDDEN, denied.getStatus());
-
         follow("sam", "alex");
         var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("ACTIVE", started.status().name());
-        var access = store.findSendPreflight(started.conversationId(), id("alex"), null).orElseThrow();
-        assertTrue(access.mutual());
-        assertTrue(access.canReceive(access.contactPolicy()));
-        assertFalse(access.retryCandidate());
-        assertEquals(id("sam"), conversations.typingRecipient(id("alex"), started.conversationId()));
-        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send", Map.of("clientMessageId", UUID.randomUUID(), "text", "Mutual follow allows sending")).getStatus());
         unfollow("sam", "alex");
-        var after = store.findSendPreflight(started.conversationId(), id("alex"), null).orElseThrow();
-        assertFalse(after.mutual());
-        assertFalse(after.canReceive(after.contactPolicy()));
-        assertThrows(RuntimeException.class, () -> conversations.typingRecipient(id("alex"), started.conversationId()));
-        // Losing send permission does not hide established history.
+        assertTrue(conversations.details(id("alex"), started.conversationId()).canSend());
+        assertEquals(id("sam"), conversations.typingRecipient(id("alex"), started.conversationId()));
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send",
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Checking in")).getStatus());
         assertEquals(2, conversations.history(id("alex"), started.conversationId(), 10, null).messages().size());
-        var deniedReply = assertThrows(HttpClientResponseException.class, () -> sendChat(started.conversationId(), "alex",
-                Map.of("clientMessageId", UUID.randomUUID(), "text", "Checking in")));
-        assertEquals(HttpStatus.FORBIDDEN, deniedReply.getStatus());
     }
 
     @Test
     void suspendedAccountsCannotUseMessagingEvenWhenTheirPreferenceAllowsRequests() {
-        registerEnabled("alex");
-        registerEnabled("sam");
+        register("alex");
+        register("sam");
         UUID conversation = conversations.start(id("alex"),
                 new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello before suspension")).conversationId();
         assertTrue(conversations.acceptRequest(id("sam"), conversation));
@@ -481,9 +442,9 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void duplicateStartSerializesAndExactRetryDoesNotChangeUnreadOrAnotherUsersRevision() throws Exception {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("observer");
+        register("alex");
+        register("sam");
+        register("observer");
         var sender = id("alex");
         var recipient = id("sam");
         var sync = refresh;
@@ -513,8 +474,8 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void parallelReadAndSendKeepCursorMonotonicAndUnreadExact() throws Exception {
-        registerEnabled("alex");
-        registerEnabled("sam");
+        register("alex");
+        register("sam");
         var sender = id("alex");
         var recipient = id("sam");
         var first = conversations.start(sender, new StartConversationRequest(recipient, UUID.randomUUID(), "First"));
@@ -537,9 +498,9 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void recipientCanReportOnceAndDurableOutboxPublishes() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("observer");
+        register("alex");
+        register("sam");
+        register("observer");
         var result = conversations.start(id("alex"),
                 new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         var endpoint = "/api/v1/conversations/" + result.conversationId() + "/messages/" +
@@ -593,7 +554,7 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void rollbackDoesNotProduceAnOutboxEventOrAdvanceTheUserRevision() {
-        registerEnabled("alex");
+        register("alex");
         UUID user = id("alex");
         var observer = refresh;
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
@@ -616,9 +577,9 @@ class MessagingInvariantsTest extends ApiTestBase {
 
     @Test
     void pendingKeysetPaginationReturnsEveryVisibleRequestOnce() {
-        registerEnabled("alex");
-        registerEnabled("sam");
-        registerEnabled("ren");
+        register("alex");
+        register("sam");
+        register("ren");
         var recipient = id("sam");
         conversations.start(id("alex"), new StartConversationRequest(recipient, UUID.randomUUID(), "Hello from Alex"));
         conversations.start(id("ren"), new StartConversationRequest(recipient, UUID.randomUUID(), "Hello from Ren"));
