@@ -37,19 +37,47 @@ interface MessageMutationRepository extends GenericRepository<Conversation, UUID
     int updateText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
 
     @Query(value = """
-            INSERT INTO user_service.message_visibility (message_id, user_id)
-            VALUES (:messageId, :actorId)
-            ON CONFLICT (message_id, user_id) DO NOTHING
+            WITH hidden AS (
+                INSERT INTO user_service.message_visibility (message_id, user_id)
+                VALUES (:messageId, :actorId)
+                ON CONFLICT (message_id, user_id) DO NOTHING
+                RETURNING message_id, user_id
+            ), adjusted AS (
+                UPDATE user_service.conversation_member member
+                SET unread_count = member.unread_count - 1
+                FROM hidden JOIN user_service.message message ON message.id = hidden.message_id
+                WHERE member.conversation_id = message.conversation_id AND member.user_id = hidden.user_id
+                  AND member.unread_count > 0 AND message.sender_id <> member.user_id
+                  AND message.deleted_at IS NULL
+                  AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
+            )
+            SELECT EXISTS (SELECT 1 FROM hidden)
             """, nativeQuery = true)
-    int hide(UUID messageId, UUID actorId);
+    boolean hide(UUID messageId, UUID actorId);
 
     @Query(value = """
-            UPDATE user_service.message
-            SET deleted_at = :deletedAt, content = '{}'::jsonb, original_text_digest = NULL
-            WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
-              AND deleted_at IS NULL
+            WITH tombstoned AS (
+                UPDATE user_service.message
+                SET deleted_at = :deletedAt, content = '{}'::jsonb, original_text_digest = NULL
+                WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
+                  AND deleted_at IS NULL
+                RETURNING id, conversation_id, sender_id, sequence
+            ), adjusted AS (
+                UPDATE user_service.conversation_member member
+                SET unread_count = member.unread_count - 1
+                FROM tombstoned message
+                WHERE member.conversation_id = message.conversation_id AND member.user_id <> message.sender_id
+                  AND member.unread_count > 0
+                  AND message.sequence > GREATEST(member.last_read_sequence, member.cleared_before_sequence)
+                  AND NOT EXISTS (SELECT 1 FROM user_service.message_visibility visibility
+                                  WHERE visibility.message_id = message.id AND visibility.user_id = member.user_id)
+            ), removed_audio AS (
+                DELETE FROM user_service.message_voice voice
+                USING tombstoned message WHERE voice.message_id = message.id
+            )
+            SELECT EXISTS (SELECT 1 FROM tombstoned)
             """, nativeQuery = true)
-    int tombstone(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt);
+    boolean tombstone(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt);
 
     @Query(value = """
             SELECT EXISTS (SELECT 1 FROM user_service.message
@@ -58,6 +86,4 @@ interface MessageMutationRepository extends GenericRepository<Conversation, UUID
             """, nativeQuery = true)
     boolean matchesOriginalText(UUID messageId, String originalText);
 
-    @Query(value = "DELETE FROM user_service.message_voice WHERE message_id = :messageId", nativeQuery = true)
-    int removeVoice(UUID messageId);
 }

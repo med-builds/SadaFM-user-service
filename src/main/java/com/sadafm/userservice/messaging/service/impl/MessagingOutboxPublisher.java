@@ -26,6 +26,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
+import java.util.function.Consumer;
 
 @Singleton
 @Requires(property = "sadafm.messaging.enabled", value = "true")
@@ -152,22 +153,18 @@ class MessagingOutboxPublisher {
 
     private boolean drainBatch() {
         var events = stage("read", operations::pending);
-        int published = 0;
+        if (events.isEmpty()) return false;
+        var published = new ArrayList<Pending>(events.size());
         try {
-            for (var event : events) {
-                // A crash before acknowledgment can redeliver a revision; receivers deduplicate it.
-                stage("publish", () -> {
-                    operations.publish(event);
-                    return null;
-                });
-                published++;
-            }
+            stage("publish", () -> {
+                operations.publish(events, published::add);
+                return null;
+            });
         } finally {
-            // Acknowledge only the successfully published prefix. Failed acknowledgments leave it durable.
-            if (published > 0) {
-                var prefix = events.subList(0, published);
+            // Acknowledge only the confirmed prefix; later deliveries may be replayed safely.
+            if (!published.isEmpty()) {
                 stage("acknowledge", () -> {
-                    operations.acknowledge(prefix);
+                    operations.acknowledge(published);
                     return null;
                 });
             }
@@ -216,7 +213,7 @@ class MessagingOutboxPublisher {
 
     interface Operations {
         List<Pending> pending();
-        void publish(Pending event);
+        void publish(List<Pending> events, Consumer<Pending> confirmed);
         void acknowledge(List<Pending> events);
     }
 
@@ -239,8 +236,14 @@ class MessagingOutboxPublisher {
 
     private record DurableOperations(JdbcOperations jdbc, MessagingRedisSignals signals) implements Operations {
         @Override
-        public void publish(Pending event) {
-            signals.publish(event.userId(), event.revision(), event.invalidateHistory(), event.conversationId());
+        public void publish(List<Pending> events, Consumer<Pending> confirmed) {
+            var pending = events.stream().map(event -> signals.publishRevision(event.userId(), event.revision(),
+                    event.invalidateHistory(), event.conversationId())).toList();
+            // Lettuce sends the whole bounded batch without waiting for each network response.
+            for (int i = 0; i < pending.size(); i++) {
+                signals.awaitRevision(pending.get(i));
+                confirmed.accept(events.get(i));
+            }
         }
 
         @Override

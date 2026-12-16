@@ -43,16 +43,13 @@ public class ConversationStore {
     }
 
     public boolean hideMessage(UUID messageId, UUID actorId) {
-        return mutations.hide(messageId, actorId) == 1;
+        return mutations.hide(messageId, actorId);
     }
 
     public boolean tombstoneMessage(UUID conversationId, UUID messageId, UUID actorId, Instant deletedAt) {
-        return mutations.tombstone(conversationId, messageId, actorId, deletedAt) == 1;
+        return mutations.tombstone(conversationId, messageId, actorId, deletedAt);
     }
 
-    public void removePrivateVoice(UUID messageId) {
-        mutations.removeVoice(messageId);
-    }
 
     public boolean matchesOriginalText(UUID messageId, String originalText) {
         return mutations.matchesOriginalText(messageId, originalText);
@@ -138,22 +135,16 @@ public class ConversationStore {
         return writes.readVoice(messageId);
     }
 
-    /**
-     * Locks the conversation counter and advances it only when this message is actually inserted.
-     * Joins the enclosing send transaction, which also writes member state and durable sync.
-     */
-    public Optional<ChatMessageRow> appendMessageReturning(UUID id, UUID conversationId, UUID senderId,
-                                                            UUID clientMessageId, MessagePayload body, Instant createdAt) {
-        return writes.appendMessage(id, conversationId, senderId, clientMessageId, body, createdAt);
+    public record AppendedMessage(ChatMessageRow message, long senderUnread) {}
+
+    /** Advances the sequence and both members only if the message was inserted. */
+    public Optional<AppendedMessage> appendMessage(UUID id, UUID conversationId, UUID senderId, UUID recipientId,
+            UUID clientMessageId, MessagePayload body, Instant createdAt, boolean incrementUnread) {
+        return writes.appendMessage(id, conversationId, senderId, recipientId, clientMessageId, body, createdAt, incrementUnread);
     }
 
     public Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId) {
         return conversations.findBySenderAndClientMessageId(senderId, clientMessageId);
-    }
-
-    public long updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant createdAt,
-                                     boolean incrementUnread) {
-        return writes.updateMemberActivity(conversationId, senderId, recipientId, createdAt, incrementUnread);
     }
 
     public int refreshUnreadCount(UUID conversationId, UUID recipientId) {

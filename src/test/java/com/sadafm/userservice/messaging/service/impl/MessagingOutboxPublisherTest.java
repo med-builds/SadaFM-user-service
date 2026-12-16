@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.LongStream;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -78,7 +79,7 @@ class MessagingOutboxPublisherTest {
         fixture.retry();
         assertEquals(List.of(1L, 2L, 3L), fixture.published);
         assertTrue(fixture.rows.isEmpty());
-        assertEquals(3L, fixture.metrics.get("sadafm.messaging.outbox.stage")
+        assertEquals(1L, fixture.metrics.get("sadafm.messaging.outbox.stage")
                 .tags("stage", "publish", "outcome", "ok").timer().count());
     }
 
@@ -152,9 +153,12 @@ class MessagingOutboxPublisherTest {
         }
 
         @Override
-        public void publish(Pending event) {
-            if (event.revision() == failPublish) throw new IllegalStateException("nonpublic connection detail");
-            published.add(event.revision());
+        public void publish(List<Pending> events, Consumer<Pending> confirmed) {
+            for (var event : events) {
+                if (event.revision() == failPublish) throw new IllegalStateException("nonpublic connection detail");
+                published.add(event.revision());
+                confirmed.accept(event);
+            }
         }
 
         @Override

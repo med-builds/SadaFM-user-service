@@ -524,19 +524,18 @@ public class ConversationService {
                 : store.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
-        ChatMessageRow message = store.appendMessageReturning(UUID.randomUUID(), conversation.id(), senderId,
-                clientMessageId, body, createdAt)
+        UUID recipientId = conversation.otherParticipant(senderId);
+        var appended = store.appendMessage(UUID.randomUUID(), conversation.id(), senderId, recipientId,
+                clientMessageId, body, createdAt, status == ConversationStatus.ACTIVE)
                 .orElseThrow(() -> store.findForMember(conversation.id(), senderId).isEmpty()
                         ? conversationNotFound()
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
+        var message = appended.message();
         if (bytes != null) store.saveVoice(message.id(), bytes, body.mediaType());
-        UUID recipientId = conversation.otherParticipant(senderId);
-        long senderUnread = store.updateMemberActivity(conversation.id(), senderId, recipientId, createdAt,
-                status == ConversationStatus.ACTIVE);
         sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
                 : MessagingSync.Kind.MESSAGE_CREATED, conversation.id(), message.id(), senderId, recipientId);
         var inboxUpdate = status == ConversationStatus.ACTIVE
-                ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), senderUnread) : null;
+                ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), appended.senderUnread()) : null;
         // No other transaction can have reacted to a message that has not committed yet.
         return new ConversationMessageResponse(conversation.id(), status,
                 messageResponse(message, quote, List.of()), inboxUpdate);

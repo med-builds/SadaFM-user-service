@@ -70,6 +70,28 @@ class MessagingRedisSignalsTest {
     }
 
     @Test
+    void lastDisconnectedTabIsRemovedAndAReconnectedAccountGetsOnlyNewHints() {
+        var metrics = new SimpleMeterRegistry();
+        var signals = new MessagingRedisSignals(null, null, ObjectMapper.getDefault(), metrics);
+        var user = UUID.randomUUID();
+        var observer = UUID.randomUUID();
+        var unrelated = signals.liveRevisions(observer).subscribe();
+        var tab = signals.liveRevisions(user).subscribe();
+        tab.dispose();
+        signals.receiveRevision(user + ":1");
+        assertEquals(1, count(metrics, "revision", "fail_zero_subscriber"));
+        var received = new ArrayList<UserStreamRefresh.LiveRevision>();
+        var reconnected = signals.liveRevisions(user).subscribe(received::add);
+        try {
+            signals.receiveRevision(user + ":2");
+            assertEquals(List.of(new UserStreamRefresh.LiveRevision(2, false, null)), received);
+        } finally {
+            reconnected.dispose();
+            unrelated.dispose();
+        }
+    }
+
+    @Test
     void noticesRemainEphemeralAndMeasureSlowSubscriberDropWithoutUserTags() throws IOException {
         var mapper = ObjectMapper.getDefault();
         var metrics = new SimpleMeterRegistry();
