@@ -187,14 +187,27 @@ public class ConversationService {
     private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                       MessagePayload body, @Nullable byte[] bytes) {
         requireActiveUsers(senderId);
-        UUID recipientId = findMember(conversationId, senderId).otherParticipant(senderId);
-        ConversationRow conversation = lockMember(conversationId, senderId, recipientId);
-        requireSendAuthorization(senderId, recipientId, true);
-        requireMediaConversation(conversation.status(), body);
-        return findRetriedSend(senderId, conversation, clientMessageId, body).orElseGet(() -> {
-            requireOpenForSend(conversation.status());
-            return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
-        });
+        var before = findMember(conversationId, senderId);
+        UUID recipientId = before.otherParticipant(senderId);
+        pairGuard.lockWithinTransaction(senderId, recipientId);
+
+        // Lock the recipient's policy before taking the authoritative send snapshot.
+        var policy = store.lockRecipientPolicy(recipientId).map(MessagingAccountPolicy::contactPolicy).orElse(null);
+        var current = store.findSendPreflight(conversationId, senderId, clientMessageId)
+                .filter(state -> recipientId.equals(state.recipientId()))
+                .orElseThrow(ConversationService::conversationNotFound);
+        requireActive(current.senderActive());
+        requireActive(current.recipientActive());
+        requireCanReceive(senderId, recipientId, policy);
+        rejectBlock(current.blocked());
+        var conversation = new ConversationRow(before.id(), before.userLow(), before.userHigh(), current.status());
+        requireMediaConversation(current.status(), body);
+        if (current.retryCandidate()) {
+            var retry = findRetriedSend(senderId, conversation, clientMessageId, body);
+            if (retry.isPresent()) return retry.get();
+        }
+        requireOpenForSend(current.status());
+        return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
     }
 
     private ConversationRow lockMember(UUID conversationId, UUID actorId, UUID peer) {
