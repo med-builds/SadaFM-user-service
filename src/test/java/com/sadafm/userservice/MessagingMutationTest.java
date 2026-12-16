@@ -1,5 +1,7 @@
 package com.sadafm.userservice;
 
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
+
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
@@ -84,7 +86,7 @@ class MessagingMutationTest extends ApiTestBase {
         assertEquals("Hello", conversations.history(id("alex"), conversation, 20, null).messages().getFirst().text());
 
         var voice = conversations.sendMedia(id("alex"), conversation, UUID.randomUUID(),
-                new MessagePayload("VOICE", null, "immutable-audio", null, null, null, 2_000, "audio/webm"),
+                new MessagePayload(MessageKind.VOICE, null, "immutable-audio", null, null, null, 2_000, "audio/webm"),
                 new byte[]{1, 2, 3}).message();
         var voicePath = path(conversation, voice.id());
         assertEquals(HttpStatus.OK, send(HttpRequest.GET(voicePath + "/voice"), "sam").getStatus());
