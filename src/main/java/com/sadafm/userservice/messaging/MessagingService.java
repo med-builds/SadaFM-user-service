@@ -311,38 +311,29 @@ public class MessagingService {
     }
 
     public ConversationDetailsResponse details(UUID userId, UUID conversationId) {
-        return details(userId, findMember(conversationId, userId));
+        var state = visibleAccess(userId, conversationId);
+        var summary = profiles.getSummaries(List.of(state.recipientId())).stream().findFirst()
+                .orElseThrow(MessagingService::conversationNotFound);
+        return new ConversationDetailsResponse(conversationId, state.status(), summary,
+                state.status() == ConversationStatus.ACTIVE && state.canReceive(state.contactPolicy()),
+                state.lastReadSequence(), activeMuteExpiry(state.mutedUntil(), clock.instant()),
+                state.mutedIndefinitely());
     }
 
     public ConversationDetailsResponse withRecipient(UUID userId, UUID recipientId) {
         if (userId.equals(recipientId)) throw conversationNotFound();
         UserPair pair = UserPair.of(userId, recipientId);
-        ConversationRow canonical = store.findByPair(pair.low(), pair.high()).orElseThrow(
-                MessagingService::conversationNotFound);
-        return details(userId, canonical.id());
+        return details(userId, store.findByPair(pair.low(), pair.high())
+                .orElseThrow(MessagingService::conversationNotFound).id());
     }
 
-    private ConversationDetailsResponse details(UUID userId, ConversationRow conversation) {
-        UUID peer = requireVisibleConversation(userId, conversation);
-        var summary = profiles.getSummaries(List.of(peer)).stream().findFirst().orElseThrow(
-                MessagingService::conversationNotFound);
-        var member = store.findMemberState(conversation.id(), userId).orElseThrow(MessagingService::conversationNotFound);
-        return new ConversationDetailsResponse(conversation.id(), conversation.status(), summary,
-                conversation.status() == ConversationStatus.ACTIVE && canReceive(userId, peer,
-                        store.findPolicy(peer).map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF)),
-                member.lastReadSequence(), activeMuteExpiry(member.mutedUntil(), clock.instant()),
-                member.mutedIndefinitely());
-    }
-
-    private UUID requireVisibleConversation(UUID userId, ConversationRow conversation) {
-        UUID peer = conversation.otherParticipant(userId);
-        if (conversation.status() == ConversationStatus.RESTRICTED) throw conversationNotFound();
-        var active = profiles.activeStatusesFromDatabase(List.of(userId, peer));
-        if (!Boolean.TRUE.equals(active.get(userId)) || !Boolean.TRUE.equals(active.get(peer))
-                || relationships.blockedBetween(userId, peer)) {
-            throw conversationNotFound();
-        }
-        return peer;
+    // Discovery and mute intentionally mask restricted/missing accounts as not found.
+    private SendPreflight visibleAccess(UUID userId, UUID conversationId) {
+        return store.findSendPreflight(conversationId, userId, null)
+                .filter(state -> state.status() != ConversationStatus.RESTRICTED
+                        && Boolean.TRUE.equals(state.senderActive()) && Boolean.TRUE.equals(state.recipientActive())
+                        && !state.blocked())
+                .orElseThrow(MessagingService::conversationNotFound);
     }
 
     public ConversationUnreadSummaryResponse unreadSummary(UUID userId) {
@@ -353,9 +344,8 @@ public class MessagingService {
     @Transactional
     public ConversationMuteResponse updateMute(UUID userId, UUID conversationId, UpdateConversationMuteRequest request) {
         UUID peer = findMember(conversationId, userId).otherParticipant(userId);
-        var conversation = lockMember(conversationId, userId, peer);
-        requireVisibleConversation(userId, conversation);
-        if (conversation.status() != ConversationStatus.ACTIVE) throw conversationNotFound();
+        pairGuard.lockWithinTransaction(userId, peer);
+        if (visibleAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) throw conversationNotFound();
 
         Instant now = clock.instant();
         Instant until = switch (request.duration()) {
@@ -467,7 +457,7 @@ public class MessagingService {
     }
 
     public ChatMessageContextResponse context(UUID userId, UUID conversationId, UUID anchorMessageId) {
-        requireVisibleConversation(userId, findMember(conversationId, userId));
+        visibleAccess(userId, conversationId);
         int eachSide = 8;
         var rows = messages.context(conversationId, userId, anchorMessageId, eachSide + 1);
         var anchorIndex = java.util.stream.IntStream.range(0, rows.size())

@@ -122,7 +122,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
     @Query(value = """
             WITH pair AS (
                 SELECT thread.status, CASE WHEN thread.user_low = :senderId
-                    THEN thread.user_high ELSE thread.user_low END AS recipient_id
+                    THEN thread.user_high ELSE thread.user_low END AS recipient_id,
+                       member.last_read_sequence, member.muted_until, member.muted_indefinitely
                 FROM user_service.conversation thread
                 JOIN user_service.conversation_member member ON member.conversation_id = thread.id
                 WHERE thread.id = :conversationId AND member.user_id = :senderId
@@ -139,7 +140,8 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                             WHERE f.follower_id = pair.recipient_id AND f.following_id = :senderId)) AS mutual,
                    EXISTS (SELECT 1 FROM user_service.message message
                            WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
-                       AS retry_candidate
+                       AS retry_candidate,
+                   pair.last_read_sequence, pair.muted_until, pair.muted_indefinitely
             FROM pair
             LEFT JOIN user_service.users sender ON sender.id = :senderId
             LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id

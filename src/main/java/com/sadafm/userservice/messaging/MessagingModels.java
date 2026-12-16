@@ -45,7 +45,8 @@ public final class MessagingModels {
             @Nullable MessagingContactPolicy contactPolicy,
             boolean blocked,
             boolean mutual,
-            boolean retryCandidate) {
+            boolean retryCandidate,
+            long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {
         public boolean canReceive(MessagingContactPolicy policy) {
             return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
                     (policy == MessagingContactPolicy.MUTUALS && mutual);
