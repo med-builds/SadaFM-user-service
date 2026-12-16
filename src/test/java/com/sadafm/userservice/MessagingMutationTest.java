@@ -1,9 +1,9 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.domain.MessagePayload;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;

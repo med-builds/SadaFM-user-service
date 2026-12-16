@@ -1,7 +1,7 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -158,7 +158,7 @@ class MessagingReplyApiTest extends ApiTestBase {
         assertTrue(conversations.acceptRequest(sam, chat));
         var target = first.message().id();
         var clientId = UUID.randomUUID();
-        var resolved = new com.sadafm.userservice.messaging.domain.MessagePayload(
+        var resolved = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
                 "GIF", null, "example", "https://static.klipy.com/example.gif", null, null, null, null)
                 .replyingTo(target);
         var original = conversations.sendMedia(sam, chat, clientId, resolved, null).message();

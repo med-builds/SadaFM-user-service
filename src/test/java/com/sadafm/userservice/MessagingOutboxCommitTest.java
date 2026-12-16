@@ -1,8 +1,8 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;

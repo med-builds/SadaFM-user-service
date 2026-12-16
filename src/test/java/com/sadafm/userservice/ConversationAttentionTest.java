@@ -1,6 +1,6 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -58,7 +58,7 @@ class ConversationAttentionTest extends ApiTestBase {
         readChat(active, "sam", 1);
         assertSummary("sam", 0, 0, 0);
         conversations.send(id("alex"), active,
-                new com.sadafm.userservice.messaging.dto.SendMessageRequest(UUID.randomUUID(), "Again"));
+                new com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest(UUID.randomUUID(), "Again"));
         assertSummary("sam", 1, 1, 0);
         block("sam", "alex");
         assertSummary("sam", 0, 0, 0);

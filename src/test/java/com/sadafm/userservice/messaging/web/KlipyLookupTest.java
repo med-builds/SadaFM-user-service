@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.domain.MessagePayload.GifSize;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 

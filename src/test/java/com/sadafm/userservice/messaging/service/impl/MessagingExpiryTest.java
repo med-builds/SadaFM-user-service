@@ -1,8 +1,8 @@
 package com.sadafm.userservice.messaging.service.impl;
 
-import com.sadafm.userservice.messaging.domain.ConversationStatus;
-import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.support.ApiTestBase;

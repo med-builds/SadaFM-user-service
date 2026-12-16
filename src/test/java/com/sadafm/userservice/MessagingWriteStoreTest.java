@@ -1,7 +1,7 @@
 package com.sadafm.userservice;
 
-import com.sadafm.userservice.messaging.domain.ConversationStatus;
-import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.repository.MessageWriteStore;
 import com.sadafm.userservice.support.ApiTestBase;
