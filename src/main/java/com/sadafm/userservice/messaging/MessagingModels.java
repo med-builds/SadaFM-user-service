@@ -158,6 +158,12 @@ public final class MessagingModels {
     @Introspected
     public record MessageQuoteRow(UUID messageId, UUID senderId, String kind, @Nullable String text) {}
 
+    /** One bounded enrichment result per message/reaction group; a missing quote stays private. */
+    @Introspected
+    public record MessageEnrichment(UUID messageId, @Nullable UUID quoteId, @Nullable UUID quoteSenderId,
+            @Nullable String quoteKind, @Nullable String quoteText, @Nullable String emoji,
+            @Nullable Long reactionCount, @Nullable Boolean reactedByMe) {}
+
     @Introspected
     public record MessageRequestRow(
             UUID conversationId,
@@ -301,6 +307,7 @@ public final class MessagingModels {
             @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text,
             @Nullable Instant expectedEditedAt) {}
 
+    @Introspected
     @Serdeable
     public record MessageReactionSummary(String emoji, long count, boolean reactedByMe) {}
 
