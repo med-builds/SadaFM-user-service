@@ -1,5 +1,6 @@
 package com.sadafm.userservice.messaging;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.shared.config.UserConstants;
@@ -9,6 +10,7 @@ import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Id;
 import io.micronaut.data.annotation.MappedEntity;
 import io.micronaut.serde.annotation.Serdeable;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -330,4 +332,83 @@ public final class MessagingModels {
             @Nullable Instant nextBeforeActivityAt,
             @Nullable UUID nextBeforeConversationId) {
     }
+
+    @Serdeable
+    public record ChatMessageHistoryResponse(List<ChatMessageResponse> messages, @Nullable Long nextBeforeSequence) {
+    }
+
+    @Serdeable
+    public record PendingMessageRequestsPage(List<PendingMessageRequestResponse> items,
+                                             @Nullable Instant nextExpiresAt,
+                                             @Nullable UUID nextConversationId) {}
+
+    @Serdeable
+    public record ChatMessageUpdatesResponse(
+            @JsonInclude(JsonInclude.Include.ALWAYS) List<ChatMessageResponse> messages,
+            boolean hasMore) {}
+
+    @Serdeable
+    public record ChatMessageActionsResponse(boolean canEdit, boolean canDeleteForMe,
+                                             boolean canDeleteForEveryone, @Nullable Instant editedAt) {}
+
+    @Serdeable
+    public record ChatMessageContextResponse(List<ChatMessageResponse> messages, UUID anchorMessageId,
+                                             @Nullable Long olderBeforeSequence, @Nullable Long newerAfterSequence) {}
+
+    @Serdeable
+    public record ConversationMessageResponse(
+            UUID conversationId,
+            ConversationStatus status,
+            ChatMessageResponse message,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable InboxUpdate inboxUpdate) {
+
+        /** Sender-only inbox activity from a fresh, active conversation write. */
+        @Serdeable
+        public record InboxUpdate(Instant lastActivityAt, long unreadCount) {}
+    }
+
+    @Serdeable
+    public record ConversationDetailsResponse(
+            UUID conversationId, ConversationStatus status, UserSummaryResponse participant, boolean canSend,
+            long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
+
+    @Serdeable
+    public record UpdateMessagingPrivacyRequest(@NotNull MessagingContactPolicy contactPolicy) {}
+
+    @Serdeable
+    public record PendingMessageRequestResponse(
+            UUID conversationId,
+            UUID requesterId,
+            Instant expiresAt,
+            @Nullable Instant seenAt,
+            ChatMessageResponse initialMessage) {
+    }
+
+    @Serdeable
+    public record UpdateConversationMuteRequest(@NotNull Duration duration) {
+        @Serdeable
+        public enum Duration {
+            ONE_HOUR, EIGHT_HOURS, TWENTY_FOUR_HOURS, INDEFINITE, OFF
+        }
+    }
+
+    @Serdeable
+    public record MessagingNotificationActivity(@NotNull UUID clientId, @NotNull Boolean foreground,
+                                                @Nullable UUID conversationId, @NotNull Surface surface,
+                                                @NotNull Voice voice) {
+        public enum Surface { CHAT, INBOX, OTHER }
+        public enum Voice { NONE, LISTENING, SPEAKING }
+    }
+
+    @Serdeable
+    public record AdvanceConversationReadRequest(@NotNull @Min(0) Long throughSequence) {
+    }
+
+    @Serdeable
+    public record ConversationUnreadSummaryResponse(long unreadMessages, long unreadConversations, long pendingRequests,
+                                                    long unseenRequests) {}
+
+    @Serdeable
+    public record MessagingNotificationPreviewResponse(
+            String senderName, @Nullable String senderAvatarUrl, @Nullable String text, @Nullable Integer durationMs) {}
 }
