@@ -245,17 +245,9 @@ public class MessagingService {
 
     @Transactional
     public VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId) {
-        requireActiveUsers(actorId);
-        ConversationRow conversation = findMember(conversationId, actorId);
-        UUID peer = conversation.otherParticipant(actorId);
-        conversation = lockMember(conversationId, actorId, peer);
-        requireActiveUsers(actorId, peer);
-        requireNotBlocked(actorId, peer);
-        if (conversation.status() != ConversationStatus.ACTIVE
-                || !messages.isMessageVisible(conversationId, actorId, messageId)) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
-        }
-        return writes.readVoice(messageId)
+        var state = lockedAccess(actorId, conversationId);
+        if (state.status() != ConversationStatus.ACTIVE) throw notFound();
+        return writes.readVisibleVoice(conversationId, actorId, messageId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
@@ -455,6 +447,15 @@ public class MessagingService {
         requireVisibleAccess(access(conversationId, userId, null));
     }
 
+    private SendPreflight lockedAccess(UUID userId, UUID conversationId) {
+        var before = access(conversationId, userId, null);
+        requireActive(before.senderActive());
+        pairGuard.lockWithinTransaction(userId, before.recipientId());
+        var current = access(conversationId, userId, null);
+        requireVisibleAccess(current);
+        return current;
+    }
+
     private static void requireVisibleAccess(SendPreflight state) {
         requireActive(state.senderActive());
         requireActive(state.recipientActive());
@@ -589,12 +590,7 @@ public class MessagingService {
 
     @Transactional
     public ConversationReadResponse advanceRead(UUID userId, UUID conversationId, AdvanceConversationReadRequest request) {
-        var before = access(conversationId, userId, null);
-        requireActive(before.senderActive());
-        pairGuard.lockWithinTransaction(userId, before.recipientId());
-        var current = access(conversationId, userId, null);
-        requireVisibleAccess(current);
-        if (current.status() != ConversationStatus.ACTIVE) throw conversationNotFound();
+        if (lockedAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) throw conversationNotFound();
         var advance = writes.advanceRead(conversationId, userId, request.throughSequence())
                 .orElseThrow(MessagingService::conversationNotFound);
         if (advance.moved()) sync.revisionPersisted();
@@ -791,20 +787,15 @@ public class MessagingService {
         requireNotBlocked(senderId, recipientId);
     }
 
-    private void requireCanReceive(UUID senderId, UUID recipientId) {
-        requireCanReceive(senderId, recipientId, true);
-    }
-
     private void requireCanReceive(UUID senderId, UUID recipientId, boolean locked) {
-        // Only the final command locks the recipient policy, serializing it with changes to that policy.
-        var current = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
-        requireCanReceive(senderId, recipientId, current.map(MessagingAccountPolicy::contactPolicy).orElse(null));
-    }
-
-    private void requireCanReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
-        if (!canReceive(senderId, recipientId, policy)) {
+        if (!canReceive(senderId, recipientId, locked)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
+    }
+
+    private boolean canReceive(UUID senderId, UUID recipientId, boolean locked) {
+        var policy = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
+        return canReceive(senderId, recipientId, policy.map(MessagingAccountPolicy::contactPolicy).orElse(null));
     }
 
     private boolean canReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
@@ -878,7 +869,7 @@ public class MessagingService {
         var target = findTarget(actor, conversation, message);
         if (target.hidden()) throw notFound();
         boolean own = actor.equals(target.senderId());
-        return new ChatMessageActionsResponse(own && canEdit(target, clock.instant()) && canEditSend(actor, peer, false),
+        return new ChatMessageActionsResponse(own && canEdit(target, clock.instant()) && canReceive(actor, peer, false),
                 true, own && !target.deleted(), target.editedAt());
     }
 
@@ -888,7 +879,7 @@ public class MessagingService {
         var target = findTarget(actor, conversation, message);
         if (!actor.equals(target.senderId()) || target.hidden() || target.deleted()) throw notFound();
         Instant now = clock.instant();
-        if (!canEdit(target, now) || !canEditSend(actor, peer, true)) {
+        if (!canEdit(target, now) || !canReceive(actor, peer, true)) {
             throw ProblemType.MESSAGE_EDIT_NOT_ALLOWED.because("This message can no longer be edited");
         }
         if (!Objects.equals(target.editedAt(), request.expectedEditedAt())) {
@@ -935,13 +926,6 @@ public class MessagingService {
 
     private UUID requireActiveConversation(UUID actor, UUID conversation) {
         return store.findActivePeer(conversation, actor).orElseThrow(MessagingService::notFound);
-    }
-
-    private boolean canEditSend(UUID actor, UUID peer, boolean locked) {
-        var accountPolicy = locked ? store.lockRecipientPolicy(peer) : store.findPolicy(peer);
-        var policy = accountPolicy.map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
-        return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
-                (policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(actor, peer));
     }
 
     private MessageMutationTarget findTarget(UUID actor, UUID conversation, UUID message) {

@@ -448,11 +448,20 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             });
         }
 
-        public Optional<VoiceMedia> readVoice(UUID id) {
+        public Optional<VoiceMedia> readVisibleVoice(UUID conversationId, UUID userId, UUID messageId) {
             return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement(
-                        "SELECT audio, media_type FROM user_service.message_voice WHERE message_id = ?")) {
-                    statement.setObject(1, id);
+                try (var statement = connection.prepareStatement("""
+                        SELECT voice.audio, voice.media_type
+                        FROM user_service.message_voice voice
+                        JOIN user_service.message message ON message.id = voice.message_id
+                        JOIN user_service.conversation_member member
+                          ON member.conversation_id = message.conversation_id AND member.user_id = ?
+                        WHERE message.conversation_id = ? AND message.id = ?
+                          AND message.deleted_at IS NULL AND
+                        """ + VIEWER_VISIBILITY)) {
+                    statement.setObject(1, userId);
+                    statement.setObject(2, conversationId);
+                    statement.setObject(3, messageId);
                     try (var rows = statement.executeQuery()) {
                         return rows.next() ? Optional.of(new VoiceMedia(rows.getBytes(1), rows.getString(2))) : Optional.empty();
                     }
