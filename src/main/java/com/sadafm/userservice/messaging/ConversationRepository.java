@@ -8,8 +8,6 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import io.micronaut.core.annotation.Nullable;
@@ -90,23 +88,6 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
 
     @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
     long revision(UUID userId);
-
-    @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
-            nativeQuery = true)
-    Optional<MessagingAccountPolicy> findPolicy(UUID userId);
-
-    @Query(value = """
-            SELECT contact_policy FROM user_service.messaging_account_policy
-            WHERE user_id = :recipientId FOR SHARE
-            """, nativeQuery = true)
-    Optional<MessagingAccountPolicy> lockRecipientPolicy(UUID recipientId);
-
-    @Query(value = """
-            INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-            VALUES (:userId, :policy)
-            ON CONFLICT (user_id) DO UPDATE SET contact_policy = EXCLUDED.contact_policy
-            """, nativeQuery = true)
-    int updatePolicy(UUID userId, MessagingContactPolicy policy);
 
     String INBOX_SELECT = """
             SELECT c.id AS conversation_id, c.status, other.user_id AS participant_id,
@@ -192,14 +173,9 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             )
             SELECT pair.recipient_id, pair.status,
                    sender.status = 'ACTIVE' AS sender_active, recipient.status = 'ACTIVE' AS recipient_active,
-                   policy.contact_policy,
                    EXISTS (SELECT 1 FROM user_service.social_block_pairs block
                            WHERE (block.blocker_id = :senderId AND block.blocked_id = pair.recipient_id)
                               OR (block.blocker_id = pair.recipient_id AND block.blocked_id = :senderId)) AS blocked,
-                   (EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
-                            WHERE f.follower_id = :senderId AND f.following_id = pair.recipient_id)
-                    AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
-                            WHERE f.follower_id = pair.recipient_id AND f.following_id = :senderId)) AS mutual,
                    EXISTS (SELECT 1 FROM user_service.message message
                            WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
                        AS retry_candidate,
@@ -207,7 +183,6 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             FROM pair
             LEFT JOIN user_service.users sender ON sender.id = :senderId
             LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id
-            LEFT JOIN user_service.messaging_account_policy policy ON policy.user_id = pair.recipient_id
             """, nativeQuery = true)
     Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, @Nullable UUID clientMessageId);
 
