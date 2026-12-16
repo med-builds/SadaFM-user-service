@@ -31,7 +31,7 @@ public record UserPreferences(
         uiLanguage = uiLanguage == null ? Language.en : uiLanguage;
         roomLanguages = roomLanguages == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(roomLanguages));
         notifications = notifications == null ? new Notifications(null, null, null, null, null, null, null, null, null, null, null, null) : notifications;
-        privacy = privacy == null ? new Privacy(null, null) : privacy;
+        privacy = privacy == null ? new Privacy(null, null, null) : privacy;
         engagement = engagement == null ? new Engagement(null, null) : engagement;
     }
 
@@ -85,10 +85,17 @@ public record UserPreferences(
     }
 
     @Serdeable
-    public record Privacy(@Nullable RoomInvites allowRoomInvites, @Nullable Boolean showOnlineStatus) {
+    public enum MessagingContactPolicy { OFF, MUTUALS, ALLOW_REQUESTS }
+
+    @Serdeable
+    public record Privacy(@Nullable RoomInvites allowRoomInvites, @Nullable Boolean showOnlineStatus,
+                          @Nullable MessagingContactPolicy messagingContactPolicy) {
         public Privacy {
             allowRoomInvites = allowRoomInvites == null ? RoomInvites.EVERYONE : allowRoomInvites;
             showOnlineStatus = showOnlineStatus == null || showOnlineStatus;
+            // Stored account preference only; no messaging authorization consumes this value.
+            messagingContactPolicy = messagingContactPolicy == null
+                    ? MessagingContactPolicy.ALLOW_REQUESTS : messagingContactPolicy;
         }
     }
 
