@@ -225,8 +225,16 @@ class MessagingInvariantsTest extends ApiTestBase {
         var staleSend = new SendMessageRequest(staleId, "Prepare before privacy changes");
         assertTrue(conversations.prepareSend(alex, conversation, staleId,
                 MessagePayload.text(staleSend.text())).committed().isEmpty());
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
-                Map.of("contactPolicy", "OFF")), "sam").getStatus());
+        // Legacy stored opt-out is no longer consulted by messaging.
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
+                    VALUES (?, 'OFF') ON CONFLICT (user_id) DO UPDATE SET contact_policy = 'OFF'
+                    """)) {
+                statement.setObject(1, id("sam"));
+                return statement.executeUpdate();
+            }
+        });
         assertEquals("Prepare before privacy changes", conversations.send(alex, conversation, staleSend).message().text());
         assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", conversation, "send",
                 Map.of("clientMessageId", delivered, "text", "Delivered")).getStatus());
@@ -332,8 +340,6 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(HttpClientResponseException.class,
                 () -> send(HttpRequest.GET("/api/v1/conversations/" + conversation), "lina")).getStatus());
 
-        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT("/api/v1/conversations/privacy",
-                Map.of("contactPolicy", "OFF")), "sam").getStatus());
         assertTrue(conversations.details(alex, conversation).canSend());
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block",
                 Map.of()), "sam").getStatus());
@@ -368,7 +374,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         register("alex");
         register("sam");
         assertTrue(conversations.privacy(id("sam")).eligible());
-        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy().name());
+        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy());
         var request = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("PENDING", request.status().name());
         assertEquals(1, conversations.pendingRequests(id("sam")).size());
