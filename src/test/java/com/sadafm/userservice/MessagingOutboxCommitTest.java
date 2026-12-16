@@ -1,5 +1,9 @@
 package com.sadafm.userservice;
 
+import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
+import com.sadafm.userservice.messaging.dto.StartConversationRequest;
+import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
+import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
@@ -13,11 +17,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingOutboxCommitTest extends ApiTestBase {
     @Inject MessagingSync sync;
+    @Inject ConversationService conversations;
     @Inject JdbcOperations jdbc;
     @Inject SynchronousTransactionManager<Connection> transactions;
 
@@ -50,6 +56,54 @@ class MessagingOutboxCommitTest extends ApiTestBase {
         System.out.printf(Locale.ROOT,
                 "OUTBOX_LAB sample=%d ack_p50_ms=%.3f ack_p95_ms=%.3f post_commit_all_ms=%.3f%n", measured.size(),
                 median, p95, (System.nanoTime() - commitReturned) / 1e6);
+    }
+
+    @Test
+    void messageAndBothOutboxesCommitOrRollBackTogether() {
+        register("sender");
+        register("recipient");
+        UUID sender = id("sender");
+        UUID recipient = id("recipient");
+        conversations.updatePrivacy(recipient, new UpdateMessagingPrivacyRequest(MessagingContactPolicy.ALLOW_REQUESTS));
+        var request = new StartConversationRequest(recipient, UUID.randomUUID(), "Hello");
+        var rolledBackMessage = new AtomicReference<UUID>();
+
+        assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
+            var response = conversations.start(sender, request);
+            rolledBackMessage.set(response.message().id());
+            assertOutboxCounts(sender, recipient, response.message().id(), 2, 1);
+            throw new IllegalStateException("rollback");
+        }));
+        assertNotNull(rolledBackMessage.get());
+        assertOutboxCounts(sender, recipient, rolledBackMessage.get(), 0, 0);
+
+        var committed = conversations.start(sender, request);
+        assertOutboxCounts(sender, recipient, committed.message().id(), 2, 1);
+        var retry = conversations.start(sender, request);
+        assertEquals(committed.message().id(), retry.message().id());
+        assertOutboxCounts(sender, recipient, committed.message().id(), 2, 1);
+    }
+
+    private void assertOutboxCounts(UUID sender, UUID recipient, UUID message, long events, long notices) {
+        jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    SELECT (SELECT COUNT(*) FROM user_service.messaging_event_outbox
+                            WHERE user_id IN (?, ?) AND kind = 'REQUEST_CREATED'),
+                           (SELECT COUNT(*) FROM user_service.messaging_interruption_outbox
+                            WHERE message_id = ? AND user_id = ? AND kind = 'REQUEST')
+                    """)) {
+                statement.setObject(1, sender);
+                statement.setObject(2, recipient);
+                statement.setObject(3, message);
+                statement.setObject(4, recipient);
+                try (var rows = statement.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(events, rows.getLong(1));
+                    assertEquals(notices, rows.getLong(2));
+                }
+            }
+            return null;
+        });
     }
 
     private List<Double> awaitPublished(UUID user, int expected) throws InterruptedException {

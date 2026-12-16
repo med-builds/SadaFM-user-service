@@ -3,6 +3,8 @@ package com.sadafm.userservice.messaging.web;
 import com.sadafm.userservice.messaging.dto.ChatMessageActionsResponse;
 import com.sadafm.userservice.messaging.dto.EditChatMessageRequest;
 import com.sadafm.userservice.messaging.dto.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.dto.MessageReactionsResponse;
+import com.sadafm.userservice.messaging.dto.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.service.MessageMutationService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
@@ -13,6 +15,7 @@ import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Patch;
 import io.micronaut.http.annotation.PathVariable;
+import io.micronaut.http.annotation.Put;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import io.micronaut.security.annotation.Secured;
@@ -55,5 +58,17 @@ class MessageMutationController {
                                        @PathVariable UUID messageId) {
         mutations.deleteForEveryone(actor, conversationId, messageId);
         return HttpResponse.noContent();
+    }
+
+    @Put("/reaction")
+    MessageReactionsResponse put(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
+                                 @PathVariable UUID messageId, @Body @Valid SetMessageReactionRequest request) {
+        return mutations.putReaction(actorId, conversationId, messageId, request.emoji());
+    }
+
+    @Delete("/reaction")
+    MessageReactionsResponse remove(@CurrentUser UUID actorId, @PathVariable UUID conversationId,
+                                    @PathVariable UUID messageId) {
+        return mutations.removeReaction(actorId, conversationId, messageId);
     }
 }
