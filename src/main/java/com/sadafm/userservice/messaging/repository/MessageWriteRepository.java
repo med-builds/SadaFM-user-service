@@ -26,6 +26,35 @@ class MessageWriteRepository {
         this.waveformCodec = waveformCodec;
     }
 
+    long updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant at,
+                              boolean incrementUnread) {
+        return jdbc.execute(connection -> {
+            try (var statement = connection.prepareStatement("""
+                    WITH updated AS (
+                        UPDATE user_service.conversation_member
+                        SET last_activity_at = ?,
+                            unread_count = unread_count + CASE WHEN user_id = ? AND ? THEN 1 ELSE 0 END
+                        WHERE conversation_id = ? AND user_id IN (?, ?)
+                        RETURNING user_id, unread_count
+                    )
+                    SELECT unread_count FROM updated
+                    WHERE user_id = ? AND (SELECT COUNT(*) FROM updated) = 2
+                    """)) {
+                statement.setObject(1, at.atOffset(ZoneOffset.UTC));
+                statement.setObject(2, recipientId);
+                statement.setBoolean(3, incrementUnread);
+                statement.setObject(4, conversationId);
+                statement.setObject(5, senderId);
+                statement.setObject(6, recipientId);
+                statement.setObject(7, senderId);
+                try (var row = statement.executeQuery()) {
+                    if (!row.next()) throw new IllegalStateException("Expected exactly two conversation members");
+                    return row.getLong("unread_count");
+                }
+            }
+        });
+    }
+
     Optional<ChatMessageRow> appendMessage(UUID id, UUID conversationId, UUID senderId,
                                           UUID clientMessageId, MessagePayload body, Instant at) {
         return jdbc.execute(connection -> {

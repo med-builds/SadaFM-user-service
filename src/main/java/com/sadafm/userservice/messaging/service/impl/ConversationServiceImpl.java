@@ -514,7 +514,10 @@ class ConversationServiceImpl implements ConversationService {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
         }
 
-        requireVisibleReplyTarget(senderId, conversation, body);
+        // Under the pair lock, the visible quote also validates the target for this write.
+        MessageQuoteRow quote = body.replyToMessageId() == null ? null
+                : store.quotes(conversation.id(), senderId, List.of(body.replyToMessageId())).stream().findFirst()
+                        .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         ChatMessageRow message = store.appendMessageReturning(UUID.randomUUID(), conversation.id(), senderId,
                 clientMessageId, body, createdAt)
@@ -523,13 +526,15 @@ class ConversationServiceImpl implements ConversationService {
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         if (bytes != null) store.saveVoice(message.id(), bytes, body.mediaType());
         UUID recipientId = conversation.otherParticipant(senderId);
-        if (store.updateMemberActivity(conversation.id(), senderId, recipientId, createdAt,
-                status == ConversationStatus.ACTIVE) != 2) {
-            throw new IllegalStateException("Expected exactly two conversation members");
-        }
+        long senderUnread = store.updateMemberActivity(conversation.id(), senderId, recipientId, createdAt,
+                status == ConversationStatus.ACTIVE);
         sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
                 : MessagingSync.Kind.MESSAGE_CREATED, message.id(), senderId, recipientId);
-        return response(status, message);
+        var inboxUpdate = status == ConversationStatus.ACTIVE
+                ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), senderUnread) : null;
+        // No other transaction can have reacted to a message that has not committed yet.
+        return new ConversationMessageResponse(conversation.id(), status,
+                messageResponse(message, quote, List.of()), inboxUpdate);
     }
 
     private Optional<ConversationMessageResponse> findRetriedStart(UUID senderId, UUID recipientId,
@@ -558,7 +563,8 @@ class ConversationServiceImpl implements ConversationService {
         if (!body.matches(message, waveformCodec.parse(message.waveformJson()), exactText)) {
             throw ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used");
         }
-        return response(conversation.status(), message);
+        return new ConversationMessageResponse(conversation.id(), conversation.status(),
+                messageResponses(senderId, conversation.id(), List.of(message)).getFirst(), null);
     }
 
     private ConversationRow findMember(UUID conversationId, UUID userId) {
@@ -637,20 +643,14 @@ class ConversationServiceImpl implements ConversationService {
         }
         requireOneRow(created);
 
-        addConversationMembers(conversationId, participants, now);
+        store.addMembers(conversationId, participants.low(), participants.high(), now);
         if (!direct) {
             requireOneRow(store.createRequest(conversationId, senderId, recipientId,
                     now.plus(MessagingConstants.REQUEST_LIFETIME)));
         }
 
-        ConversationRow conversation = store.findForMember(conversationId, senderId)
-                .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found"));
+        var conversation = new ConversationRow(conversationId, participants.low(), participants.high(), status);
         return sendNewMessage(senderId, conversation, request.clientMessageId(), request.text());
-    }
-
-    private void addConversationMembers(UUID conversationId, UserPair participants, Instant createdAt) {
-        requireOneRow(store.addMember(conversationId, participants.low(), createdAt));
-        requireOneRow(store.addMember(conversationId, participants.high(), createdAt));
     }
 
     private ConversationMessageResponse continueAfterConcurrentCreation(UUID senderId, UserPair participants,
@@ -716,11 +716,6 @@ class ConversationServiceImpl implements ConversationService {
         if (affectedRows != 1) {
             throw new IllegalStateException("Expected exactly one affected row");
         }
-    }
-
-    private ConversationMessageResponse response(ConversationStatus status, ChatMessageRow message) {
-        return new ConversationMessageResponse(message.conversationId(), status,
-                messageResponses(message.senderId(), message.conversationId(), List.of(message)).getFirst());
     }
 
     private List<ChatMessageResponse> messageResponses(UUID viewerId, UUID conversationId, List<ChatMessageRow> rows) {

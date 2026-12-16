@@ -81,8 +81,10 @@ public class ConversationStore {
         return conversations.insertConversation(id, userLow, userHigh, status, createdAt);
     }
 
-    public int addMember(UUID conversationId, UUID userId, Instant createdAt) {
-        return conversations.insertMember(conversationId, userId, createdAt);
+    public void addMembers(UUID conversationId, UUID userLow, UUID userHigh, Instant createdAt) {
+        if (conversations.insertMembers(conversationId, userLow, userHigh, createdAt) != 2) {
+            throw new IllegalStateException("Expected exactly two new conversation members");
+        }
     }
 
     public int createRequest(UUID conversationId, UUID requesterId, UUID recipientId, Instant expiresAt) {
@@ -140,9 +142,9 @@ public class ConversationStore {
         return conversations.findBySenderAndClientMessageId(senderId, clientMessageId);
     }
 
-    public int updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant createdAt,
-                                    boolean incrementUnread) {
-        return conversations.updateMemberActivity(conversationId, senderId, recipientId, createdAt, incrementUnread);
+    public long updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant createdAt,
+                                     boolean incrementUnread) {
+        return writes.updateMemberActivity(conversationId, senderId, recipientId, createdAt, incrementUnread);
     }
 
     public int refreshUnreadCount(UUID conversationId, UUID recipientId) {

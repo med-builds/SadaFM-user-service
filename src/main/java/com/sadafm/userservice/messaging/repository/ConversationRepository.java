@@ -103,10 +103,10 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
     @Query(value = """
             INSERT INTO user_service.conversation_member (conversation_id, user_id, last_activity_at)
-            VALUES (:conversationId, :userId, :createdAt)
+            VALUES (:conversationId, :userLow, :createdAt), (:conversationId, :userHigh, :createdAt)
             ON CONFLICT DO NOTHING
             """, nativeQuery = true)
-    int insertMember(UUID conversationId, UUID userId, Instant createdAt);
+    int insertMembers(UUID conversationId, UUID userLow, UUID userHigh, Instant createdAt);
 
     @Query(value = """
             INSERT INTO user_service.message_request (conversation_id, requester_id, recipient_id, status, expires_at)
@@ -229,16 +229,6 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
             WHERE sender_id = :senderId AND client_message_id = :clientMessageId
             """, nativeQuery = true)
     Optional<ChatMessageRow> findBySenderAndClientMessageId(UUID senderId, UUID clientMessageId);
-
-    @Query(value = """
-            UPDATE user_service.conversation_member
-            SET last_activity_at = :createdAt,
-                unread_count = unread_count + CASE WHEN user_id = :recipientId AND :incrementUnread
-                                                   THEN 1 ELSE 0 END
-            WHERE conversation_id = :conversationId AND user_id IN (:senderId, :recipientId)
-            """, nativeQuery = true)
-    int updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant createdAt,
-                             boolean incrementUnread);
 
     @Query(value = """
             UPDATE user_service.conversation_member member

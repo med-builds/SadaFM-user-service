@@ -246,7 +246,12 @@ class MessagingInvariantsTest extends ApiTestBase {
                 Map.of("clientMessageId", clientId, "providerId", "example")), "alex").getStatus());
         var candidate = new com.sadafm.userservice.messaging.domain.MessagePayload(
                 "GIF", null, "example", null, null, null, null, null);
-        assertEquals(original, conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow());
+        var retry = conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow();
+        assertEquals(original.conversationId(), retry.conversationId());
+        assertEquals(original.status(), retry.status());
+        assertEquals(original.message(), retry.message());
+        assertNotNull(original.inboxUpdate());
+        assertNull(retry.inboxUpdate());
         var historyGifs = conversations.history(sam, conversation, 10, null).messages().stream()
                 .filter(row -> "GIF".equals(row.kind())).toList();
         assertEquals(1, historyGifs.size());

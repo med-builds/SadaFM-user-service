@@ -25,6 +25,11 @@ class ConversationAttentionTest extends ApiTestBase {
     public Map<String, String> getProperties() {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
+        properties.put("sadafm.messaging.admission.window", "1m");
+        properties.put("sadafm.messaging.admission.distinct-limit", "20");
+        properties.put("sadafm.messaging.admission.inbound-limit", "30");
+        properties.put("sadafm.messaging.admission.sender-limit", "50");
+        properties.put("sadafm.messaging.admission.pair-limit", "30");
         return properties;
     }
 
@@ -169,6 +174,45 @@ class ConversationAttentionTest extends ApiTestBase {
         var blocked = assertThrows(HttpClientResponseException.class,
                 () -> get(CONVERSATIONS + "/with/" + id("sam"), "alex"));
         assertEquals(HttpStatus.NOT_FOUND, blocked.getStatus());
+    }
+
+    @Test
+    void sendReturnsOnlyFreshSenderInboxActivityAndRetriesDoNotReplayIt() {
+        registerPeople();
+        send(HttpRequest.PUT(CONVERSATIONS + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), "alex");
+        follow("alex", "sam");
+        follow("sam", "alex");
+        var started = post(CONVERSATIONS, "alex", Map.of(
+                "recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "First"));
+        assertEquals("ACTIVE", started.get("status"));
+        assertEquals(0L, ((Number) ((Map<?, ?>) started.get("inboxUpdate")).get("unreadCount")).longValue());
+
+        var path = CONVERSATIONS + "/" + started.get("conversationId") + "/messages";
+        post(path, "sam", Map.of("clientMessageId", UUID.randomUUID(), "text", "Another message"));
+        var payload = Map.of("clientMessageId", UUID.randomUUID(), "text", "Sender hasn’t read the other message");
+        var fresh = post(path, "sam", payload);
+        var activity = (Map<?, ?>) fresh.get("inboxUpdate");
+        assertEquals(1L, ((Number) activity.get("unreadCount")).longValue());
+        assertEquals(2L, ((Number) inboxFirst("alex").get("unreadCount")).longValue());
+        assertEquals(inboxFirst("sam").get("lastActivityAt"), activity.get("lastActivityAt"));
+        assertEquals(inboxFirst("sam").get("unreadCount"), activity.get("unreadCount"));
+
+        send(HttpRequest.PUT(CONVERSATIONS + "/" + started.get("conversationId") + "/read",
+                Map.of("throughSequence", 1)), "sam");
+        assertEquals(0L, ((Number) inboxFirst("sam").get("unreadCount")).longValue());
+        var retry = post(path, "sam", payload);
+        assertEquals(fresh.get("message"), retry.get("message"));
+        assertFalse(retry.containsKey("inboxUpdate"));
+        assertEquals(2L, ((Number) inboxFirst("alex").get("unreadCount")).longValue());
+    }
+
+    @Test
+    void pendingRequestResponseDoesNotClaimAnInboxUpdate() {
+        registerPeople();
+        var pending = post(CONVERSATIONS, "alex", Map.of(
+                "recipientId", id("sam"), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
+        assertEquals("PENDING", pending.get("status"));
+        assertFalse(pending.containsKey("inboxUpdate"));
     }
 
     private long interruptionCount(String viewer) {

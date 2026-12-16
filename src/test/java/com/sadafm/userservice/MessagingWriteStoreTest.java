@@ -52,8 +52,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
 
         transactions.executeWrite(status -> {
             assertEquals(1, conversations.createConversation(conversationId, low, high, ConversationStatus.ACTIVE, at));
-            assertEquals(1, conversations.addMember(conversationId, sender, at));
-            assertEquals(1, conversations.addMember(conversationId, recipient, at));
+            conversations.addMembers(conversationId, low, high, at);
             return null;
         });
 
@@ -61,7 +60,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
             var rolledBack = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
                     clientMessageId, MessagePayload.text("Rolled back"), at).orElseThrow();
             assertEquals(1L, rolledBack.sequence());
-            assertEquals(2, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
+            assertEquals(0L, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
             throw new IllegalStateException("Simulated failure after writes");
         }));
         assertTrue(conversations.findMessage(sender, clientMessageId).isEmpty());
@@ -73,7 +72,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
             assertEquals(1L, inserted.sequence(), "rollback also restores sequence allocation");
             assertEquals(messageId, inserted.id());
             assertEquals("Hello", inserted.text());
-            assertEquals(2, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
+            assertEquals(0L, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
             assertTrue(conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
                     clientMessageId, MessagePayload.text("Different"), at).isEmpty());
             var following = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
@@ -94,8 +93,7 @@ class MessagingWriteStoreTest extends ApiTestBase {
         Instant at = Instant.parse("2026-01-01T00:00:00Z");
         transactions.executeWrite(status -> {
             conversations.createConversation(thread, pair.low(), pair.high(), ConversationStatus.ACTIVE, at);
-            conversations.addMember(thread, sender, at);
-            conversations.addMember(thread, recipient, at);
+            conversations.addMembers(thread, pair.low(), pair.high(), at);
             return null;
         });
         int unique = 12;
