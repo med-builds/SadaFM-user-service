@@ -1,10 +1,10 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.dto.ChatMessageActionsResponse;
-import com.sadafm.userservice.messaging.dto.EditChatMessageRequest;
-import com.sadafm.userservice.messaging.dto.EditChatMessageResponse;
-import com.sadafm.userservice.messaging.dto.MessageReactionsResponse;
-import com.sadafm.userservice.messaging.dto.SetMessageReactionRequest;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.SetMessageReactionRequest;
 import com.sadafm.userservice.messaging.service.MessageMutationService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;

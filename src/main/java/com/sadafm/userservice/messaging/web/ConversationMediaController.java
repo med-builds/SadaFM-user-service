@@ -1,9 +1,9 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.domain.VoiceWaveform;
 import io.micronaut.core.annotation.Nullable;
-import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageResponse;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;

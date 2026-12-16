@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotificationPreviewResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.service.MessagingNotificationPreviewService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;

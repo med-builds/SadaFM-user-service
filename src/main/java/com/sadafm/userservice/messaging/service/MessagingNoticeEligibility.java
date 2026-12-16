@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.service;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
 import java.util.Optional;
 import java.util.UUID;
 

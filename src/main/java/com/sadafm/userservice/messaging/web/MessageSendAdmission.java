@@ -1,9 +1,9 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.ConversationService.PreparedSend;
 import com.sadafm.userservice.messaging.service.MessagingAdmissionLimiter;

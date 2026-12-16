@@ -1,7 +1,7 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.dto.PendingMessageRequestResponse;
-import com.sadafm.userservice.messaging.dto.PendingMessageRequestsPage;
+import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
+import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.annotation.QueryValue;
 import jakarta.validation.constraints.Max;

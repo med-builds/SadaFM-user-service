@@ -1,6 +1,6 @@
 package com.sadafm.userservice.messaging.web;
 
-import com.sadafm.userservice.messaging.domain.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
 import io.micronaut.context.annotation.Value;
 import io.micronaut.serde.ObjectMapper;
 import jakarta.inject.Singleton;

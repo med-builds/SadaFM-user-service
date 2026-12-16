@@ -1,7 +1,7 @@
 package com.sadafm.userservice.messaging.service;
 
-import com.sadafm.userservice.messaging.dto.MessagingNotice;
-import com.sadafm.userservice.messaging.dto.MessagingNotificationPreviewResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.repository.MessagingNotificationPreviewStore;
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;

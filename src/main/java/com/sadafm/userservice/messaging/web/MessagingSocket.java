@@ -1,11 +1,11 @@
 package com.sadafm.userservice.messaging.web;
 
 import com.sadafm.userservice.messaging.config.MessagingConstants;
-import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
-import com.sadafm.userservice.messaging.dto.ChatMessageUpdatesResponse;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
-import com.sadafm.userservice.messaging.dto.MessagingNotificationActivity;
+import com.sadafm.userservice.messaging.MessagingModels.AdvanceConversationReadRequest;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageUpdatesResponse;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationActivity;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.messaging.service.MessagingActivity;
 import com.sadafm.userservice.shared.config.ProblemType;

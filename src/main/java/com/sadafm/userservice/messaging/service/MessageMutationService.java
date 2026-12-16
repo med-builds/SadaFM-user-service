@@ -1,14 +1,14 @@
 package com.sadafm.userservice.messaging.service;
 
-import com.sadafm.userservice.messaging.domain.MessageMutationTarget;
-import com.sadafm.userservice.messaging.domain.MessagingAccountPolicy;
-import com.sadafm.userservice.messaging.dto.ChatMessageActionsResponse;
-import com.sadafm.userservice.messaging.dto.EditChatMessageRequest;
-import com.sadafm.userservice.messaging.dto.EditChatMessageResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessageMutationTarget;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingAccountPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.ChatMessageActionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.EditChatMessageResponse;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.repository.MessageReactionStore;
-import com.sadafm.userservice.messaging.dto.MessageReactionsResponse;
-import com.sadafm.userservice.messaging.domain.MessagingContactPolicy;
+import com.sadafm.userservice.messaging.MessagingModels.MessageReactionsResponse;
+import com.sadafm.userservice.messaging.MessagingModels.MessagingContactPolicy;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import com.sadafm.userservice.social.service.SocialRelationships;
