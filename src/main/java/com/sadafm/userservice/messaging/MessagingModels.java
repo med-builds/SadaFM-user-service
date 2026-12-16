@@ -1,11 +1,18 @@
 package com.sadafm.userservice.messaging;
 
+import com.sadafm.userservice.messaging.config.MessagingConstants;
+import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.shared.config.UserConstants;
+import com.sadafm.userservice.shared.text.VisibleText;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Id;
 import io.micronaut.data.annotation.MappedEntity;
 import io.micronaut.serde.annotation.Serdeable;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -205,5 +212,122 @@ public final class MessagingModels {
             UUID clientMessageId,
             @Nullable String text,
             Instant createdAt) {
+    }
+
+    /** An ephemeral recipient-only interruption, never an Alerts item or replay cursor. */
+    @Serdeable
+    public record MessagingNotice(UUID id, UUID conversationId, UUID messageId, Kind kind,
+                                  MediaType mediaType, boolean previewAllowed, boolean soundAllowed) {
+        public enum Kind { MESSAGE, REQUEST }
+        public enum MediaType { TEXT, GIF, VOICE }
+
+        public MessagingNotice withoutSound() {
+            return new MessagingNotice(id, conversationId, messageId, kind, mediaType, previewAllowed, false);
+        }
+    }
+
+    @Serdeable
+    public record SendMessageRequest(
+            @NotNull UUID clientMessageId,
+            @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text,
+            @Nullable UUID replyToMessageId) {
+        public SendMessageRequest(UUID clientMessageId, String text) {
+            this(clientMessageId, text, null);
+        }
+    }
+
+    @Serdeable
+    public record ChatMessageResponse(
+            UUID id,
+            UUID conversationId,
+            long sequence,
+            UUID senderId,
+            UUID clientMessageId,
+            @Nullable String text,
+            Instant createdAt,
+            @Nullable Instant editedAt,
+            @Nullable Instant deletedAt,
+            String kind,
+            @Nullable Gif gif,
+            @Nullable Voice voice,
+            @Nullable Reply reply,
+            List<MessageReactionSummary> reactions) {
+        @Serdeable
+        public record Reply(UUID messageId, boolean available, @Nullable UUID senderId,
+                            @Nullable String kind, @Nullable String text) {}
+
+        public ChatMessageResponse(UUID id, UUID conversationId, long sequence, UUID senderId, UUID clientMessageId,
+                                   String text, Instant createdAt, Instant editedAt, Instant deletedAt,
+                                   String kind, Gif gif, Voice voice) {
+            this(id, conversationId, sequence, senderId, clientMessageId, text, createdAt, editedAt, deletedAt,
+                    kind, gif, voice, null, List.of());
+        }
+        @Serdeable
+        public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText,
+                          @Nullable Integer width, @Nullable Integer height,
+                          @Nullable Integer previewWidth, @Nullable Integer previewHeight) {}
+        @Serdeable
+        public record Voice(int durationMs, String mediaType, List<Double> waveform) {}
+    }
+
+    @Serdeable
+    public record ReportMessageRequest(@NotNull Reason reason) {
+        public enum Reason { SPAM, HARASSMENT, UNSAFE_CONTENT, OTHER }
+    }
+
+    @Serdeable
+    public record ConversationInboxItem(
+            UUID conversationId,
+            ConversationStatus status,
+            UserSummaryResponse participant,
+            @Nullable String lastMessagePreview,
+            Instant lastActivityAt,
+            long unreadCount,
+            @Nullable String lastMessageKind,
+            @Nullable Integer lastMessageDurationMs,
+            @Nullable Instant mutedUntil,
+            boolean mutedIndefinitely) {
+    }
+
+    @Serdeable
+    public record EditChatMessageRequest(
+            @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text,
+            @Nullable Instant expectedEditedAt) {}
+
+    @Serdeable
+    public record MessageReactionSummary(String emoji, long count, boolean reactedByMe) {}
+
+    @Serdeable
+    public record EditChatMessageResponse(Instant editedAt) {}
+
+    @Serdeable
+    public record StartConversationRequest(
+            @NotNull UUID recipientId,
+            @NotNull UUID clientMessageId,
+            @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text) {
+    }
+
+    @Serdeable
+    public record ConversationReadResponse(long lastReadSequence, long unreadCount) {
+    }
+
+    @Serdeable
+    public record MessageReactionsResponse(List<MessageReactionSummary> reactions) {}
+
+    @Serdeable
+    public record ConversationMuteResponse(@Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
+
+    @Serdeable
+    public record MessagingPrivacyResponse(boolean eligible, MessagingContactPolicy contactPolicy) {}
+
+    @Serdeable
+    public record SetMessageReactionRequest(
+            @NotNull @Pattern(regexp = "❤️|👍|😂|👏|😊|🔥", message = "Choose a supported reaction") String emoji) {}
+
+    @Serdeable
+    public record ConversationInboxResponse(
+            List<ConversationInboxItem> items,
+            @Nullable Instant nextBeforeActivityAt,
+            @Nullable UUID nextBeforeConversationId) {
     }
 }
