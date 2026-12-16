@@ -29,7 +29,7 @@ public class MessageWriteStore {
         this.waveformCodec = waveformCodec;
     }
 
-    public Optional<AppendedMessage> appendMessage(UUID id, UUID conversationId, UUID senderId,
+    public Optional<AppendedMessage> appendMessage(UUID conversationId, UUID senderId,
             UUID recipientId, UUID clientMessageId, MessagePayload body, Instant at, boolean incrementUnread) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
@@ -38,8 +38,8 @@ public class MessageWriteStore {
                         WHERE id = ? FOR NO KEY UPDATE
                     ), inserted AS (
                         INSERT INTO user_service.message AS message
-                            (id, conversation_id, sequence, sender_id, client_message_id, type, content, created_at, reply_to_message_id)
-                        SELECT ?, locked_thread.id, locked_thread.next_sequence, ?, ?, ?,
+                            (conversation_id, sequence, sender_id, client_message_id, type, content, created_at, reply_to_message_id)
+                        SELECT locked_thread.id, locked_thread.next_sequence, ?, ?, ?,
                             jsonb_strip_nulls(jsonb_build_object(
                                 'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
                                 'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb,
@@ -87,29 +87,28 @@ public class MessageWriteStore {
                     FROM inserted message JOIN advanced ON advanced.id = message.conversation_id
                     """)) {
                 statement.setObject(1, conversationId);
-                statement.setObject(2, id);
-                statement.setObject(3, senderId);
-                statement.setObject(4, clientMessageId);
-                statement.setString(5, body.kind());
-                statement.setString(6, body.text());
-                statement.setString(7, body.reference());
-                statement.setString(8, body.url());
-                statement.setString(9, body.previewUrl());
-                statement.setString(10, body.altText());
-                statement.setObject(11, body.durationMs());
-                statement.setString(12, body.mediaType());
-                statement.setString(13, waveformCodec.serialize(body.waveform()));
+                statement.setObject(2, senderId);
+                statement.setObject(3, clientMessageId);
+                statement.setString(4, body.kind());
+                statement.setString(5, body.text());
+                statement.setString(6, body.reference());
+                statement.setString(7, body.url());
+                statement.setString(8, body.previewUrl());
+                statement.setString(9, body.altText());
+                statement.setObject(10, body.durationMs());
+                statement.setString(11, body.mediaType());
+                statement.setString(12, waveformCodec.serialize(body.waveform()));
                 var gif = body.gifSize();
                 var preview = body.previewSize();
-                statement.setObject(14, gif == null ? null : gif.width());
-                statement.setObject(15, gif == null ? null : gif.height());
-                statement.setObject(16, preview == null ? null : preview.width());
-                statement.setObject(17, preview == null ? null : preview.height());
-                statement.setObject(18, at.atOffset(ZoneOffset.UTC));
-                statement.setObject(19, body.replyToMessageId());
-                statement.setObject(20, recipientId);
-                statement.setBoolean(21, incrementUnread);
-                statement.setObject(22, recipientId);
+                statement.setObject(13, gif == null ? null : gif.width());
+                statement.setObject(14, gif == null ? null : gif.height());
+                statement.setObject(15, preview == null ? null : preview.width());
+                statement.setObject(16, preview == null ? null : preview.height());
+                statement.setObject(17, at.atOffset(ZoneOffset.UTC));
+                statement.setObject(18, body.replyToMessageId());
+                statement.setObject(19, recipientId);
+                statement.setBoolean(20, incrementUnread);
+                statement.setObject(21, recipientId);
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     if (rows.getLong("updated_members") != 2) {
@@ -236,7 +235,7 @@ public class MessageWriteStore {
                         RETURNING member.user_id, member.last_read_sequence, member.unread_count
                     ), revisions AS (
                         INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
-                        SELECT user_id, 1 FROM advanced
+                        SELECT user_id, 1 FROM advanced ORDER BY user_id
                         ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
                         RETURNING user_id, revision
                     ), events AS (

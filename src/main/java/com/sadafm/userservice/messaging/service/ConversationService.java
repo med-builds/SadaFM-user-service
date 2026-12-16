@@ -534,7 +534,7 @@ public class ConversationService {
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
-        var appended = writes.appendMessage(UUID.randomUUID(), conversation.id(), senderId, recipientId,
+        var appended = writes.appendMessage(conversation.id(), senderId, recipientId,
                 clientMessageId, body, createdAt, status == ConversationStatus.ACTIVE)
                 .orElseThrow(() -> store.findForMember(conversation.id(), senderId).isEmpty()
                         ? conversationNotFound()
