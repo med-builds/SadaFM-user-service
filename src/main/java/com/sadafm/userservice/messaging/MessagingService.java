@@ -1065,9 +1065,6 @@ public class MessagingService {
             return store.revision(userId);
         }
 
-        public Flux<MessagingNotice> liveNotices(UUID userId) {
-            return signals.liveNotices(userId);
-        }
     }
 
     @Singleton
