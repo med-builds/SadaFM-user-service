@@ -15,16 +15,16 @@ import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import com.sadafm.userservice.shared.config.ProblemType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micronaut.configuration.lettuce.pubsub.RedisPubSubPublisher;
+import io.micronaut.configuration.lettuce.pubsub.annotation.RedisPubSubClient;
 import io.micronaut.configuration.lettuce.pubsub.annotation.MessageChannel;
 import io.micronaut.configuration.lettuce.pubsub.annotation.RedisListener;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Consumes;
+import io.micronaut.http.annotation.Produces;
 import io.micronaut.messaging.annotation.MessageBody;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
@@ -33,6 +33,7 @@ import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.rules.SecurityRule;
 import io.micronaut.serde.ObjectMapper;
 import io.micronaut.serde.annotation.Serdeable;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.micronaut.websocket.CloseReason;
 import io.micronaut.websocket.WebSocketSession;
 import io.micronaut.websocket.annotation.OnClose;
@@ -45,7 +46,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -126,7 +126,7 @@ class ChatWebSocket {
             }
         }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
         if (!session.isOpen()) subscription.dispose();
-        else emit(session, Map.of("type", "ready", "revision", revisions.revision(user)));
+        else emit(session, new ReadyFrame("ready", revisions.revision(user)));
     }
 
     @OnMessage(maxPayloadLength = 32768)
@@ -188,7 +188,7 @@ class ChatWebSocket {
                     long now = System.nanoTime();
                     long previous = session.get(LAST_PING, Long.class).orElse(0L);
                     if (now - previous < 20_000_000_000L) {
-                        emit(session, Map.of("type", "ack", "requestId", id, "status", 429));
+                        emit(session, new AckFrame("ack", id, 429, null, null, null));
                         return;
                     }
                     session.put(LAST_PING, now);
@@ -197,22 +197,19 @@ class ChatWebSocket {
                 }
             }
         } catch (ThrowableProblem problem) {
-            emit(session, Map.of("type", "ack", "requestId", id, "status", problem.getStatus().getStatusCode(),
-                    "problem", problem.getType().toString()));
+            emit(session, new AckFrame("ack", id, problem.getStatus().getStatusCode(),
+                    null, null, problem.getType().toString()));
         } catch (RuntimeException unavailable) {
             // A failed response never proves that a write did not commit. Retry with the same client ID.
-            emit(session, Map.of("type", "ack", "requestId", id, "status", 503));
+            emit(session, new AckFrame("ack", id, 503, null, null, null));
         }
     }
 
     private void deliverRevision(WebSocketSession session, Authentication authentication, UUID user,
                                  WatchState watch, MessagingSync.LiveRevision revision) {
         if (!authorized(session, authentication)) return;
-        var frame = new LinkedHashMap<String, Object>();
-        frame.put("type", "revision");
-        frame.put("revision", revision.value());
-        frame.put("invalidateHistory", revision.invalidateHistory());
-        if (revision.conversationId() != null) frame.put("conversationId", revision.conversationId());
+        boolean invalidateHistory = revision.invalidateHistory();
+        ChatMessageUpdatesResponse includedUpdates = null;
 
         var cursor = watch.cursor.get();
         if (cursor != null && !revision.invalidateHistory() && cursor.conversationId().equals(revision.conversationId())) {
@@ -221,18 +218,21 @@ class ChatWebSocket {
                 // Use the existing viewer-authorized history query instead of broadcasting that DTO.
                 var updates = sharedUpdates(new DeliveryKey(user, cursor, revision.value()));
                 if (watch.cursor.get() == cursor) {
-                    frame.put("updates", updates);
+                    includedUpdates = updates;
                     if (!updates.hasMore()) watch.cursor.compareAndSet(cursor,
                             new WatchCursor(cursor.conversationId(), lastSequence(updates, cursor.sequence())));
                 }
             } catch (ThrowableProblem denied) {
                 watch.cursor.compareAndSet(cursor, null);
-                frame.put("invalidateHistory", true);
+                invalidateHistory = true;
             } catch (RuntimeException unavailable) {
                 // Still deliver the hint, allowing a client to reconcile via CATCH_UP.
             }
         }
-        if (authorized(session, authentication)) emit(session, frame);
+        if (authorized(session, authentication)) {
+            emit(session, new RevisionFrame("revision", revision.value(), invalidateHistory,
+                    revision.conversationId(), includedUpdates));
+        }
     }
 
     // Share only overlapping requests for the same authorized viewer, cursor and revision.
@@ -325,21 +325,15 @@ class ChatWebSocket {
     }
 
     private static void reply(WebSocketSession session, UUID id, HttpResponse<?> response) {
-        var frame = new LinkedHashMap<String, Object>();
-        frame.put("type", "ack");
-        frame.put("requestId", id);
-        frame.put("status", response.getStatus().getCode());
-        response.getBody().ifPresent(body -> frame.put("body", body));
-        var retry = response.getHeaders().get(HttpHeaders.RETRY_AFTER);
-        if (retry != null) frame.put("retryAfter", retry);
-        emit(session, frame);
+        emit(session, new AckFrame("ack", id, response.getStatus().getCode(),
+                response.getBody().orElse(null), response.getHeaders().get(HttpHeaders.RETRY_AFTER), null));
     }
 
     private static void ack(WebSocketSession session, UUID id, Object body) {
-        emit(session, Map.of("type", "ack", "requestId", id, "status", 200, "body", body));
+        emit(session, new AckFrame("ack", id, 200, body, null, null));
     }
 
-    private static void emit(WebSocketSession session, Map<String, Object> frame) {
+    private static void emit(WebSocketSession session, Object frame) {
         if (!session.isOpen()) return;
         if (!session.isWritable()) {
             session.close(CloseReason.INTERNAL_ERROR);
@@ -349,6 +343,19 @@ class ChatWebSocket {
             if (failure != null) session.close(CloseReason.INTERNAL_ERROR);
         });
     }
+
+    @Serdeable
+    record ReadyFrame(String type, long revision) {}
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record RevisionFrame(String type, long revision, boolean invalidateHistory,
+                         @Nullable UUID conversationId, @Nullable ChatMessageUpdatesResponse updates) {}
+
+    @Serdeable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record AckFrame(String type, UUID requestId, int status, @Nullable Object body,
+                    @Nullable String retryAfter, @Nullable String problem) {}
 
     enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
 
@@ -371,9 +378,9 @@ class MessagingRedisSignals {
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
     private final UserSignals<Ephemeral> ephemeral = new UserSignals<>("ephemeral");
-    private final RedisPubSubPublisher publisher;
+    private final MessagingBroker publisher;
     private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
-    MessagingRedisSignals(RedisPubSubPublisher publisher, ObjectMapper mapper, MeterRegistry metrics) {
+    MessagingRedisSignals(MessagingBroker publisher, ObjectMapper mapper, MeterRegistry metrics) {
         this.mapper = mapper;
         this.metrics = metrics;
         this.publisher = publisher;
@@ -384,7 +391,7 @@ class MessagingRedisSignals {
             String suffix = event.invalidateHistory() ? "!" : event.conversationId() == null ? "" : ":" + event.conversationId();
             return event.userId() + ":" + event.revision() + suffix;
         }).collect(Collectors.joining("\n"));
-        publish("revision", CHANNEL, payload);
+        publish("revision", () -> publisher.revisions(payload));
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
@@ -393,16 +400,17 @@ class MessagingRedisSignals {
 
     void publishNotice(UUID userId, MessagingNotice notice) {
         try {
-            publish("notice", NOTICE_CHANNEL, userId + ":" + mapper.writeValueAsString(notice));
+            var payload = userId + ":" + mapper.writeValueAsString(notice);
+            publish("notice", () -> publisher.notice(payload));
         } catch (IOException failure) {
             record("notice", "encode_failed");
             throw new UncheckedIOException(failure);
         }
     }
 
-    private void publish(String kind, String channel, String payload) {
+    private void publish(String kind, java.util.function.LongSupplier send) {
         try {
-            if (publisher.publishOnConnection(null, channel, Argument.STRING, MediaType.TEXT_PLAIN_TYPE, payload) == 0) record(kind, "no_redis_subscriber");
+            if (send.getAsLong() == 0) record(kind, "no_redis_subscriber");
         } catch (RuntimeException failure) {
             record(kind, "publish_failed");
             throw failure;
@@ -456,7 +464,7 @@ class MessagingRedisSignals {
     record Typing(UUID recipientId, UUID senderId, UUID conversationId, long expiresAt) implements Ephemeral {}
 
     void publishTyping(Typing event) {
-        publisher.publish(TYPING_CHANNEL, event);
+        publisher.typing(event);
     }
 
     @MessageChannel(TYPING_CHANNEL)
@@ -516,4 +524,20 @@ class MessagingRedisSignals {
         // Accessed only inside ConcurrentHashMap.compute for the account.
         private int subscribers;
     }
+}
+
+@RedisPubSubClient
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+interface MessagingBroker {
+    @MessageChannel("sadafm:messaging:revision:v1")
+    @Produces(MediaType.TEXT_PLAIN)
+    long revisions(String payload);
+
+    @MessageChannel("sadafm:messaging:notice:v1")
+    @Produces(MediaType.TEXT_PLAIN)
+    long notice(String payload);
+
+    @MessageChannel("sadafm:messaging:typing:v1")
+    @Produces(MediaType.APPLICATION_JSON)
+    void typing(MessagingRedisSignals.Typing event);
 }

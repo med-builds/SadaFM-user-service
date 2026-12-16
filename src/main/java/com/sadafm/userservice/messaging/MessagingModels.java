@@ -56,13 +56,15 @@ public final class MessagingModels {
         }
     }
 
+    public enum MessageKind { TEXT, GIF, VOICE }
+
     /** Validated message metadata; raw private audio is persisted separately. */
-    public record MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+    public record MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
         @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
         @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
         @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
                               @Nullable GifSize gifSize, @Nullable GifSize previewSize) {
@@ -85,28 +87,29 @@ public final class MessagingModels {
             }
         }
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, null, null);
         }
 
         public MessagePayload {
+            java.util.Objects.requireNonNull(kind);
             waveform = List.copyOf(waveform);
         }
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, List.of());
         }
 
         public static MessagePayload text(String text) {
-            return new MessagePayload("TEXT", text, null, null, null, null, null, null);
+            return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null);
         }
 
         public boolean matches(ChatMessageRow row, List<Double> storedWaveform, boolean exactText) {
-            return kind.equals(row.kind()) && exactText
+            return kind.name().equals(row.kind()) && exactText
                 && java.util.Objects.equals(reference, row.mediaReference())
                 && java.util.Objects.equals(replyToMessageId, row.replyToMessageId())
                 && java.util.Objects.equals(durationMs, row.durationMs())

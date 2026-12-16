@@ -159,7 +159,7 @@ class MessagingReplyApiTest extends ApiTestBase {
         var target = first.message().id();
         var clientId = UUID.randomUUID();
         var resolved = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "GIF", null, "example", "https://static.klipy.com/example.gif", null, null, null, null)
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.GIF, null, "example", "https://static.klipy.com/example.gif", null, null, null, null)
                 .replyingTo(target);
         var original = conversations.sendMedia(sam, chat, clientId, resolved, null).message();
         var gifPath = CHAT + "/" + chat + "/messages/gif";

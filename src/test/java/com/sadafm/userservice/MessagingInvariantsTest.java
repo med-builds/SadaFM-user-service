@@ -79,7 +79,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         UUID conversation = pending.conversationId();
         byte[] audio = {1, 2, 3};
         var voice = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.1, 0.9));
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.VOICE, null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.1, 0.9));
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, voice, audio));
         assertTrue(conversations.acceptRequest(sam, conversation));
         conversations.sendMedia(alex, conversation, clientId, voice, audio);
@@ -110,10 +110,10 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertArrayEquals(audio, conversations.readVoice(sam, conversation, message.id()).bytes());
         assertThrows(RuntimeException.class, () -> conversations.readVoice(id("observer"), conversation, message.id()));
         var changedWaveform = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "VOICE", null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.2));
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.VOICE, null, "immutable-payload-hash", null, null, null, 2_000, "audio/webm", List.of(0.2));
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changedWaveform, audio));
         var changed = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "VOICE", null, "different-payload-hash", null, null, null, 2_000, "audio/webm");
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.VOICE, null, "different-payload-hash", null, null, null, 2_000, "audio/webm");
         assertThrows(RuntimeException.class, () -> conversations.sendMedia(alex, conversation, clientId, changed, audio));
         assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.POST("/api/v1/users/" + alex + "/block", Map.of()), "sam").getStatus());
         assertThrows(RuntimeException.class, () -> conversations.readVoice(sam, conversation, message.id()));
@@ -262,7 +262,7 @@ class MessagingInvariantsTest extends ApiTestBase {
                 new StartConversationRequest(sam, UUID.randomUUID(), "Hello")).conversationId();
         assertTrue(conversations.acceptRequest(sam, conversation));
         var payload = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "GIF", null, "example", "https://static.klipy.com/example.gif",
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.GIF, null, "example", "https://static.klipy.com/example.gif",
                 "https://static.klipy.com/example.jpg", null, null, null, List.of(),
                 new com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize(480, 301),
                 new com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize(96, 80));
@@ -271,7 +271,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(HttpStatus.CREATED, send(HttpRequest.POST(url,
                 Map.of("clientMessageId", clientId, "providerId", "example")), "alex").getStatus());
         var candidate = new com.sadafm.userservice.messaging.MessagingModels.MessagePayload(
-                "GIF", null, "example", null, null, null, null, null);
+                com.sadafm.userservice.messaging.MessagingModels.MessageKind.GIF, null, "example", null, null, null, null, null);
         var retry = conversations.prepareSend(alex, conversation, clientId, candidate).committed().orElseThrow();
         assertEquals(original.conversationId(), retry.conversationId());
         assertEquals(original.status(), retry.status());
