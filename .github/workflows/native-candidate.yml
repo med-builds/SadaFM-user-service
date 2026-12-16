@@ -1,16 +1,8 @@
 name: Optimized native candidate
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'Dockerfile.native'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'gradle/**'
-      - 'src/**'
-      - '.github/workflows/native-candidate.yml'
+  push:
+    branches: [migration/optimized-native]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +18,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Record candidate source revision
+        run: git rev-parse HEAD | tee native-source-revision.txt
       - name: Build optimized native image
         run: docker build --progress=plain -f Dockerfile.native -t sadafm-user-native:ci .
       - name: Verify executable and collect image metadata
@@ -75,6 +69,7 @@ jobs:
         with:
           name: optimized-native-diagnostics
           path: |
+            native-source-revision.txt
             native-image-info.txt
             native-smoke.txt
             native-app.log
