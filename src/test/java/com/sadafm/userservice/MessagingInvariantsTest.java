@@ -397,8 +397,19 @@ class MessagingInvariantsTest extends ApiTestBase {
         follow("sam", "alex");
         var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("ACTIVE", started.status().name());
+        var access = store.findSendPreflight(started.conversationId(), id("alex"), null).orElseThrow();
+        assertTrue(access.mutual());
+        assertTrue(access.canReceive(access.contactPolicy()));
+        assertFalse(access.retryCandidate());
+        assertEquals(id("sam"), conversations.typingRecipient(id("alex"), started.conversationId()));
         assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send", Map.of("clientMessageId", UUID.randomUUID(), "text", "Mutual follow allows sending")).getStatus());
         unfollow("sam", "alex");
+        var after = store.findSendPreflight(started.conversationId(), id("alex"), null).orElseThrow();
+        assertFalse(after.mutual());
+        assertFalse(after.canReceive(after.contactPolicy()));
+        assertThrows(RuntimeException.class, () -> conversations.typingRecipient(id("alex"), started.conversationId()));
+        // Losing send permission does not hide established history.
+        assertEquals(2, conversations.history(id("alex"), started.conversationId(), 10, null).messages().size());
         var deniedReply = assertThrows(HttpClientResponseException.class, () -> sendChat(started.conversationId(), "alex",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Checking in")));
         assertEquals(HttpStatus.FORBIDDEN, deniedReply.getStatus());

@@ -29,6 +29,9 @@ import java.util.UUID;
 @JdbcRepository(dialect = Dialect.POSTGRES)
 public interface ConversationRepository extends GenericRepository<Conversation, UUID> {
 
+    @Query(value = "SELECT COALESCE((SELECT revision FROM user_service.messaging_sync_revision WHERE user_id = :userId), 0)", nativeQuery = true)
+    long revision(UUID userId);
+
     @Query(value = "SELECT contact_policy FROM user_service.messaging_account_policy WHERE user_id = :userId",
             nativeQuery = true)
     Optional<MessagingAccountPolicy> findPolicy(UUID userId);
@@ -133,6 +136,10 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                    EXISTS (SELECT 1 FROM user_service.social_block_pairs block
                            WHERE (block.blocker_id = :senderId AND block.blocked_id = pair.recipient_id)
                               OR (block.blocker_id = pair.recipient_id AND block.blocked_id = :senderId)) AS blocked,
+                   (EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                            WHERE f.follower_id = :senderId AND f.following_id = pair.recipient_id)
+                    AND EXISTS (SELECT 1 FROM user_service.social_follow_pairs f
+                            WHERE f.follower_id = pair.recipient_id AND f.following_id = :senderId)) AS mutual,
                    EXISTS (SELECT 1 FROM user_service.message message
                            WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
                        AS retry_candidate
@@ -141,7 +148,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
             LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id
             LEFT JOIN user_service.messaging_account_policy policy ON policy.user_id = pair.recipient_id
             """, nativeQuery = true)
-    Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId);
+    Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, @Nullable UUID clientMessageId);
 
     @Query(value = """
             INSERT INTO user_service.conversation_member (conversation_id, user_id, last_activity_at)

@@ -44,7 +44,13 @@ public final class MessagingModels {
             @Nullable Boolean recipientActive,
             @Nullable MessagingContactPolicy contactPolicy,
             boolean blocked,
-            boolean retryCandidate) {}
+            boolean mutual,
+            boolean retryCandidate) {
+        public boolean canReceive(MessagingContactPolicy policy) {
+            return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
+                    (policy == MessagingContactPolicy.MUTUALS && mutual);
+        }
+    }
 
     /** Validated message metadata; raw private audio is persisted separately. */
     public record MessagePayload(String kind, @Nullable String text, @Nullable String reference,
