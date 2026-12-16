@@ -225,16 +225,10 @@ class MessagingInvariantsTest extends ApiTestBase {
         var staleSend = new SendMessageRequest(staleId, "Prepare before privacy changes");
         assertTrue(conversations.prepareSend(alex, conversation, staleId,
                 MessagePayload.text(staleSend.text())).committed().isEmpty());
-        // Legacy stored opt-out is no longer consulted by messaging.
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    INSERT INTO user_service.messaging_account_policy (user_id, contact_policy)
-                    VALUES (?, 'OFF') ON CONFLICT (user_id) DO UPDATE SET contact_policy = 'OFF'
-                    """)) {
-                statement.setObject(1, id("sam"));
-                return statement.executeUpdate();
-            }
-        });
+        // Preference writes must not affect a prepared send or existing chat.
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
+                Map.of("contactPolicy", "OFF")), "sam").getStatus());
+        assertEquals("OFF", conversations.privacy(id("sam")).contactPolicy().name());
         assertEquals("Prepare before privacy changes", conversations.send(alex, conversation, staleSend).message().text());
         assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", conversation, "send",
                 Map.of("clientMessageId", delivered, "text", "Delivered")).getStatus());
@@ -374,7 +368,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         register("alex");
         register("sam");
         assertTrue(conversations.privacy(id("sam")).eligible());
-        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy());
+        assertEquals("ALLOW_REQUESTS", conversations.privacy(id("sam")).contactPolicy().name());
         var request = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
         assertEquals("PENDING", request.status().name());
         assertEquals(1, conversations.pendingRequests(id("sam")).size());
@@ -382,6 +376,26 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertEquals(HttpStatus.CREATED, socketResponse("sam", "SEND", request.conversationId(), "send",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Hello back")).getStatus());
         assertEquals(2, conversations.history(id("sam"), request.conversationId(), 10, null).messages().size());
+    }
+
+    @Test
+    void savedContactPreferencesNeverDisableMessaging() {
+        register("alex");
+        register("sam");
+        var root = "/api/v1/conversations";
+        long revision = store.revision(id("sam"));
+        for (String policy : List.of("MUTUALS", "ALLOW_REQUESTS", "OFF")) {
+            assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.PUT(root + "/privacy",
+                    Map.of("contactPolicy", policy)), "sam").getStatus());
+            assertEquals(policy, get(root + "/privacy", "sam").get("contactPolicy"));
+            assertEquals(true, get(root + "/privacy", "sam").get("eligible"));
+        }
+        assertEquals(revision, store.revision(id("sam")));
+        var started = conversations.start(id("alex"), new StartConversationRequest(id("sam"), UUID.randomUUID(), "Hello"));
+        assertTrue(conversations.acceptRequest(id("sam"), started.conversationId()));
+        assertTrue(conversations.details(id("alex"), started.conversationId()).canSend());
+        assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send",
+                Map.of("clientMessageId", UUID.randomUUID(), "Still available")).getStatus());
     }
 
     @Test
