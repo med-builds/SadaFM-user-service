@@ -43,6 +43,7 @@ import io.micronaut.websocket.annotation.OnOpen;
 import io.micronaut.websocket.annotation.ServerWebSocket;
 import jakarta.inject.Named;
 import jakarta.validation.Validator;
+import lombok.extern.slf4j.Slf4j;
 import org.zalando.problem.ThrowableProblem;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
@@ -73,6 +74,7 @@ import java.util.stream.Collectors;
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
+@Slf4j
 class ChatWebSocket {
     private static final String SUBSCRIPTION = "messaging.subscription";
     private static final String LAST_PING = "messaging.last-ping";
@@ -149,7 +151,13 @@ class ChatWebSocket {
         try {
             switch (command.operation()) {
                 case START -> reply(session, id, admission.startText(user, validate(command.start())));
-                case SEND -> reply(session, id, admission.sendText(user, conversationId(command), validate(command.send())));
+                case SEND -> {
+                    var response = admission.sendText(user, conversationId(command), validate(command.send()));
+                    if (response.getStatus().getCode() >= 400)
+                        log.warn("Chat SEND rejected: requestId={} status={} retryAfter={}",
+                                id, response.getStatus().getCode(), response.getHeaders().get(HttpHeaders.RETRY_AFTER));
+                    reply(session, id, response);
+                }
                 case READ -> ack(session, id, conversations.advanceRead(user, conversationId(command), validate(command.read())));
                 case EDIT -> ack(session, id, conversations.edit(user, conversationId(command), messageId(command), validate(command.edit())));
                 case REACT -> ack(session, id, conversations.putReaction(user, conversationId(command), messageId(command), validate(command.reaction()).emoji()));
@@ -176,9 +184,17 @@ class ChatWebSocket {
                 case PING -> ping(session, user, id);
             }
         } catch (ThrowableProblem problem) {
+            log.warn("Chat command rejected: operation={} requestId={} status={} problem={}",
+                    command.operation(), id, problem.getStatus().getStatusCode(), problem.getType());
             emit(session, new AckFrame("ack", id, problem.getStatus().getStatusCode(),
                     null, null, problem.getType().toString()));
         } catch (RuntimeException unavailable) {
+            // Do not log request content, tokens, SQL parameters or exception messages.
+            Throwable cause = unavailable;
+            while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+            String sqlState = cause instanceof java.sql.SQLException sql ? sql.getSQLState() : null;
+            log.error("Chat command failed: operation={} requestId={} exception={} rootCause={} sqlState={}",
+                    command.operation(), id, unavailable.getClass().getName(), cause.getClass().getName(), sqlState);
             // A failed response never proves that a write did not commit. Retry with the same client ID.
             emit(session, new AckFrame("ack", id, 503, null, null, null));
         }
