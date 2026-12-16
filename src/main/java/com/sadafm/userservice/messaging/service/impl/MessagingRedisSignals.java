@@ -21,6 +21,7 @@ import reactor.core.publisher.Sinks;
 
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
 @Singleton
@@ -31,10 +32,10 @@ class MessagingRedisSignals implements UserStreamNotice {
     private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
-    private final Sinks.Many<NoticeSignal> notices = Sinks.many().multicast().directBestEffort();
+    private final UserSignals<MessagingNotice> notices = new UserSignals<>("notice");
     private final StatefulRedisConnection<String, String> commands;
     private final StatefulRedisPubSubConnection<String, String> subscriber;
-    private final Sinks.Many<Signal> received = Sinks.many().multicast().directBestEffort();
+    private final UserSignals<LiveRevision> revisions = new UserSignals<>("revision");
     private final RedisPubSubAdapter<String, String> listener = new RedisPubSubAdapter<>() {
         @Override
         public void message(String channel, String message) {
@@ -75,11 +76,7 @@ class MessagingRedisSignals implements UserStreamNotice {
     }
 
     Flux<LiveRevision> liveRevisions(UUID userId) {
-        return received.asFlux().filter(signal -> signal.userId().equals(userId))
-                // By requesting upstream independently for each matching subscriber, this observes
-                // partial fan-out drops that directBestEffort reports as OK for the sink as a whole.
-                .onBackpressureDrop(ignored -> record("revision", "backpressure"))
-                .map(Signal::revision);
+        return revisions.stream(userId);
     }
 
     void publishNotice(UUID userId, MessagingNotice notice) {
@@ -112,8 +109,7 @@ class MessagingRedisSignals implements UserStreamNotice {
             if (!invalidateHistory && separator >= 0 && payload.length() - separator == 37) {
                 conversationId = UUID.fromString(payload.substring(separator + 1));
             }
-            if (revision > 0) observe("revision", received.tryEmitNext(new Signal(userId,
-                    new LiveRevision(revision, invalidateHistory, conversationId))));
+            if (revision > 0) revisions.emit(userId, new LiveRevision(revision, invalidateHistory, conversationId));
         } catch (IllegalArgumentException ignored) {
             // Malformed hints never contribute to a user's durable stream position.
         }
@@ -124,7 +120,7 @@ class MessagingRedisSignals implements UserStreamNotice {
         try {
             var userId = UUID.fromString(payload.substring(0, 36));
             var notice = mapper.readValue(payload.substring(37), MessagingNotice.class);
-            if (notice != null) observe("notice", notices.tryEmitNext(new NoticeSignal(userId, notice)));
+            if (notice != null) notices.emit(userId, notice);
         } catch (IOException | IllegalArgumentException ignored) {
             // Non-durable interruption hints are safe to drop.
         }
@@ -132,9 +128,7 @@ class MessagingRedisSignals implements UserStreamNotice {
 
     @Override
     public Flux<Event<?>> liveNotices(UUID userId) {
-        return notices.asFlux().filter(signal -> signal.userId().equals(userId))
-                .onBackpressureDrop(ignored -> record("notice", "backpressure"))
-                .map(signal -> Event.of(signal.notice()).name("messaging.notice"));
+        return notices.stream(userId).map(notice -> Event.of(notice).name("messaging.notice"));
     }
 
     private void observe(String kind, Sinks.EmitResult result) {
@@ -145,7 +139,35 @@ class MessagingRedisSignals implements UserStreamNotice {
         metrics.counter(OUTCOMES, "kind", kind, "result", result).increment();
     }
 
-    private record NoticeSignal(UUID userId, MessagingNotice notice) {}
+    /** Route only to the recipient's local sessions; remove idle groups when the last session leaves. */
+    private final class UserSignals<T> {
+        private final String kind;
+        private final ConcurrentHashMap<UUID, Group<T>> groups = new ConcurrentHashMap<>();
 
-    private record Signal(UUID userId, LiveRevision revision) {}
+        private UserSignals(String kind) {
+            this.kind = kind;
+        }
+
+        Flux<T> stream(UUID userId) {
+            return Flux.using(() -> groups.compute(userId, (id, existing) -> {
+                        var group = existing == null ? new Group<T>() : existing;
+                        group.subscribers++;
+                        return group;
+                    }),
+                    group -> group.sink.asFlux().onBackpressureDrop(ignored -> record(kind, "backpressure")),
+                    group -> groups.computeIfPresent(userId, (id, current) ->
+                            current == group && --current.subscribers == 0 ? null : current));
+        }
+
+        void emit(UUID userId, T value) {
+            var group = groups.get(userId);
+            observe(kind, group == null ? Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER : group.sink.tryEmitNext(value));
+        }
+    }
+
+    private static final class Group<T> {
+        private final Sinks.Many<T> sink = Sinks.many().multicast().directBestEffort();
+        // Accessed only inside ConcurrentHashMap.compute for the account.
+        private int subscribers;
+    }
 }
