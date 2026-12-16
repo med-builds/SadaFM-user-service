@@ -68,7 +68,7 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /** Authenticated, account-scoped messaging transport. */
-@ServerWebSocket("/ws/chat")
+@ServerWebSocket(value = "/ws/chat", subprotocols = ChatSocketTicket.PROTOCOL)
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Requires(property = "sadafm.messaging.enabled", value = "true")
 @ExecuteOn(TaskExecutors.VIRTUAL)
