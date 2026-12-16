@@ -79,6 +79,7 @@ class ChatWebSocket {
     private static final String LAST_PING = "messaging.last-ping";
     private static final String LAST_TYPING = "messaging.last-typing";
     private static final String WATCH = "messaging.watch";
+    private static final String STATE_UPDATES = "messaging.stateUpdates";
     private static final Duration PING_INTERVAL = Duration.ofSeconds(20);
     private static final Duration TYPING_INTERVAL = Duration.ofSeconds(3);
     private static final Duration TYPING_TTL = Duration.ofSeconds(5);
@@ -135,7 +136,7 @@ class ChatWebSocket {
             }
         }, failure -> session.close(CloseReason.INTERNAL_ERROR)));
         if (!session.isOpen()) subscription.dispose();
-        else emit(session, new ReadyFrame("ready", revisions.revision(user)));
+        else emit(session, new ReadyFrame("ready", revisions.revision(user), true));
     }
 
     @OnMessage(maxPayloadLength = 32768)
@@ -169,6 +170,10 @@ class ChatWebSocket {
                     ack(session, id, Map.of());
                 }
                 case INBOX -> ack(session, id, conversations.inbox(user, MessagingConstants.DEFAULT_PAGE_SIZE, null, null));
+                case STATE_UPDATES -> {
+                    session.put(STATE_UPDATES, true);
+                    ack(session, id, Map.of());
+                }
                 case TYPING -> typing(session, user, conversationId(command));
                 case ACTIVITY -> {
                     activity.update(user, validate(command.activity()));
@@ -247,13 +252,15 @@ class ChatWebSocket {
         ConversationInboxItem inboxItem = null;
         ConversationUnreadSummaryResponse unreadSummary = null;
         try {
-            if (!invalidateHistory && revision.conversationId() != null) {
-                inboxItem = conversations.inboxItem(user, revision.conversationId()).orElse(null);
-            }
-            unreadSummary = conversations.unreadSummary(user);
-            if (revisions.revision(user) != revision.value()) {
-                inboxItem = null;
-                unreadSummary = null;
+            if (session.get(STATE_UPDATES, Boolean.class).orElse(false)) {
+                if (!invalidateHistory && revision.conversationId() != null) {
+                    inboxItem = conversations.inboxItem(user, revision.conversationId()).orElse(null);
+                }
+                unreadSummary = conversations.unreadSummary(user);
+                if (revisions.revision(user) != revision.value()) {
+                    inboxItem = null;
+                    unreadSummary = null;
+                }
             }
         } catch (RuntimeException unavailable) {
             inboxItem = null;
@@ -375,7 +382,7 @@ class ChatWebSocket {
     }
 
     @Serdeable
-    record ReadyFrame(String type, long revision) {}
+    record ReadyFrame(String type, long revision, boolean stateUpdates) {}
 
     @Serdeable
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -394,7 +401,7 @@ class ChatWebSocket {
     record AckFrame(String type, UUID requestId, int status, @Nullable Object body,
                     @Nullable String retryAfter, @Nullable String problem) {}
 
-    enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, ACTIVITY, PING, TYPING }
+    enum Operation { START, SEND, EDIT, REACT, UNREACT, DELETE_FOR_ME, DELETE_FOR_EVERYONE, READ, CATCH_UP, WATCH, UNWATCH, INBOX, STATE_UPDATES, ACTIVITY, PING, TYPING }
 
     @Serdeable
     record Command(UUID requestId, Operation operation, @Nullable UUID conversationId,
