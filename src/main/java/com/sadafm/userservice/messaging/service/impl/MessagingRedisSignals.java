@@ -1,10 +1,8 @@
 package com.sadafm.userservice.messaging.service.impl;
 
 import com.sadafm.userservice.messaging.dto.MessagingNotice;
-import com.sadafm.userservice.shared.realtime.UserStreamNotice;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh.LiveRevision;
+import com.sadafm.userservice.messaging.service.MessagingSync.LiveRevision;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micronaut.http.sse.Event;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,7 +27,7 @@ import java.util.stream.Collectors;
 /** Internal broker hints contain a recipient, monotonic revision and optional conversation route. */
 @RedisListener
 @Requires(property = "sadafm.messaging.enabled", value = "true")
-class MessagingRedisSignals implements UserStreamNotice {
+class MessagingRedisSignals {
     private static final String CHANNEL = "sadafm:messaging:revision:v1";
     private static final String NOTICE_CHANNEL = "sadafm:messaging:notice:v1";
     private static final String OUTCOMES = "sadafm.messaging.redis.hint.outcomes";
@@ -78,7 +76,7 @@ class MessagingRedisSignals implements UserStreamNotice {
     @MessageChannel(CHANNEL)
     void receiveRevision(@MessageBody String payload) {
         if (payload == null || payload.length() > 64 * 94) return;
-        // The same channel accepts the old single-hint wire format and new bounded batches.
+        // A bounded batch contains one or more revision hints.
         var frames = payload.split("\\n", -1);
         if (frames.length > 64) return;
         for (String frame : frames) receiveRevisionFrame(frame);
@@ -115,9 +113,8 @@ class MessagingRedisSignals implements UserStreamNotice {
         }
     }
 
-    @Override
-    public Flux<Event<?>> liveNotices(UUID userId) {
-        return notices.stream(userId).map(notice -> Event.of(notice).name("messaging.notice"));
+    Flux<MessagingNotice> liveNotices(UUID userId) {
+        return notices.stream(userId);
     }
 
     private void observe(String kind, Sinks.EmitResult result) {
