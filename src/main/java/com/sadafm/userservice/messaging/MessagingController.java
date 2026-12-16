@@ -10,6 +10,7 @@ import com.sadafm.userservice.messaging.MessagingModels.ConversationMessageRespo
 import com.sadafm.userservice.messaging.MessagingModels.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.MessagingModels.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload;
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingConstants;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPreviewResponse;
 import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse;
@@ -230,7 +231,7 @@ class MessagingController {
     @Post("/conversations/{conversationId}/messages/gif")
     HttpResponse<ConversationMessageResponse> gif(
             @CurrentUser UUID actor, @PathVariable UUID conversationId, @Body @Valid GifRequest request) {
-        var candidate = new MessagePayload("GIF", null, request.providerId(), null, null, null, null, null)
+        var candidate = new MessagePayload(MessageKind.GIF, null, request.providerId(), null, null, null, null, null)
                 .replyingTo(request.replyToMessageId());
         var prepared = conversations.prepareSend(actor, conversationId, request.clientMessageId(), candidate);
         return admission.send(actor, prepared, klipy::available,
@@ -267,7 +268,7 @@ class MessagingController {
             String mime = file.getContentType().map(MediaType::getName).orElse("").toLowerCase(Locale.ROOT);
             if (!matchesHeader(mime, audio)) return HttpResponse.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(audio));
-            var body = new MessagePayload("VOICE", null, digest, null, null, null, durationMs, mime, samples)
+            var body = new MessagePayload(MessageKind.VOICE, null, digest, null, null, null, durationMs, mime, samples)
                     .replyingTo(replyToMessageId);
             var prepared = conversations.prepareSend(actor, conversationId, clientMessageId, body);
             return admission.send(actor, prepared, audioValidator::available,
