@@ -1,5 +1,6 @@
 package com.sadafm.userservice.messaging;
 
+import com.sadafm.userservice.messaging.MessagingModels.MessageKind;
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize;
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.json.tree.JsonNode;
@@ -12,25 +13,25 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class KlipyLookupTest {
     @Test
     void resolvedGifUsesTypedInternalMessageKind() {
         var payload = KlipyLookup.parseResponse("example", item(Map.of("md", Map.of("gif",
                 Map.of("url", "https://static.klipy.com/example.gif"))))).orElseThrow();
-        assertEquals(MessagingModels.MessageKind.GIF, payload.kind());
+        assertEquals(MessageKind.GIF, payload.kind());
     }
 
     @Test
@@ -119,7 +120,7 @@ class KlipyLookupTest {
         var json = ObjectMapper.getDefault().readValue("""
                 {"result":true,"data":[null,42,{"slug":"example","file":{"md":{"gif":{"url":7}}}},
                   {"slug":"example","file":{"md":{"gif":{"url":"https://static.klipy.com/example.gif","width":"100","height":100}}}}]}
-                """.getBytes(java.nio.charset.StandardCharsets.UTF_8), JsonNode.class);
+                """.getBytes(StandardCharsets.UTF_8), JsonNode.class);
         var payload = KlipyLookup.parseResponse("example", json).orElseThrow();
         assertEquals("https://static.klipy.com/example.gif", payload.url());
         assertNull(payload.gifSize());
