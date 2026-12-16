@@ -414,7 +414,7 @@ public class MessagingService {
 
     @Serdeable
     public record LiveInboxState(long revision, @Nullable ConversationInboxItem item,
-                                 ConversationUnreadSummaryResponse unreadSummary) {}
+                                 ConversationUnreadSummaryResponse unreadSummary, @Nullable Long lastReadSequence) {}
 
     /** A hint can be stale by the time it is delivered. Never label newer state with an older revision. */
     @Nullable
@@ -424,14 +424,18 @@ public class MessagingService {
         if (store.revision(userId) != revision) return null;
         Instant now = clock.instant();
         ConversationInboxItem item = null;
+        Long lastReadSequence = null;
         if (conversationId != null) {
             var row = store.findInboxItem(userId, conversationId, false, "").orElse(null);
             if (row != null) {
                 var participant = profiles.getSummaries(List.of(row.participantId())).stream().findFirst().orElse(null);
-                if (participant != null) item = inboxItem(row, participant, now);
+                if (participant != null) {
+                    item = inboxItem(row, participant, now);
+                    lastReadSequence = row.lastReadSequence();
+                }
             }
         }
-        return new LiveInboxState(revision, item, store.unreadSummary(userId, now));
+        return new LiveInboxState(revision, item, store.unreadSummary(userId, now), lastReadSequence);
     }
 
     @Serdeable
@@ -1035,7 +1039,12 @@ public class MessagingService {
     @Singleton
     @Requires(property = "sadafm.messaging.enabled", value = "true")
     public static class MessagingSync {
-        public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {}
+        public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId,
+                                   @Nullable UUID readConversationId) {
+            public LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {
+                this(value, invalidateHistory, conversationId, null);
+            }
+        }
         public enum Kind { MESSAGE_CREATED, MESSAGE_CHANGED, READ_CHANGED, REQUEST_CREATED, REQUEST_CHANGED, RESTRICTION_CHANGED }
         private final JdbcOperations jdbc;
         private final ConversationRepository store;
@@ -1937,7 +1946,12 @@ class MessagingOutboxPublisher {
     }
 
     @Introspected
-    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
+    record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId,
+                   @Nullable UUID readConversationId) {
+        Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
+            this(userId, revision, invalidateHistory, conversationId, null);
+        }
+    }
 
     private record DurableOperations(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals) implements Operations {
         @Override
