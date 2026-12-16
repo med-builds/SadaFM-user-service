@@ -26,37 +26,8 @@ class MessageWriteRepository {
         this.waveformCodec = waveformCodec;
     }
 
-    long updateMemberActivity(UUID conversationId, UUID senderId, UUID recipientId, Instant at,
-                              boolean incrementUnread) {
-        return jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    WITH updated AS (
-                        UPDATE user_service.conversation_member
-                        SET last_activity_at = ?,
-                            unread_count = unread_count + CASE WHEN user_id = ? AND ? THEN 1 ELSE 0 END
-                        WHERE conversation_id = ? AND user_id IN (?, ?)
-                        RETURNING user_id, unread_count
-                    )
-                    SELECT unread_count FROM updated
-                    WHERE user_id = ? AND (SELECT COUNT(*) FROM updated) = 2
-                    """)) {
-                statement.setObject(1, at.atOffset(ZoneOffset.UTC));
-                statement.setObject(2, recipientId);
-                statement.setBoolean(3, incrementUnread);
-                statement.setObject(4, conversationId);
-                statement.setObject(5, senderId);
-                statement.setObject(6, recipientId);
-                statement.setObject(7, senderId);
-                try (var row = statement.executeQuery()) {
-                    if (!row.next()) throw new IllegalStateException("Expected exactly two conversation members");
-                    return row.getLong("unread_count");
-                }
-            }
-        });
-    }
-
-    Optional<ChatMessageRow> appendMessage(UUID id, UUID conversationId, UUID senderId,
-                                          UUID clientMessageId, MessagePayload body, Instant at) {
+    Optional<ConversationStore.AppendedMessage> appendMessage(UUID id, UUID conversationId, UUID senderId,
+            UUID recipientId, UUID clientMessageId, MessagePayload body, Instant at, boolean incrementUnread) {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH locked_thread AS (
@@ -74,13 +45,26 @@ class MessageWriteRepository {
                         FROM locked_thread
                         ON CONFLICT (sender_id, client_message_id) DO NOTHING
                         RETURNING message.*
+                    ), advanced AS (
+                        UPDATE user_service.conversation AS thread
+                        SET next_sequence = message.sequence + 1, updated_at = message.created_at
+                        FROM inserted AS message
+                        WHERE thread.id = message.conversation_id
+                        RETURNING thread.id
+                    ), updated_members AS (
+                        UPDATE user_service.conversation_member member
+                        SET last_activity_at = message.created_at,
+                            unread_count = member.unread_count + CASE WHEN member.user_id = ? AND ? THEN 1 ELSE 0 END
+                        FROM inserted message JOIN advanced ON advanced.id = message.conversation_id
+                        WHERE member.conversation_id = message.conversation_id AND member.user_id IN (message.sender_id, ?)
+                        RETURNING member.user_id, member.unread_count
                     )
-                    UPDATE user_service.conversation AS thread
-                    SET next_sequence = message.sequence + 1, updated_at = message.created_at
-                    FROM inserted AS message
-                    WHERE thread.id = message.conversation_id
-                    RETURNING
-                    """ + MessageSql.PROJECTION)) {
+                    SELECT
+                    """ + MessageSql.PROJECTION + """
+                    , (SELECT COUNT(*) FROM updated_members) AS updated_members,
+                      (SELECT unread_count FROM updated_members WHERE user_id = message.sender_id) AS sender_unread
+                    FROM inserted message JOIN advanced ON advanced.id = message.conversation_id
+                    """)) {
                 statement.setObject(1, conversationId);
                 statement.setObject(2, id);
                 statement.setObject(3, senderId);
@@ -102,9 +86,15 @@ class MessageWriteRepository {
                 statement.setObject(17, preview == null ? null : preview.height());
                 statement.setObject(18, at.atOffset(ZoneOffset.UTC));
                 statement.setObject(19, body.replyToMessageId());
+                statement.setObject(20, recipientId);
+                statement.setBoolean(21, incrementUnread);
+                statement.setObject(22, recipientId);
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
-                    return Optional.of(new ChatMessageRow(rows.getObject("id", UUID.class),
+                    if (rows.getLong("updated_members") != 2) {
+                        throw new IllegalStateException("Expected exactly two conversation members");
+                    }
+                    var message = new ChatMessageRow(rows.getObject("id", UUID.class),
                             rows.getObject("conversation_id", UUID.class), rows.getLong("sequence"),
                             rows.getObject("sender_id", UUID.class), rows.getObject("client_message_id", UUID.class),
                             rows.getString("text"), timestamp(rows, "created_at"), timestamp(rows, "edited_at"),
@@ -113,7 +103,8 @@ class MessageWriteRepository {
                             rows.getObject("duration_ms", Integer.class), rows.getString("media_type"), rows.getString("waveform_json"),
                             rows.getObject("gif_width", Integer.class), rows.getObject("gif_height", Integer.class),
                             rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class),
-                            rows.getObject("reply_to_message_id", UUID.class)));
+                            rows.getObject("reply_to_message_id", UUID.class));
+                    return Optional.of(new ConversationStore.AppendedMessage(message, rows.getLong("sender_unread")));
                 }
             }
         });

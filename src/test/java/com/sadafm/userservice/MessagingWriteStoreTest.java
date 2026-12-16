@@ -57,30 +57,30 @@ class MessagingWriteStoreTest extends ApiTestBase {
         });
 
         assertThrows(IllegalStateException.class, () -> transactions.executeWrite(status -> {
-            var rolledBack = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
-                    clientMessageId, MessagePayload.text("Rolled back"), at).orElseThrow();
-            assertEquals(1L, rolledBack.sequence());
-            assertEquals(0L, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
+            var rolledBack = conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+                    clientMessageId, MessagePayload.text("Rolled back"), at, true).orElseThrow();
+            assertEquals(1L, rolledBack.message().sequence());
+            assertEquals(0L, rolledBack.senderUnread());
             throw new IllegalStateException("Simulated failure after writes");
         }));
         assertTrue(conversations.findMessage(sender, clientMessageId).isEmpty());
 
         transactions.executeWrite(status -> {
             var messageId = UUID.randomUUID();
-            var inserted = conversations.appendMessageReturning(messageId, conversationId, sender,
-                    clientMessageId, MessagePayload.text("Hello"), at).orElseThrow();
-            assertEquals(1L, inserted.sequence(), "rollback also restores sequence allocation");
-            assertEquals(messageId, inserted.id());
-            assertEquals("Hello", inserted.text());
-            assertEquals(0L, conversations.updateMemberActivity(conversationId, sender, recipient, at, true));
-            assertTrue(conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
-                    clientMessageId, MessagePayload.text("Different"), at).isEmpty());
-            var following = conversations.appendMessageReturning(UUID.randomUUID(), conversationId, sender,
-                    UUID.randomUUID(), MessagePayload.text("Following"), at).orElseThrow();
-            assertEquals(2L, following.sequence(), "a client ID collision does not consume a sequence");
+            var inserted = conversations.appendMessage(messageId, conversationId, sender, recipient,
+                    clientMessageId, MessagePayload.text("Hello"), at, true).orElseThrow();
+            assertEquals(1L, inserted.message().sequence(), "rollback also restores sequence allocation");
+            assertEquals(messageId, inserted.message().id());
+            assertEquals("Hello", inserted.message().text());
+            assertEquals(0L, inserted.senderUnread());
+            assertTrue(conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+                    clientMessageId, MessagePayload.text("Different"), at, true).isEmpty());
+            var following = conversations.appendMessage(UUID.randomUUID(), conversationId, sender, recipient,
+                    UUID.randomUUID(), MessagePayload.text("Following"), at, true).orElseThrow();
+            assertEquals(2L, following.message().sequence(), "a client ID collision does not consume a sequence");
             return null;
         });
-        assertEquals(1, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
+        assertEquals(2, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
         assertEquals(0, conversations.inbox(sender, null, null, 10).getFirst().unreadCount());
     }
 
@@ -105,9 +105,9 @@ class MessagingWriteStoreTest extends ApiTestBase {
                 UUID clientId = i < 2 ? duplicate : UUID.randomUUID();
                 sends.add(executor.submit(() -> {
                     assertTrue(ready.await(5, TimeUnit.SECONDS));
-                    return transactions.executeWrite(status -> conversations.appendMessageReturning(
-                            UUID.randomUUID(), thread, sender, clientId, MessagePayload.text("Concurrent"), at)
-                            .map(com.sadafm.userservice.messaging.domain.ChatMessageRow::sequence));
+                    return transactions.executeWrite(status -> conversations.appendMessage(
+                            UUID.randomUUID(), thread, sender, recipient, clientId, MessagePayload.text("Concurrent"), at, true)
+                            .map(result -> result.message().sequence()));
                 }));
             }
             ready.countDown();
@@ -116,5 +116,6 @@ class MessagingWriteStoreTest extends ApiTestBase {
             assertEquals(java.util.stream.LongStream.rangeClosed(1, unique).boxed().toList(),
                     allocated.stream().sorted().toList());
         }
+        assertEquals(unique, conversations.inbox(recipient, null, null, 10).getFirst().unreadCount());
     }
 }
