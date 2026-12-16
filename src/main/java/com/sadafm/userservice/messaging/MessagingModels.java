@@ -71,14 +71,6 @@ public final class MessagingModels {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, gifSize, previewSize, null);
         }
 
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
-                              @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
-                              @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
-                              @Nullable GifSize gifSize, @Nullable GifSize previewSize) {
-            this(MessageKind.valueOf(kind), text, reference, url, previewUrl, altText, durationMs, mediaType,
-                    waveform, gifSize, previewSize);
-        }
-
         public MessagePayload replyingTo(@Nullable UUID target) {
             if (target == null) return this;
             return new MessagePayload(kind, text, reference, url, previewUrl, altText, durationMs, mediaType,
@@ -110,18 +102,6 @@ public final class MessagingModels {
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, List.of());
-        }
-
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
-                              @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
-                              @Nullable Integer durationMs, @Nullable String mediaType) {
-            this(MessageKind.valueOf(kind), text, reference, url, previewUrl, altText, durationMs, mediaType);
-        }
-
-        public MessagePayload(String kind, @Nullable String text, @Nullable String reference,
-                              @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
-                              @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform) {
-            this(MessageKind.valueOf(kind), text, reference, url, previewUrl, altText, durationMs, mediaType, waveform);
         }
 
         public static MessagePayload text(String text) {
