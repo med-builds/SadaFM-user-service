@@ -1,10 +1,10 @@
-package com.sadafm.userservice.messaging.service.impl;
+package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.ConversationStatus;
 import com.sadafm.userservice.messaging.MessagingModels.MessageRequestStatus;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
-import com.sadafm.userservice.messaging.repository.ConversationStore;
-import com.sadafm.userservice.messaging.service.ConversationService;
+import com.sadafm.userservice.messaging.ConversationRepository;
+import com.sadafm.userservice.messaging.MessagingService;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -17,8 +17,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingExpiryTest extends ApiTestBase {
-    @Inject ConversationService conversations;
-    @Inject ConversationStore store;
+    @Inject MessagingService conversations;
+    @Inject ConversationRepository store;
     @Inject MessageRequestExpiry expiry;
     @Inject JdbcOperations jdbc;
 

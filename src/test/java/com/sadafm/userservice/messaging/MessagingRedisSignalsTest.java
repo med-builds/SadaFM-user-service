@@ -1,7 +1,7 @@
-package com.sadafm.userservice.messaging.service.impl;
+package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.MessagingNotice;
-import com.sadafm.userservice.messaging.service.MessagingSync;
+import com.sadafm.userservice.messaging.MessagingService.MessagingSync;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.serde.ObjectMapper;
 import java.io.IOException;

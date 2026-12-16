@@ -1,4 +1,6 @@
-package com.sadafm.userservice.messaging.domain;
+package com.sadafm.userservice.messaging;
+
+import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 
 import org.junit.jupiter.api.Test;
 

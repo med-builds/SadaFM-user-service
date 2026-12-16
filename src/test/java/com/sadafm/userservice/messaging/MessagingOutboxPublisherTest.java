@@ -1,6 +1,6 @@
-package com.sadafm.userservice.messaging.service.impl;
+package com.sadafm.userservice.messaging;
 
-import com.sadafm.userservice.messaging.service.impl.MessagingOutboxPublisher.Pending;
+import com.sadafm.userservice.messaging.MessagingOutboxPublisher.Pending;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.core.propagation.PropagatedContextElement;

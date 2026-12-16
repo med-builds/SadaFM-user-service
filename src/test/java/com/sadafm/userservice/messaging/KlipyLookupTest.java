@@ -1,4 +1,4 @@
-package com.sadafm.userservice.messaging.web;
+package com.sadafm.userservice.messaging;
 
 import com.sadafm.userservice.messaging.MessagingModels.MessagePayload.GifSize;
 import com.sun.net.httpserver.HttpServer;

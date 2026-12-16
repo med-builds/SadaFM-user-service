@@ -1,4 +1,4 @@
-package com.sadafm.userservice.messaging.web;
+package com.sadafm.userservice.messaging;
 
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;

@@ -226,12 +226,12 @@ public abstract class ApiTestBase implements TestPropertyProvider {
     }
 
     protected URI socketUri() {
-        return URI.create(baseUrl().replace("http://", "ws://") + "/api/v1/messaging/socket");
+        return URI.create(baseUrl().replace("http://", "ws://") + "/ws/chat");
     }
 
     protected SocketFrames connectSocket(java.net.http.HttpClient client, String user) throws Exception {
         var frames = new SocketFrames();
-        var headers = withDpop(HttpRequest.GET("/api/v1/messaging/socket"), user).getHeaders();
+        var headers = withDpop(HttpRequest.GET("/ws/chat"), user).getHeaders();
         frames.socket = client.newWebSocketBuilder().header("Authorization", headers.get("Authorization"))
                 .header("DPoP", headers.get("DPoP")).buildAsync(socketUri(), frames).get(6, TimeUnit.SECONDS);
         frames.next(frame -> "ready".equals(frame.get("type")));
@@ -280,11 +280,16 @@ public abstract class ApiTestBase implements TestPropertyProvider {
         }
 
         public Map<String, Object> command(String operation, Object conversation, String field, Object payload) throws Exception {
+            return command(operation, conversation, null, field, payload);
+        }
+
+        public Map<String, Object> command(String operation, Object conversation, Object message, String field, Object payload) throws Exception {
             UUID request = UUID.randomUUID();
             var command = new java.util.LinkedHashMap<String, Object>();
             command.put("requestId", request);
             command.put("operation", operation);
             if (conversation != null) command.put("conversationId", conversation);
+            if (message != null) command.put("messageId", message);
             if (field != null) command.put(field, payload);
             send(command);
             return ack(request);
@@ -301,9 +306,14 @@ public abstract class ApiTestBase implements TestPropertyProvider {
     // in test code, never send an HTTP request to a removed route.
     protected HttpResponse<Map<String, Object>> socketResponse(String user, String operation,
             Object conversation, String field, Object payload) {
+        return socketResponse(user, operation, conversation, null, field, payload);
+    }
+
+    protected HttpResponse<Map<String, Object>> socketResponse(String user, String operation,
+            Object conversation, Object message, String field, Object payload) {
         try (var client = java.net.http.HttpClient.newHttpClient();
              var socket = connectSocket(client, user)) {
-            var frame = socket.command(operation, conversation, field, payload);
+            var frame = socket.command(operation, conversation, message, field, payload);
             var status = HttpStatus.valueOf(statusOf(frame));
             @SuppressWarnings("unchecked")
             var body = frame.get("body") instanceof Map<?, ?> value
@@ -328,6 +338,16 @@ public abstract class ApiTestBase implements TestPropertyProvider {
 
     protected void readChat(Object conversation, String user, long through) {
         socketResponse(user, "READ", conversation, "read", Map.of("throughSequence", through));
+    }
+
+    protected HttpResponse<Map<String, Object>> messageMutation(String path, String user, String operation,
+            String field, Object payload) {
+        String[] segments = path.split("/");
+        return socketResponse(user, operation, UUID.fromString(segments[4]), UUID.fromString(segments[6]), field, payload);
+    }
+
+    protected Map<String, Object> editChat(String path, String user, Object payload) {
+        return messageMutation(path, user, "EDIT", "edit", payload).getBody().orElseThrow();
     }
 
 }
