@@ -74,6 +74,7 @@ import io.micronaut.context.event.ApplicationEventPublisher;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
+import io.micronaut.json.tree.JsonNode;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -1371,7 +1372,7 @@ class KlipyLookup {
                 .timeout(REQUEST_TIMEOUT).header("Accept", "application/json").GET().build();
         var response = fetchBounded(http, request, REQUEST_TIMEOUT);
         if (response.statusCode() != 200) throw new IOException("Provider unavailable");
-        return parseResponse(slug, json.readValue(response.body(), Map.class));
+        return parseResponse(slug, json.readValue(response.body(), JsonNode.class));
     }
 
     static java.net.http.HttpResponse<byte[]> fetchBounded(java.net.http.HttpClient client, java.net.http.HttpRequest request, Duration timeout)
@@ -1393,19 +1394,22 @@ class KlipyLookup {
         }
     }
 
-    static Optional<MessagePayload> parseResponse(String slug, Map<?, ?> result) {
-        if (!Boolean.TRUE.equals(result.get("result"))) return Optional.empty();
-        Object rawData = result.get("data");
-        Object items = rawData instanceof Map<?, ?> data ? data.get("data") : rawData;
-        if (!(items instanceof List<?> list)) return Optional.empty();
-        for (Object candidate : list) {
-            if (!(candidate instanceof Map<?, ?> item) || !matchesRequestedSlug(slug, item.get("slug"))
-                    || !(item.get("file") instanceof Map<?, ?> formats)) continue;
+    static Optional<MessagePayload> parseResponse(String slug, @Nullable JsonNode result) {
+        var success = field(result, "result");
+        if (success == null || !success.isBoolean() || !success.getBooleanValue()) return Optional.empty();
+        var data = field(result, "data");
+        var items = data != null && data.isObject() ? data.get("data") : data;
+        if (items == null || !items.isArray()) return Optional.empty();
+        for (var item : items.values()) {
+            if (!matchesRequestedSlug(slug, stringValue(field(item, "slug")))) continue;
+            var formats = field(item, "file");
+            if (formats == null || !formats.isObject()) continue;
             Rendition gif = rendition(formats, "md", "gif");
             if (gif == null) gif = rendition(formats, "sm", "gif");
             if (gif == null) continue;
             Rendition preview = rendition(formats, "xs", "jpg");
-            String title = item.get("title") instanceof String value && value.length() <= 200 ? value : null;
+            String title = stringValue(field(item, "title"));
+            if (title != null && title.length() > 200) title = null;
             return Optional.of(new MessagePayload(MessageKind.GIF, null, slug, gif.url(), preview == null ? null : preview.url(),
                     title, null, null, List.of(), gif.dimensions(), preview == null ? null : preview.dimensions()));
         }
@@ -1423,10 +1427,10 @@ class KlipyLookup {
                 && PICKER_SLUG_SUFFIX.matcher(requested.substring(separator + 2)).matches();
     }
 
-    private static Rendition rendition(Map<?, ?> formats, String size, String extension) {
-        if (!(formats.get(size) instanceof Map<?, ?> variant)
-                || !(variant.get(extension) instanceof Map<?, ?> file)
-                || !(file.get("url") instanceof String url) || url.length() > 1024) return null;
+    private static Rendition rendition(JsonNode formats, String size, String extension) {
+        var file = field(field(formats, size), extension);
+        String url = stringValue(field(file, "url"));
+        if (url == null || url.length() > 1024) return null;
         final URI uri;
         try {
             uri = URI.create(url);
@@ -1437,15 +1441,23 @@ class KlipyLookup {
                 || uri.getPort() != -1 || uri.getUserInfo() != null || !uri.getPath().endsWith("." + extension)) {
             return null;
         }
-        int width = boundedDimension(file.get("width"));
-        int height = boundedDimension(file.get("height"));
+        int width = boundedDimension(field(file, "width"));
+        int height = boundedDimension(field(file, "height"));
         var dimensions = width == 0 || height == 0 ? null : new MessagePayload.GifSize(width, height);
         return new Rendition(url, dimensions);
     }
 
-    private static int boundedDimension(Object value) {
-        if (!(value instanceof Number number)) return 0;
-        double dimension = number.doubleValue();
+    private static @Nullable JsonNode field(@Nullable JsonNode node, String name) {
+        return node == null ? null : node.get(name);
+    }
+
+    private static @Nullable String stringValue(@Nullable JsonNode value) {
+        return value != null && value.isString() ? value.getStringValue() : null;
+    }
+
+    private static int boundedDimension(@Nullable JsonNode value) {
+        if (value == null || !value.isNumber()) return 0;
+        double dimension = value.getDoubleValue();
         return dimension >= 1 && dimension <= MessagePayload.GifSize.MAX_DIMENSION
                 && dimension == Math.rint(dimension) ? (int) dimension : 0;
     }
