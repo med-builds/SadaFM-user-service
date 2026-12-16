@@ -439,6 +439,25 @@ public class MessagingService {
     }
 
     @Serdeable
+    public record LiveMutation(UUID conversationId, UUID messageId, @Nullable ChatMessageResponse message,
+                               LiveInboxState inboxState) {}
+
+    /** Resolve the target in the viewer's snapshot, including personal hides and tombstones. */
+    @Nullable
+    @Transactional(readOnly = true, isolation = TransactionDefinition.Isolation.REPEATABLE_READ)
+    public LiveMutation liveMutation(UUID userId, long revision, UUID messageId) {
+        if (store.revision(userId) != revision) return null;
+        UUID conversation = messages.findMutationConversation(userId, messageId).orElse(null);
+        if (conversation == null) return null;
+        requireActiveConversation(userId, conversation);
+        var message = messages.findVisibleMessage(conversation, userId, messageId)
+                .map(row -> messageResponses(userId, conversation, List.of(row)).getFirst())
+                .orElse(null);
+        var state = liveInboxState(userId, revision, conversation);
+        return state == null ? null : new LiveMutation(conversation, messageId, message, state);
+    }
+
+    @Serdeable
     public record InboxBootstrap(long revision, ConversationInboxResponse conversations,
                                  ConversationUnreadSummaryResponse unreadSummary) {}
 
@@ -948,7 +967,7 @@ public class MessagingService {
             editedAt = target.editedAt().plus(1, ChronoUnit.MICROS);
         }
         if (messages.updateMessageText(conversation, message, actor, request.text(), editedAt) != 1) throw notFound();
-        sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+        sync.messageChanged(conversation, message, actor, peer);
         return new EditChatMessageResponse(editedAt);
     }
 
@@ -957,7 +976,7 @@ public class MessagingService {
         lockActiveConversation(actor, conversation);
         findTarget(actor, conversation, message);
         if (messages.hideMessage(message, actor)) {
-            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor);
+            sync.messageChanged(conversation, message, actor);
         }
     }
 
@@ -969,7 +988,7 @@ public class MessagingService {
         if (target.deleted()) return;
         if (target.hidden()) throw notFound();
         if (messages.tombstoneMessage(conversation, message, actor, clock.instant())) {
-            sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actor, peer);
+            sync.messageChanged(conversation, message, actor, peer);
         }
     }
 
@@ -1020,9 +1039,9 @@ public class MessagingService {
                                              boolean changed) {
         if (changed) {
             if (messages.isMessageVisible(conversationId, peer, messageId)) {
-                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId, peer);
+                sync.messageChanged(conversationId, messageId, actorId, peer);
             } else {
-                sync.changed(MessagingSync.Kind.MESSAGE_CHANGED, actorId);
+                sync.messageChanged(conversationId, messageId, actorId);
             }
         }
         return new MessageReactionsResponse(messages.reactionSummaries(messageId, actorId));
@@ -1040,7 +1059,10 @@ public class MessagingService {
     @Requires(property = "sadafm.messaging.enabled", value = "true")
     public static class MessagingSync {
         public record LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId,
-                                   @Nullable UUID readConversationId) {
+                                   @Nullable UUID readConversationId, @Nullable UUID mutationMessageId) {
+            public LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId, @Nullable UUID readConversationId) {
+                this(value, invalidateHistory, conversationId, readConversationId, null);
+            }
             public LiveRevision(long value, boolean invalidateHistory, @Nullable UUID conversationId) {
                 this(value, invalidateHistory, conversationId, null);
             }
@@ -1067,19 +1089,29 @@ public class MessagingService {
                     ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
                     RETURNING user_id, revision
                 )
-                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
-                SELECT user_id, revision, ?, ? FROM changed
+                INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id, message_id)
+                SELECT user_id, revision, ?, ?, ? FROM changed
                 """;
 
         @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
         public void changed(Kind kind, UUID... recipients) {
+            persistChange(kind, null, null, recipients);
+        }
+
+        @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
+        public void messageChanged(UUID conversationId, UUID messageId, UUID... recipients) {
+            persistChange(Kind.MESSAGE_CHANGED, conversationId, messageId, recipients);
+        }
+
+        private void persistChange(Kind kind, @Nullable UUID conversationId, @Nullable UUID messageId, UUID... recipients) {
             if (recipients.length == 0) return;
             jdbc.execute(connection -> {
                 var ids = connection.createArrayOf("uuid", recipients);
                 try (var statement = connection.prepareStatement("WITH " + REVISION_WRITE)) {
                     statement.setArray(1, ids);
                     statement.setString(2, kind.name());
-                    statement.setNull(3, Types.OTHER);
+                    statement.setObject(3, conversationId, Types.OTHER);
+                    statement.setObject(4, messageId, Types.OTHER);
                     return statement.executeUpdate();
                 } finally {
                     ids.free();
@@ -1947,7 +1979,10 @@ class MessagingOutboxPublisher {
 
     @Introspected
     record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId,
-                   @Nullable UUID readConversationId) {
+                   @Nullable UUID readConversationId, @Nullable UUID mutationMessageId) {
+        Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId, @Nullable UUID readConversationId) {
+            this(userId, revision, invalidateHistory, conversationId, readConversationId, null);
+        }
         Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {
             this(userId, revision, invalidateHistory, conversationId, null);
         }
