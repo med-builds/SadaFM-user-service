@@ -109,6 +109,7 @@ otel:
 sadafm:
   messaging:
     enabled: ${SADAFM_MESSAGING_ENABLED:false}
+    socket-origins: ${SADAFM_MESSAGING_SOCKET_ORIGINS:`https://sadafm.com,https://www.sadafm.com`}
     klipy:
       key: ${SADAFM_MESSAGING_KLIPY_KEY:}
     voice:
