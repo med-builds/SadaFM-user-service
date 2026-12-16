@@ -1,36 +1,41 @@
 # syntax=docker/dockerfile:1
-# Disposable validation only: embedded loopback PostgreSQL/Redis, no production credentials.
+# Native candidate; root Dockerfile remains the JVM rollback.
 FROM ghcr.io/graalvm/native-image-community:25-ol9 AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
 COPY src src
-# Quick native compatibility validation first; production releases retain -O2.
-ARG NATIVE_BUILD_OPTIONS="-Ob -J-Xmx6g -J-XX:ActiveProcessorCount=2 --parallelism=2"
+ARG NATIVE_OPTIMIZATION=-Os
+ARG NATIVE_COMPILER_HEAP=6g
+ARG NATIVE_BUILD_THREADS=2
+ARG NATIVE_AOT_YAML=false
+ARG NATIVE_AOT_PRECOMPUTE=false
+ARG NATIVE_AOT_SERVICE_LOADING=false
+ARG NATIVE_AOT_LOGBACK=true
 RUN --mount=type=cache,target=/root/.gradle \
     native-image --version && \
-    echo "Native build options: $NATIVE_BUILD_OPTIONS" && \
-    (cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max 2>/dev/null || true) && \
-    NATIVE_IMAGE_OPTIONS="$NATIVE_BUILD_OPTIONS" ./gradlew --no-daemon --console=plain --build-cache --max-workers=2 \
-        -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8" \
-        nativeOptimizedCompile
-
-# Keep compilation in its own cacheable layer. Copy the exact binary and all companion libraries.
+    NATIVE_IMAGE_OPTIONS="$NATIVE_OPTIMIZATION -J-Xmx$NATIVE_COMPILER_HEAP -J-XX:ActiveProcessorCount=$NATIVE_BUILD_THREADS --parallelism=$NATIVE_BUILD_THREADS -H:BuildOutputJSONFile=/workspace/build/native-build.json" \
+    ./gradlew --no-daemon --console=plain --build-cache --max-workers="$NATIVE_BUILD_THREADS" \
+        -Dorg.gradle.jvmargs="-Xmx512m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=$NATIVE_BUILD_THREADS -Dfile.encoding=UTF-8" \
+        -PnativeAotYaml="$NATIVE_AOT_YAML" -PnativeAotPrecompute="$NATIVE_AOT_PRECOMPUTE" \
+        -PnativeAotServiceLoading="$NATIVE_AOT_SERVICE_LOADING" -PnativeAotLogback="$NATIVE_AOT_LOGBACK" \
+        nativeOptimizedCompile && \
+    cat /workspace/build/native-build.json
+# Packaging is separate so a packaging change can reuse the native compilation layer.
 RUN set -eux; \
     out=build/native/nativeOptimizedCompile; \
-    ls -lah "$out"; \
     mkdir -p /native; \
     test -x "$out/user-service"; \
     cp "$out/user-service" /native/application; \
     find "$out" -maxdepth 1 -name '*.so*' -exec cp -P {} /native/ \; ; \
     test "$(od -An -tx1 -N4 /native/application | tr -d '[:space:]')" = 7f454c46; \
-    ls -lah /native
+    ls -lh /native
 
-# Match the JVM image's Ubuntu generation and retain voice-note processing.
-FROM ubuntu:24.04
+FROM ubuntu:24.04 AS runtime
 WORKDIR /home/app
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libstdc++6 zlib1g ffmpeg postgresql-16 redis-server curl \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates libstdc++6 zlib1g ffmpeg \
     libfontconfig1 libfreetype6 libx11-6 libxext6 libxi6 libxrender1 libxtst6 libasound2t64 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 app && \
@@ -46,20 +51,29 @@ RUN set -eu; \
     rm -f /tmp/native-libs; \
     /usr/bin/ffprobe -version > /dev/null; \
     /usr/bin/ffmpeg -version > /dev/null
-ENV LD_LIBRARY_PATH=/home/app
+USER 10001:10001
+ENV LD_LIBRARY_PATH=/home/app \
+    MICRONAUT_ENVIRONMENTS=cloud,native \
+    MICRONAUT_SERVER_HOST=0.0.0.0
+EXPOSE 8080
+ENTRYPOINT ["/home/app/application"]
+CMD ["-Xmx192m"]
+
+# Isolated validation only. The production runtime above has no local database.
+FROM runtime AS validation
+USER root
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16 redis-server curl && \
+    rm -rf /var/lib/apt/lists/*
 COPY --chown=10001:10001 native-validation/start.sh /home/app/start.sh
 USER 10001:10001
-ENV MICRONAUT_ENVIRONMENTS=cloud \
-    AUTH0_DOMAIN=example.invalid \
+ENV AUTH0_DOMAIN=example.invalid \
     AUTH0_AUDIENCE=https://sadafm-native-validation.invalid \
-    DATASOURCES_DEFAULT_URL=jdbc:postgresql://127.0.0.1:5432/sadafm \
     DATASOURCES_DEFAULT_USERNAME=sadafm \
     DATASOURCES_DEFAULT_PASSWORD=local-disposable \
-    FLYWAY_DATASOURCES_DEFAULT_URL=jdbc:postgresql://127.0.0.1:5432/sadafm \
     FLYWAY_DATASOURCES_DEFAULT_USER=sadafm \
     FLYWAY_DATASOURCES_DEFAULT_PASSWORD=local-disposable \
-    REDIS_URI=redis://127.0.0.1:6379 \
     SADAFM_MESSAGING_ENABLED=true \
     SADAFM_MESSAGING_VOICE_ENABLED=true
-EXPOSE 8080
 ENTRYPOINT ["/bin/sh", "/home/app/start.sh"]
+CMD []
