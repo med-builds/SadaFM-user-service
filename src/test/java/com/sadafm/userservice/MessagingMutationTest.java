@@ -47,7 +47,7 @@ class MessagingMutationTest extends ApiTestBase {
         assertNotNull(firstVersion);
         assertEquals("Revised", conversations.history(id("sam"), sent.conversationId(), 20, null).messages().getFirst().text());
         assertEquals("Revised", conversations.start(id("alex"), request).message().text());
-        assertStatus(HttpStatus.CONFLICT, () -> post(BASE, "alex", Map.of(
+        assertStatus(HttpStatus.CONFLICT, () -> startChat("alex", Map.of(
                 "recipientId", id("sam"), "clientMessageId", request.clientMessageId(), "text", "Revised")));
         assertStatus(HttpStatus.CONFLICT, () -> patch(message, "alex", Map.of("text", "Stale edit")));
         assertEquals(firstVersion, get(message + "/actions", "alex").get("editedAt"));

@@ -48,19 +48,19 @@ class MessagingReplyApiTest extends ApiTestBase {
         var clientId = UUID.randomUUID();
         var sendBody = Map.of("clientMessageId", clientId, "text", "Thanks!", "replyToMessageId", target.id());
         var historyPath = CHAT + "/" + chat + "/messages";
-        var committed = (Map<?, ?>) post(historyPath, "sam", sendBody).get("message");
+        var committed = (Map<?, ?>) sendChat(chat, "sam", sendBody).get("message");
         var reply = (Map<?, ?>) committed.get("reply");
         assertEquals(target.id().toString(), reply.get("messageId"));
         assertEquals(Boolean.TRUE, reply.get("available"));
         assertEquals(alex.toString(), reply.get("senderId"));
         assertEquals(160, ((String) reply.get("text")).length());
-        assertEquals(committed, post(historyPath, "sam", sendBody).get("message"));
-        assertStatus(HttpStatus.CONFLICT, () -> post(historyPath, "sam",
+        assertEquals(committed, sendChat(chat, "sam", sendBody).get("message"));
+        assertStatus(HttpStatus.CONFLICT, () -> sendChat(chat, "sam",
                 Map.of("clientMessageId", clientId, "text", "Thanks!", "replyToMessageId", first.message().id())));
-        assertStatus(HttpStatus.CONFLICT, () -> post(historyPath, "sam", Map.of("clientMessageId", clientId, "text", "Thanks!")));
+        assertStatus(HttpStatus.CONFLICT, () -> sendChat(chat, "sam", Map.of("clientMessageId", clientId, "text", "Thanks!")));
 
         var outsider = conversations.start(alex, new StartConversationRequest(id("third"), UUID.randomUUID(), "Unrelated"));
-        assertStatus(HttpStatus.NOT_FOUND, () -> post(historyPath, "sam",
+        assertStatus(HttpStatus.NOT_FOUND, () -> sendChat(chat, "sam",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Cross chat", "replyToMessageId", outsider.message().id())));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(historyPath + "/" + target.id() + "/context", "third"));
 
@@ -72,13 +72,13 @@ class MessagingReplyApiTest extends ApiTestBase {
         assertNull(displayed.senderId());
         assertTrue(conversations.history(sam, chat, 20, null).messages().getLast().reply().available());
         assertStatus(HttpStatus.NOT_FOUND, () -> get(historyPath + "/" + target.id() + "/context", "alex"));
-        assertStatus(HttpStatus.NOT_FOUND, () -> post(historyPath, "alex",
+        assertStatus(HttpStatus.NOT_FOUND, () -> sendChat(chat, "alex",
                 Map.of("clientMessageId", UUID.randomUUID(), "text", "Hidden target", "replyToMessageId", target.id())));
 
         deleteTarget(target.id());
         assertFalse(conversations.history(sam, chat, 20, null).messages().getLast().reply().available());
         // Retrying an already-committed reply still works after its referenced target is removed.
-        assertEquals(committed.get("id"), ((Map<?, ?>) post(historyPath, "sam", sendBody).get("message")).get("id"));
+        assertEquals(committed.get("id"), ((Map<?, ?>) sendChat(chat, "sam", sendBody).get("message")).get("id"));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(historyPath + "/" + target.id() + "/context", "sam"));
     }
 
