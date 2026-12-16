@@ -159,7 +159,7 @@ class MessagingInvariantsTest extends ApiTestBase {
                 return statement.executeUpdate();
             }
         });
-        assertTrue(writes.readVisibleVoice(conversation, sam, message.id()).isEmpty());
+        assertTrue(messages.findVisibleVoice(conversation, sam, message.id()).isEmpty());
         UUID fallbackId = UUID.randomUUID();
         var oldClient = io.micronaut.http.client.multipart.MultipartBody.builder()
                 .addPart("clientMessageId", fallbackId.toString()).addPart("durationMs", "2000")

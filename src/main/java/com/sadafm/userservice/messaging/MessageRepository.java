@@ -11,6 +11,8 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagingNotificationPre
 import com.sadafm.userservice.messaging.MessagingModels.VoiceMedia;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 import io.micronaut.data.annotation.Query;
+import io.micronaut.data.annotation.TypeDef;
+import io.micronaut.data.model.DataType;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.data.model.query.builder.sql.Dialect;
@@ -301,6 +303,23 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     Optional<MessagingNotificationPreviewResponse> findNotificationPreview(UUID recipientId, UUID conversationId, UUID messageId);
 
+    @Query(value = """
+            INSERT INTO user_service.message_voice (message_id, audio, media_type)
+            VALUES (:messageId, :bytes, :mediaType)
+            """, nativeQuery = true)
+    int insertVoice(UUID messageId, @TypeDef(type = DataType.BYTE_ARRAY) byte[] bytes, String mediaType);
+
+    @Query(value = """
+            SELECT voice.audio AS bytes, voice.media_type
+            FROM user_service.message_voice voice
+            JOIN user_service.message message ON message.id = voice.message_id
+            JOIN user_service.conversation_member member
+              ON member.conversation_id = message.conversation_id AND member.user_id = :userId
+            WHERE message.conversation_id = :conversationId AND message.id = :messageId
+              AND message.deleted_at IS NULL AND
+            """ + VIEWER_VISIBILITY, nativeQuery = true)
+    Optional<VoiceMedia> findVisibleVoice(UUID conversationId, UUID userId, UUID messageId);
+
     @Singleton
     public static class Writes {
         public record AppendedMessage(ChatMessageRow message, long senderUnread) {}
@@ -410,40 +429,6 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                                 rows.getObject("preview_width", Integer.class), rows.getObject("preview_height", Integer.class),
                                 rows.getObject("reply_to_message_id", UUID.class));
                         return Optional.of(new AppendedMessage(message, rows.getLong("sender_unread")));
-                    }
-                }
-            });
-        }
-
-        public void saveVoice(UUID id, byte[] bytes, String mediaType) {
-            jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement(
-                        "INSERT INTO user_service.message_voice (message_id, audio, media_type) VALUES (?, ?, ?)")) {
-                    statement.setObject(1, id);
-                    statement.setBytes(2, bytes);
-                    statement.setString(3, mediaType);
-                    statement.executeUpdate();
-                    return null;
-                }
-            });
-        }
-
-        public Optional<VoiceMedia> readVisibleVoice(UUID conversationId, UUID userId, UUID messageId) {
-            return jdbc.execute(connection -> {
-                try (var statement = connection.prepareStatement("""
-                        SELECT voice.audio, voice.media_type
-                        FROM user_service.message_voice voice
-                        JOIN user_service.message message ON message.id = voice.message_id
-                        JOIN user_service.conversation_member member
-                          ON member.conversation_id = message.conversation_id AND member.user_id = ?
-                        WHERE message.conversation_id = ? AND message.id = ?
-                          AND message.deleted_at IS NULL AND
-                        """ + VIEWER_VISIBILITY)) {
-                    statement.setObject(1, userId);
-                    statement.setObject(2, conversationId);
-                    statement.setObject(3, messageId);
-                    try (var rows = statement.executeQuery()) {
-                        return rows.next() ? Optional.of(new VoiceMedia(rows.getBytes(1), rows.getString(2))) : Optional.empty();
                     }
                 }
             });

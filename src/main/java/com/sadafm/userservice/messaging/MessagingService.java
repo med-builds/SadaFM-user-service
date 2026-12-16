@@ -121,7 +121,6 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import reactor.core.publisher.Flux;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
@@ -244,7 +243,7 @@ public class MessagingService {
     public VoiceMedia readVoice(UUID actorId, UUID conversationId, UUID messageId) {
         var state = lockedAccess(actorId, conversationId);
         if (state.status() != ConversationStatus.ACTIVE) throw notFound();
-        return writes.readVisibleVoice(conversationId, actorId, messageId)
+        return messages.findVisibleVoice(conversationId, actorId, messageId)
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
@@ -611,7 +610,7 @@ public class MessagingService {
                         ? conversationNotFound()
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         var message = appended.message();
-        if (bytes != null) writes.saveVoice(message.id(), bytes, body.mediaType());
+        if (bytes != null) requireOneRow(messages.insertVoice(message.id(), bytes, body.mediaType()));
         sync.messagePersisted();
         var inboxUpdate = status == ConversationStatus.ACTIVE
                 ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), appended.senderUnread()) : null;
@@ -977,15 +976,13 @@ public class MessagingService {
         private final ConversationRepository store;
 
         private final ApplicationEventPublisher<MessagingOutboxWake> publisher;
-        private final MessagingRedisSignals signals;
         private final ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher;
 
         MessagingSync(JdbcOperations jdbc, ConversationRepository store, ApplicationEventPublisher<MessagingOutboxWake> publisher,
-                          MessagingRedisSignals signals, ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
+                          ApplicationEventPublisher<MessagingNoticeOutboxWake> noticePublisher) {
             this.jdbc = jdbc;
             this.store = store;
             this.publisher = publisher;
-            this.signals = signals;
             this.noticePublisher = noticePublisher;
         }
 
@@ -1026,10 +1023,6 @@ public class MessagingService {
         public void messagePersisted() {
             revisionPersisted();
             noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
-        }
-
-        public Flux<LiveRevision> liveRevisions(UUID userId) {
-            return signals.liveRevisions(userId);
         }
 
         public long revision(UUID userId) {
@@ -1731,7 +1724,7 @@ class MessagingOutboxPublisher {
     private static final long FIRST_RETRY_MS = 250;
     private static final long MAX_RETRY_MS = 2_000;
 
-    private final JdbcOperations jdbc;
+    private final ConversationRepository store;
     private final Operations operations;
     private final Executor executor;
     private final DelayedExecutor delayed;
@@ -1743,15 +1736,15 @@ class MessagingOutboxPublisher {
     private long nextRetryMs = FIRST_RETRY_MS;
 
     @Inject
-    MessagingOutboxPublisher(JdbcOperations jdbc, MessagingRedisSignals signals,
+    MessagingOutboxPublisher(JdbcOperations jdbc, ConversationRepository store, MessagingRedisSignals signals,
                              @Named(TaskExecutors.VIRTUAL) ExecutorService executor,
                              TaskScheduler scheduler, MeterRegistry metrics) {
-        this(jdbc, new DurableOperations(jdbc, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
+        this(store, new DurableOperations(jdbc, signals), executor, (delay, task) -> scheduler.schedule(delay, task), metrics);
     }
 
-    MessagingOutboxPublisher(JdbcOperations jdbc, Operations operations, Executor executor,
+    MessagingOutboxPublisher(ConversationRepository store, Operations operations, Executor executor,
                              DelayedExecutor delayed, MeterRegistry metrics) {
-        this.jdbc = jdbc;
+        this.store = store;
         this.operations = operations;
         this.executor = executor;
         this.delayed = delayed;
@@ -1870,17 +1863,7 @@ class MessagingOutboxPublisher {
 
     @Scheduled(fixedDelay = "1h")
     void removeOldPublications() {
-        jdbc.execute(connection -> {
-            try (var statement = connection.prepareStatement("""
-                    DELETE FROM user_service.messaging_event_outbox event
-                    USING (SELECT user_id, revision FROM user_service.messaging_event_outbox
-                           WHERE published_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                           ORDER BY published_at LIMIT 10000) expired
-                    WHERE event.user_id = expired.user_id AND event.revision = expired.revision
-                    """)) {
-                return statement.executeUpdate();
-            }
-        });
+        store.deleteOldPublications();
     }
 
     record Pending(UUID userId, long revision, boolean invalidateHistory, @Nullable UUID conversationId) {}
@@ -1959,6 +1942,7 @@ class MessagingNoticePublisher {
             """;
 
     private final JdbcOperations jdbc;
+    private final ConversationRepository store;
     private final MessagingActivity activity;
     private final MessagingNoticeEligibility eligibility;
     private final MessagingRedisSignals signals;
@@ -1970,10 +1954,11 @@ class MessagingNoticePublisher {
     private final AtomicBoolean graceScheduled = new AtomicBoolean();
     private final ExecutorService executor;
 
-    MessagingNoticePublisher(JdbcOperations jdbc, MessagingActivity activity, MessagingNoticeEligibility eligibility,
+    MessagingNoticePublisher(JdbcOperations jdbc, ConversationRepository store, MessagingActivity activity, MessagingNoticeEligibility eligibility,
                             MessagingRedisSignals signals, MessagingPushDispatcher push, TaskScheduler scheduler,
                             MeterRegistry metrics, @Named(TaskExecutors.VIRTUAL) ExecutorService executor) {
         this.jdbc = jdbc;
+        this.store = store;
         this.activity = activity;
         this.eligibility = eligibility;
         this.signals = signals;
@@ -2067,17 +2052,7 @@ class MessagingNoticePublisher {
     }
 
     private void postponeForPushGrace(Job job) {
-        jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    UPDATE user_service.messaging_interruption_outbox
-                       SET claimed_until = created_at + INTERVAL '2 seconds'
-                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
-                    """)) {
-                stmt.setObject(1, job.messageId());
-                stmt.setObject(2, job.claimId());
-                return stmt.executeUpdate();
-            }
-        });
+        if (store.postponeNotice(job.messageId(), job.claimId()) != 1) return;
         if (graceScheduled.compareAndSet(false, true)) {
             try {
                 scheduler.schedule(Duration.ofSeconds(2), (Runnable) () -> {
@@ -2092,18 +2067,7 @@ class MessagingNoticePublisher {
 
     @Scheduled(fixedDelay = "1h")
     void retain() {
-        jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    DELETE FROM user_service.messaging_interruption_outbox
-                    WHERE message_id IN (
-                        SELECT message_id FROM user_service.messaging_interruption_outbox
-                        WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                        ORDER BY created_at LIMIT 10000
-                    )
-                    """)) {
-                return stmt.executeUpdate();
-            }
-        });
+        store.deleteOldNotices();
     }
 
     private Optional<Job> claim() {
@@ -2121,16 +2085,7 @@ class MessagingNoticePublisher {
     }
 
     private boolean finish(Job job) {
-        return jdbc.execute(connection -> {
-            try (var stmt = connection.prepareStatement("""
-                    UPDATE user_service.messaging_interruption_outbox SET finished_at = CURRENT_TIMESTAMP
-                     WHERE message_id = ? AND claim_id = ? AND finished_at IS NULL
-                    """)) {
-                stmt.setObject(1, job.messageId());
-                stmt.setObject(2, job.claimId());
-                return stmt.executeUpdate() == 1;
-            }
-        });
+        return store.finishNotice(job.messageId(), job.claimId()) == 1;
     }
 
     private record Job(UUID messageId, UUID userId, MessagingNotice.Kind kind, UUID claimId, boolean pushReady, long ageMs) {}

@@ -8,6 +8,8 @@ import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Id;
 import io.micronaut.data.annotation.MappedEntity;
+import io.micronaut.data.annotation.TypeDef;
+import io.micronaut.data.model.DataType;
 import io.micronaut.serde.annotation.Serdeable;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -22,7 +24,8 @@ import java.util.UUID;
 public final class MessagingModels {
     private MessagingModels() {}
 
-    public record VoiceMedia(byte[] bytes, String mediaType) {}
+    @Introspected
+    public record VoiceMedia(@TypeDef(type = DataType.BYTE_ARRAY) byte[] bytes, String mediaType) {}
 
     @MappedEntity(value = "conversation", schema = UserConstants.SCHEMA)
     public record Conversation(
