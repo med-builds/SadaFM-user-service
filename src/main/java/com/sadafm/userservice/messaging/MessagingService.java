@@ -926,7 +926,7 @@ public class MessagingService {
 
     @Transactional
     public EditChatMessageResponse edit(UUID actor, UUID conversation, UUID message, EditChatMessageRequest request) {
-        lockActiveConversation(actor, conversation);
+        UUID peer = lockActiveConversation(actor, conversation);
         var target = findTarget(actor, conversation, message);
         if (!actor.equals(target.senderId()) || target.hidden() || target.deleted()) throw notFound();
         Instant now = clock.instant();
@@ -959,7 +959,7 @@ public class MessagingService {
 
     @Transactional
     public void deleteForEveryone(UUID actor, UUID conversation, UUID message) {
-        lockActiveConversation(actor, conversation);
+        UUID peer = lockActiveConversation(actor, conversation);
         var target = findTarget(actor, conversation, message);
         if (!actor.equals(target.senderId())) throw notFound();
         if (target.deleted()) return;
