@@ -34,7 +34,7 @@ public class MessageWriteStore {
         return jdbc.execute(connection -> {
             try (var statement = connection.prepareStatement("""
                     WITH locked_thread AS (
-                        SELECT id, next_sequence FROM user_service.conversation
+                        SELECT id, next_sequence, status FROM user_service.conversation
                         WHERE id = ? FOR NO KEY UPDATE
                     ), inserted AS (
                         INSERT INTO user_service.message AS message
@@ -61,6 +61,24 @@ public class MessageWriteStore {
                         FROM inserted message JOIN advanced ON advanced.id = message.conversation_id
                         WHERE member.conversation_id = message.conversation_id AND member.user_id IN (message.sender_id, ?)
                         RETURNING member.user_id, member.unread_count
+                    ), revisions AS (
+                        INSERT INTO user_service.messaging_sync_revision AS sync (user_id, revision)
+                        SELECT user_id, 1 FROM updated_members ORDER BY user_id
+                        ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
+                        RETURNING user_id, revision
+                    ), events AS (
+                        INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
+                        SELECT revisions.user_id, revisions.revision,
+                               CASE WHEN locked_thread.status = 'PENDING' THEN 'REQUEST_CREATED' ELSE 'MESSAGE_CREATED' END,
+                               CASE WHEN locked_thread.status = 'ACTIVE' THEN message.conversation_id END
+                        FROM revisions CROSS JOIN inserted message CROSS JOIN locked_thread
+                    ), notice AS (
+                        INSERT INTO user_service.messaging_interruption_outbox (message_id, user_id, kind)
+                        SELECT message.id, member.user_id,
+                               CASE WHEN locked_thread.status = 'PENDING' THEN 'REQUEST' ELSE 'MESSAGE' END
+                        FROM inserted message CROSS JOIN locked_thread CROSS JOIN updated_members member
+                        WHERE member.user_id <> message.sender_id
+                        ON CONFLICT (message_id) DO NOTHING
                     )
                     SELECT
                     """ + MessageSql.PROJECTION + """

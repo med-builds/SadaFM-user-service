@@ -534,8 +534,7 @@ public class ConversationService {
                         : ProblemType.MESSAGE_ID_CONFLICT.because("Client message ID was already used"));
         var message = appended.message();
         if (bytes != null) writes.saveVoice(message.id(), bytes, body.mediaType());
-        sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
-                : MessagingSync.Kind.MESSAGE_CREATED, conversation.id(), message.id(), senderId, recipientId);
+        sync.messagePersisted();
         var inboxUpdate = status == ConversationStatus.ACTIVE
                 ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), appended.senderUnread()) : null;
         // No other transaction can have reacted to a message that has not committed yet.
