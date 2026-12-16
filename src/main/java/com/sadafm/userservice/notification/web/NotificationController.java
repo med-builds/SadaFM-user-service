@@ -133,7 +133,8 @@ class NotificationController {
     }
 
     @Get(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM)
-    Flux<Event<?>> stream(@CurrentUser UUID userId, @Nullable @Header("Last-Event-ID") String lastEventId) {
+    Flux<Event<?>> stream(@CurrentUser UUID userId, @Nullable @Header("Last-Event-ID") String lastEventId,
+                          @QueryValue(defaultValue = "false") boolean messagingScope) {
         return Flux.defer(() -> {
             Sinks.Many<Event<?>> sink = streamRegistry.register(userId);
             Set<UUID> replayedIds = ConcurrentHashMap.newKeySet();
@@ -163,7 +164,8 @@ class NotificationController {
 
             Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
                     .flatMap(source -> Flux.merge(
-                                    source.liveRevisions(userId).map(value -> new RefreshHint(value.value(), true, value.invalidateHistory())),
+                                    source.liveRevisions(userId).map(value ->
+                                            new RefreshHint(value.value(), true, value.invalidateHistory(), value.conversationId())),
                                     revisionSnapshots.revisions(source, userId)
                                             .map(value -> new RefreshHint(value, false, false)))
                             .scan(new RefreshHint(-1, false, false), RefreshHint::advance)
@@ -173,7 +175,12 @@ class NotificationController {
                                 var event = Event.of(Long.toString(hint.revision())).name(source.eventName());
                                 // Keep the version frame compatible with older clients; only live hints can
                                 // trigger chat announcements. Periodic/initial reconciliation stays silent.
-                                return hint.live() ? event.comment(hint.invalidateHistory() ? "live history" : "live") : event;
+                                if (!hint.live()) return event;
+                                if (hint.invalidateHistory()) return event.comment("live history");
+                                if (messagingScope && hint.conversationId() != null) {
+                                    return event.comment("live chat " + hint.conversationId());
+                                }
+                                return event.comment("live");
                             }));
 
             // The hint deliberately carries no notification cursor or message content.
@@ -204,7 +211,11 @@ class NotificationController {
         }
         notifications.removePushDeviceToken(userId, targetToken);
     }
-    record RefreshHint(long revision, boolean live, boolean invalidateHistory) {
+    record RefreshHint(long revision, boolean live, boolean invalidateHistory, @Nullable UUID conversationId) {
+        RefreshHint(long revision, boolean live, boolean invalidateHistory) {
+            this(revision, live, invalidateHistory, null);
+        }
+
         RefreshHint advance(RefreshHint next) {
             if (next.revision <= revision) return this;
             // Redis hints are best-effort. A later hint can overtake a dropped or delayed invalidation;

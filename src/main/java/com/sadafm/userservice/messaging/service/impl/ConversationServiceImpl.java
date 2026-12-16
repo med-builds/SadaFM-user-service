@@ -532,7 +532,7 @@ class ConversationServiceImpl implements ConversationService {
         long senderUnread = store.updateMemberActivity(conversation.id(), senderId, recipientId, createdAt,
                 status == ConversationStatus.ACTIVE);
         sync.messageCreated(status == ConversationStatus.PENDING ? MessagingSync.Kind.REQUEST_CREATED
-                : MessagingSync.Kind.MESSAGE_CREATED, message.id(), senderId, recipientId);
+                : MessagingSync.Kind.MESSAGE_CREATED, conversation.id(), message.id(), senderId, recipientId);
         var inboxUpdate = status == ConversationStatus.ACTIVE
                 ? new ConversationMessageResponse.InboxUpdate(message.createdAt(), senderUnread) : null;
         // No other transaction can have reacted to a message that has not committed yet.

@@ -4,6 +4,7 @@ import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventPublisher;
+import io.micronaut.core.annotation.Nullable;
 import reactor.core.publisher.Flux;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.transaction.TransactionDefinition;
@@ -32,6 +33,10 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
     @Override
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
     public void changed(Kind kind, UUID... recipients) {
+        enqueue(kind, null, recipients);
+    }
+
+    private void enqueue(Kind kind, @Nullable UUID conversationId, UUID... recipients) {
         if (recipients.length == 0) return;
         jdbc.execute(connection -> {
             var ids = connection.createArrayOf("uuid", recipients);
@@ -42,11 +47,12 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
                         ON CONFLICT (user_id) DO UPDATE SET revision = sync.revision + 1
                         RETURNING user_id, revision
                     )
-                    INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind)
-                    SELECT user_id, revision, ? FROM changed
+                    INSERT INTO user_service.messaging_event_outbox (user_id, revision, kind, conversation_id)
+                    SELECT user_id, revision, ?, ? FROM changed
                     """)) {
                 statement.setArray(1, ids);
                 statement.setString(2, kind.name());
+                statement.setObject(3, conversationId);
                 return statement.executeUpdate();
             } finally {
                 ids.free();
@@ -57,7 +63,7 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
 
     @Override
     @Transactional(propagation = TransactionDefinition.Propagation.MANDATORY)
-    public void messageCreated(Kind kind, UUID messageId, UUID senderId, UUID recipientId) {
+    public void messageCreated(Kind kind, UUID conversationId, UUID messageId, UUID senderId, UUID recipientId) {
         jdbc.execute(connection -> {
             try (var stmt = connection.prepareStatement("""
                     INSERT INTO user_service.messaging_interruption_outbox (message_id, user_id, kind)
@@ -70,7 +76,7 @@ class MessagingSyncImpl implements MessagingSync, UserStreamRefresh {
                 return stmt.executeUpdate();
             }
         });
-        changed(kind, senderId, recipientId);
+        enqueue(kind, kind == Kind.MESSAGE_CREATED ? conversationId : null, senderId, recipientId);
         noticePublisher.publishEvent(new MessagingNoticeOutboxWake());
     }
 

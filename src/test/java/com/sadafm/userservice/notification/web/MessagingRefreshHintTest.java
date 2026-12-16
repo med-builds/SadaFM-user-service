@@ -3,9 +3,23 @@ package com.sadafm.userservice.notification.web;
 import com.sadafm.userservice.notification.web.NotificationController.RefreshHint;
 import org.junit.jupiter.api.Test;
 
+import java.util.UUID;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessagingRefreshHintTest {
+    @Test
+    void scopeIsOnlyKeptWhenALiveRevisionIsContiguous() {
+        var destination = UUID.randomUUID();
+        var baseline = new RefreshHint(8, false, false);
+        var contiguous = new RefreshHint(9, true, false, destination);
+        assertSame(contiguous, baseline.advance(contiguous));
+        var gap = baseline.advance(new RefreshHint(10, true, false, destination));
+        assertFalse(gap.live());
+        assertNull(gap.conversationId());
+        assertSame(gap, gap.advance(contiguous));
+    }
+
     @Test
     void liveGapDoesNotLosePriorDeletionOrEditInvalidation() {
         var baseline = new RefreshHint(8, false, false);
