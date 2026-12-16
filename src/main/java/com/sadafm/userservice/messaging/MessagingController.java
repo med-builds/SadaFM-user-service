@@ -16,6 +16,7 @@ import com.sadafm.userservice.messaging.MessagingModels.MessagingPrivacyResponse
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestResponse;
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
@@ -114,6 +115,14 @@ class MessagingController {
             @QueryValue(defaultValue = "false") boolean unreadOnly,
             @Nullable @QueryValue @Size(max = 80) String query) {
         return HttpResponse.ok(conversations.bootstrap(userId, size, unreadOnly, query == null ? "" : query));
+    }
+
+    /** Idempotent recovery for a text SEND whose socket acknowledgement was unavailable. */
+    @Post("/conversations/{conversationId}/messages")
+    HttpResponse<ConversationMessageResponse> sendText(
+            @CurrentUser UUID userId, @PathVariable UUID conversationId,
+            @Body @Valid SendMessageRequest request) {
+        return admission.sendText(userId, conversationId, request);
     }
 
     @Get("/conversations/unread-summary")
