@@ -4,19 +4,14 @@ import com.sadafm.userservice.messaging.dto.ConversationMuteResponse;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import com.sadafm.userservice.messaging.dto.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.config.MessagingConstants;
-import com.sadafm.userservice.messaging.dto.AdvanceConversationReadRequest;
 import com.sadafm.userservice.messaging.dto.ChatMessageHistoryResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageUpdatesResponse;
 import com.sadafm.userservice.messaging.dto.ChatMessageContextResponse;
 import com.sadafm.userservice.messaging.dto.ConversationInboxResponse;
 import com.sadafm.userservice.messaging.dto.ConversationDetailsResponse;
-import com.sadafm.userservice.messaging.dto.ConversationMessageResponse;
-import com.sadafm.userservice.messaging.dto.ConversationReadResponse;
-import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.MessagingPrivacyResponse;
 import com.sadafm.userservice.messaging.dto.UpdateMessagingPrivacyRequest;
 import com.sadafm.userservice.messaging.dto.ReportMessageRequest;
-import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.service.ConversationService;
 import com.sadafm.userservice.shared.security.CurrentUser;
 import io.micronaut.context.annotation.Requires;
@@ -52,7 +47,6 @@ import java.util.UUID;
 class ConversationController {
 
     private final ConversationService conversations;
-    private final MessageSendAdmission admission;
 
     @Get
     HttpResponse<ConversationInboxResponse> inbox(
@@ -99,21 +93,6 @@ class ConversationController {
         return HttpResponse.noContent();
     }
 
-    @Post
-    HttpResponse<ConversationMessageResponse> start(
-            @CurrentUser UUID userId,
-            @Body @Valid StartConversationRequest request) {
-        return admission.startText(userId, request);
-    }
-
-    @Post("/{conversationId}/messages")
-    HttpResponse<ConversationMessageResponse> send(
-            @CurrentUser UUID userId,
-            @PathVariable UUID conversationId,
-            @Body @Valid SendMessageRequest request) {
-        return admission.sendText(userId, conversationId, request);
-    }
-
     @Get("/{conversationId}/messages")
     HttpResponse<ChatMessageHistoryResponse> history(
             @CurrentUser UUID userId,
@@ -147,13 +126,4 @@ class ConversationController {
         return HttpResponse.noContent();
     }
 
-    @Put("/{conversationId}/read")
-    HttpResponse<ConversationReadResponse> advanceRead(
-            @CurrentUser UUID userId,
-            @PathVariable UUID conversationId,
-            @Body @Valid AdvanceConversationReadRequest request) {
-        return HttpResponse.ok(conversations.advanceRead(userId, conversationId, request));
-    }
 }
-
-

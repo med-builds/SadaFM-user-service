@@ -8,14 +8,9 @@ import io.micronaut.http.HttpStatus;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,83 +44,35 @@ class MessagingNoticeApiTest extends ApiTestBase {
         lease(hidden, true);
         lease(hidden, false);
 
-        var endpoint = "/api/v1/notifications/stream";
-        var auth = withDpop(HttpRequest.GET(endpoint), "notice_recipient");
-        try (var client = HttpClient.newHttpClient(); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var stream = client.send(java.net.http.HttpRequest.newBuilder(URI.create(baseUrl() + endpoint))
-                    .header("Accept", "text/event-stream")
-                    .header("Authorization", auth.getHeaders().get("Authorization"))
-                    .header("DPoP", auth.getHeaders().get("DPoP"))
-                    .timeout(Duration.ofSeconds(8)).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
-            assertEquals(200, stream.statusCode());
-            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(stream.body()))) {
-                assertTrue(executor.submit(reader::readLine).get(4, TimeUnit.SECONDS).contains("connected"));
-                // Allow the initial snapshot to finish before publishing the fresh message.
-                assertTrue(executor.submit(() -> {
-                    boolean refresh = false;
-                    boolean live = false;
-                    for (String line; (line = reader.readLine()) != null;) {
-                        if (line.isEmpty()) {
-                            if (refresh && !live) return true;
-                            refresh = live = false;
-                        } else if (line.startsWith("event:")) {
-                            refresh = line.substring(6).trim().equals("messaging.refresh");
-                        } else if (line.startsWith(":")) {
-                            live = line.substring(1).trim().startsWith("live");
-                        }
-                    }
-                    return false;
-                }).get(5, TimeUnit.SECONDS));
-                var body = Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Secret text");
-                var started = post(CHAT, "notice_sender", body);
-                var message = (Map<?, ?>) started.get("message");
-                var messageId = UUID.fromString((String) message.get("id"));
-                String notice = executor.submit(() -> {
-                    boolean inNotice = false;
-                    boolean markedLive = false;
-                    boolean inRefresh = false;
-                    boolean sawLiveRefresh = false;
-                    String noticeData = "";
-                    for (String line; (line = reader.readLine()) != null;) {
-                        if (line.isEmpty()) {
-                            sawLiveRefresh |= inRefresh && markedLive;
-                            inNotice = inRefresh = markedLive = false;
-                            if (!noticeData.isEmpty() && sawLiveRefresh) return noticeData;
-                        } else if (line.startsWith(":") && line.substring(1).trim().startsWith("live")) {
-                            markedLive = true;
-                        } else if (line.startsWith("event:")) {
-                            var event = line.substring(6).trim();
-                            inNotice = event.equals("messaging.notice");
-                            inRefresh = event.equals("messaging.refresh");
-                        } else if (inNotice && line.startsWith("id:")) {
-                            fail("Ephemeral event must not modify the replay cursor");
-                        } else if (inNotice && line.startsWith("data:")) {
-                            noticeData = line;
-                        }
-                    }
-                    return "";
-                }).get(8, TimeUnit.SECONDS);
-                assertTrue(notice.contains(messageId.toString()));
-                assertTrue(notice.contains("REQUEST"));
-                assertFalse(notice.contains("Secret text"));
-                assertFalse(notice.contains("notice_sender"));
-                assertTrue(eligibility.eligible(id("notice_sender"), messageId).isEmpty());
-                assertEquals(initialAlerts, alertUnreadCount());
+        try (var client = HttpClient.newHttpClient();
+             var recipient = connectSocket(client, "notice_recipient")) {
+            var body = Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Secret text");
+            var started = startChat("notice_sender", body);
+            var message = (Map<?, ?>) started.get("message");
+            var messageId = UUID.fromString((String) message.get("id"));
+            var event = recipient.next(frame -> "notice".equals(frame.get("type")));
+            var data = (Map<?, ?>) event.get("body");
+            assertTrue(data.toString().contains(messageId.toString()));
+            assertTrue(data.toString().contains("REQUEST"));
+            assertFalse(data.toString().contains("Secret text"));
+            assertFalse(data.toString().contains("notice_sender"));
+            assertFalse(event.containsKey("revision"));
+            assertTrue(eligibility.eligible(id("notice_sender"), messageId).isEmpty());
+            assertEquals(initialAlerts, alertUnreadCount());
 
-                // A retry preserves the event identity and leaves just one outbox row.
-                assertEquals(messageId.toString(), ((Map<?, ?>) post(CHAT, "notice_sender", body).get("message")).get("id"));
-                assertEquals(1L, jdbc.execute(c -> {
-                    try (var stmt = c.prepareStatement("""
-                            SELECT count(*) FROM user_service.messaging_interruption_outbox WHERE message_id = ?
-                            """)) {
-                        stmt.setObject(1, messageId);
-                        try (var rows = stmt.executeQuery()) {
-                            rows.next();
-                            return rows.getLong(1);
-                        }
+            // A retry preserves the event identity and leaves just one outbox row.
+            assertEquals(messageId.toString(), ((Map<?, ?>) startChat("notice_sender", body).get("message")).get("id"));
+            assertEquals(1L, jdbc.execute(c -> {
+                try (var stmt = c.prepareStatement("""
+                        SELECT count(*) FROM user_service.messaging_interruption_outbox WHERE message_id = ?
+                        """)) {
+                    stmt.setObject(1, messageId);
+                    try (var rows = stmt.executeQuery()) {
+                        rows.next();
+                        return rows.getLong(1);
                     }
-                }).longValue());
-            }
+                }
+            }).longValue());
         }
     }
 
@@ -135,7 +82,7 @@ class MessagingNoticeApiTest extends ApiTestBase {
         register("notice_recipient");
         assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/privacy",
                 Map.of("contactPolicy", "ALLOW_REQUESTS")), "notice_recipient").getStatus());
-        var started = post(CHAT, "notice_sender",
+        var started = startChat("notice_sender",
                 Map.of("recipientId", id("notice_recipient"), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var message = (Map<?, ?>) started.get("message");
         var messageId = UUID.fromString((String) message.get("id"));
@@ -178,8 +125,7 @@ class MessagingNoticeApiTest extends ApiTestBase {
     }
 
     private void lease(UUID clientId, boolean foreground) {
-        assertEquals(HttpStatus.NO_CONTENT, sendWithDpop(HttpRequest.PUT(CHAT + "/notification-activity",
-                Map.of("clientId", clientId, "foreground", foreground, "surface", "OTHER", "voice", "NONE")),
-                "notice_recipient").getStatus());
+        assertEquals(HttpStatus.OK, socketResponse("notice_recipient", "ACTIVITY", null, "activity",
+                Map.of("clientId", clientId, "foreground", foreground, "surface", "OTHER", "voice", "NONE")).getStatus());
     }
 }

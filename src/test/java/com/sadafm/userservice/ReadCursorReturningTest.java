@@ -5,7 +5,7 @@ import com.sadafm.userservice.messaging.dto.SendMessageRequest;
 import com.sadafm.userservice.messaging.dto.StartConversationRequest;
 import com.sadafm.userservice.messaging.repository.ConversationStore;
 import com.sadafm.userservice.messaging.service.ConversationService;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
+import com.sadafm.userservice.messaging.service.MessagingSync;
 import com.sadafm.userservice.support.ApiTestBase;
 import io.micronaut.data.jdbc.runtime.JdbcOperations;
 import io.micronaut.http.HttpRequest;
@@ -13,7 +13,6 @@ import io.micronaut.http.HttpStatus;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -26,7 +25,7 @@ class ReadCursorReturningTest extends ApiTestBase {
     @Inject ConversationService conversations;
     @Inject ConversationStore store;
     @Inject JdbcOperations jdbc;
-    @Inject List<UserStreamRefresh> streams;
+    @Inject MessagingSync sync;
 
     @Override
     public Map<String, String> getProperties() {
@@ -66,16 +65,14 @@ class ReadCursorReturningTest extends ApiTestBase {
                 return delete.executeUpdate();
             }
         });
-        var sync = streams.stream().filter(stream -> "messaging.refresh".equals(stream.eventName()))
-                .findFirst().orElseThrow();
         long revision = sync.revision(alice);
         long peerRevision = sync.revision(bob);
         String detailsPath = "/api/v1/conversations/" + conversation;
         var peerCursor = get(detailsPath, "bob").get("lastReadSequence");
         assertNotNull(peerCursor);
-        var result = http.retrieve(withDpop(HttpRequest.PUT(detailsPath + "/read", Map.of("throughSequence", 3)), "alice"), MAP);
-        assertEquals(1L, ((Number) result.get("lastReadSequence")).longValue());
-        assertEquals(1L, ((Number) result.get("unreadCount")).longValue());
+        var result = conversations.advanceRead(alice, conversation, new AdvanceConversationReadRequest(3L));
+        assertEquals(1L, result.lastReadSequence());
+        assertEquals(1L, result.unreadCount());
         assertEquals(1L, conversations.inbox(alice, 10, null, null).items().getFirst().unreadCount());
         assertEquals(revision + 1, sync.revision(alice));
         assertEquals(peerRevision, sync.revision(bob));

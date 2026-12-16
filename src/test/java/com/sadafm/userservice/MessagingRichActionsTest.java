@@ -41,15 +41,15 @@ class MessagingRichActionsTest extends ApiTestBase {
         register(OUTSIDER);
         send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), BOB);
         send(HttpRequest.PUT(CHAT + "/privacy", Map.of("contactPolicy", "ALLOW_REQUESTS")), ALICE);
-        var started = post(CHAT, ALICE,
+        var started = startChat(ALICE,
                 Map.of("recipientId", id(BOB), "clientMessageId", UUID.randomUUID(), "text", "Hello"));
         var chat = (String) started.get("conversationId");
         conversations.acceptRequest(id(BOB), UUID.fromString(chat));
         var messages = CHAT + "/" + chat + "/messages";
         var originalDraft = Map.of("clientMessageId", UUID.randomUUID(), "text", "Original phrase");
-        String original = messageId(post(messages, ALICE, originalDraft));
+        String original = messageId(sendChat(chat, ALICE, originalDraft));
         var replyDraft = Map.of("clientMessageId", UUID.randomUUID(), "text", "My reply", "replyToMessageId", original);
-        String reply = messageId(post(messages, BOB, replyDraft));
+        String reply = messageId(sendChat(chat, BOB, replyDraft));
         assertEquals("Original phrase", quote(messages, BOB, reply).get("text"));
         assertEquals(original, get(messages + "/" + original + "/context", BOB).get("anchorMessageId"));
         assertStatus(HttpStatus.NOT_FOUND, () -> get(messages + "/" + original + "/context", OUTSIDER));
@@ -59,8 +59,8 @@ class MessagingRichActionsTest extends ApiTestBase {
         patch.put("expectedEditedAt", null);
         assertNotNull(patch(messages + "/" + original, ALICE, patch).get("editedAt"));
         assertEquals("Edited phrase", quote(messages, BOB, reply).get("text"));
-        assertEquals(original, messageId(post(messages, ALICE, originalDraft)));
-        assertEquals(reply, messageId(post(messages, BOB, replyDraft)));
+        assertEquals(original, messageId(sendChat(chat, ALICE, originalDraft)));
+        assertEquals(reply, messageId(sendChat(chat, BOB, replyDraft)));
 
         var unreadBefore = get(CHAT + "/unread-summary", BOB);
         var reaction = messages + "/" + original + "/reaction";

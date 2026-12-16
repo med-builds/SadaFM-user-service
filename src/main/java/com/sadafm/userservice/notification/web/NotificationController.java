@@ -10,8 +10,6 @@ import com.sadafm.userservice.notification.service.NotificationStreamRegistry;
 import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.config.UserConstants;
 import com.sadafm.userservice.shared.security.CurrentUser;
-import com.sadafm.userservice.shared.realtime.UserStreamRefresh;
-import com.sadafm.userservice.shared.realtime.UserStreamNotice;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.model.CursoredPage;
 import io.micronaut.http.HttpStatus;
@@ -61,24 +59,16 @@ class NotificationController {
     private final NotificationStreamRegistry streamRegistry;
     private final NotificationProperties properties;
     private final Scheduler blockingScheduler;
-    private final AccountRevisionSnapshots revisionSnapshots;
-    private final List<UserStreamRefresh> refreshSources;
-    private final List<UserStreamNotice> noticeSources;
 
     NotificationController(
             NotificationService notifications,
             NotificationStreamRegistry streamRegistry,
             NotificationProperties properties,
-            List<UserStreamRefresh> refreshSources,
-            List<UserStreamNotice> noticeSources,
             @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor) {
         this.notifications = notifications;
         this.streamRegistry = streamRegistry;
         this.properties = properties;
-        this.refreshSources = List.copyOf(refreshSources);
-        this.noticeSources = List.copyOf(noticeSources);
         this.blockingScheduler = Schedulers.fromExecutor(blockingExecutor);
-        this.revisionSnapshots = new AccountRevisionSnapshots(blockingScheduler);
     }
 
     @Get
@@ -133,8 +123,7 @@ class NotificationController {
     }
 
     @Get(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM)
-    Flux<Event<?>> stream(@CurrentUser UUID userId, @Nullable @Header("Last-Event-ID") String lastEventId,
-                          @QueryValue(defaultValue = "false") boolean messagingScope) {
+    Flux<Event<?>> stream(@CurrentUser UUID userId, @Nullable @Header("Last-Event-ID") String lastEventId) {
         return Flux.defer(() -> {
             Sinks.Many<Event<?>> sink = streamRegistry.register(userId);
             Set<UUID> replayedIds = ConcurrentHashMap.newKeySet();
@@ -162,30 +151,7 @@ class NotificationController {
             Flux<Event<?>> heartbeats = Flux.interval(properties.sseHeartbeatInterval())
                     .map(_ -> Event.of("").comment("ping"));
 
-            Flux<Event<?>> refresh = Flux.fromIterable(refreshSources)
-                    .flatMap(source -> Flux.merge(
-                                    source.liveRevisions(userId).map(value ->
-                                            new RefreshHint(value.value(), true, value.invalidateHistory(), value.conversationId())),
-                                    revisionSnapshots.revisions(source, userId)
-                                            .map(value -> new RefreshHint(value, false, false)))
-                            .scan(new RefreshHint(-1, false, false), RefreshHint::advance)
-                            .skip(1)
-                            .distinctUntilChanged(RefreshHint::revision)
-                            .<Event<?>>map(hint -> {
-                                var event = Event.of(Long.toString(hint.revision())).name(source.eventName());
-                                // Keep the version frame compatible with older clients; only live hints can
-                                // trigger chat announcements. Periodic/initial reconciliation stays silent.
-                                if (!hint.live()) return event;
-                                if (hint.invalidateHistory()) return event.comment("live history");
-                                if (messagingScope && hint.conversationId() != null) {
-                                    return event.comment("live chat " + hint.conversationId());
-                                }
-                                return event.comment("live");
-                            }));
-
-            // The hint deliberately carries no notification cursor or message content.
-            Flux<Event<?>> notices = Flux.fromIterable(noticeSources).flatMap(source -> source.liveNotices(userId));
-            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats, refresh, notices)
+            return Flux.merge(replayFlux.concatWith(liveFlux), heartbeats)
                     .startWith(Event.of("").comment("connected"))
                     .doFinally(_ -> streamRegistry.unregister(userId, sink));
         }).onBackpressureBuffer(SSE_BUFFER_LIMIT);
@@ -211,21 +177,4 @@ class NotificationController {
         }
         notifications.removePushDeviceToken(userId, targetToken);
     }
-    record RefreshHint(long revision, boolean live, boolean invalidateHistory, @Nullable UUID conversationId) {
-        RefreshHint(long revision, boolean live, boolean invalidateHistory) {
-            this(revision, live, invalidateHistory, null);
-        }
-
-        RefreshHint advance(RefreshHint next) {
-            if (next.revision <= revision) return this;
-            // Redis hints are best-effort. A later hint can overtake a dropped or delayed invalidation;
-            // if we skipped a revision (or have no baseline), use the same silent reconciliation frame
-            // as a reconnect. Clients then refresh history without announcing old messages as new.
-            if (next.live && (revision < 0 || next.revision - revision > 1)) {
-                return new RefreshHint(next.revision, false, false);
-            }
-            return next;
-        }
-    }
-
 }
