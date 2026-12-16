@@ -16,8 +16,11 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Immutable messaging state, SQL projections and transport records. */
@@ -94,7 +97,7 @@ public final class MessagingModels {
         }
 
         public MessagePayload {
-            java.util.Objects.requireNonNull(kind);
+            Objects.requireNonNull(kind);
             waveform = List.copyOf(waveform);
         }
 
@@ -108,12 +111,28 @@ public final class MessagingModels {
             return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null);
         }
 
+        public static MessagePayload gifReference(String reference) {
+            return new MessagePayload(MessageKind.GIF, null, reference, null, null, null, null, null);
+        }
+
+        public static MessagePayload gif(String reference, String url, @Nullable String previewUrl,
+                                         @Nullable String altText, @Nullable GifSize gifSize,
+                                         @Nullable GifSize previewSize) {
+            return new MessagePayload(MessageKind.GIF, null, reference, url, previewUrl, altText,
+                    null, null, List.of(), gifSize, previewSize);
+        }
+
+        public static MessagePayload voice(String digest, int durationMs, String mediaType, List<Double> waveform) {
+            return new MessagePayload(MessageKind.VOICE, null, digest, null, null, null,
+                    durationMs, mediaType, waveform);
+        }
+
         public boolean matches(ChatMessageRow row, List<Double> storedWaveform, boolean exactText) {
             return kind.name().equals(row.kind()) && exactText
-                && java.util.Objects.equals(reference, row.mediaReference())
-                && java.util.Objects.equals(replyToMessageId, row.replyToMessageId())
-                && java.util.Objects.equals(durationMs, row.durationMs())
-                && java.util.Objects.equals(mediaType, row.mediaType())
+                && Objects.equals(reference, row.mediaReference())
+                && Objects.equals(replyToMessageId, row.replyToMessageId())
+                && Objects.equals(durationMs, row.durationMs())
+                && Objects.equals(mediaType, row.mediaType())
                 && waveform.equals(storedWaveform);
         }
     }
@@ -437,7 +456,7 @@ public final class MessagingModels {
         public static final int MAX_PAGE_SIZE = 50;
         public static final int MAX_PENDING_REQUESTS = DEFAULT_PAGE_SIZE;
         public static final int MAX_TEXT_LENGTH = 4000;
-        public static final java.time.Duration REQUEST_LIFETIME = java.time.Duration.ofDays(7);
+        public static final Duration REQUEST_LIFETIME = Duration.ofDays(7);
 
         private MessagingConstants() {
         }
