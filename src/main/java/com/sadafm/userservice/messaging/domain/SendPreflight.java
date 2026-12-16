@@ -1,16 +1,17 @@
 package com.sadafm.userservice.messaging.domain;
 
 import io.micronaut.core.annotation.Introspected;
+import io.micronaut.core.annotation.Nullable;
 
 import java.util.UUID;
 
-/** Advisory snapshot only; the send transaction still locks and rechecks authorization. */
+/** Unlocked admission facts; never authorizes a committed write. */
 @Introspected
-public record SendPreflight(UUID id, UUID userLow, UUID userHigh, ConversationStatus status,
-                            boolean senderActive, boolean recipientActive, MessagingContactPolicy contactPolicy,
-                            boolean mutual, boolean blocked, boolean retry) {
-
-    public ConversationRow conversation() {
-        return new ConversationRow(id, userLow, userHigh, status);
-    }
-}
+public record SendPreflight(
+        UUID recipientId,
+        ConversationStatus status,
+        @Nullable Boolean senderActive,
+        @Nullable Boolean recipientActive,
+        @Nullable MessagingContactPolicy contactPolicy,
+        boolean blocked,
+        boolean retryCandidate) {}

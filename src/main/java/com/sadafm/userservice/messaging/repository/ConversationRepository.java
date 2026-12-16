@@ -1,7 +1,6 @@
 package com.sadafm.userservice.messaging.repository;
 
 import com.sadafm.userservice.messaging.domain.ConversationMemberState;
-import com.sadafm.userservice.messaging.domain.SendPreflight;
 import com.sadafm.userservice.messaging.dto.ConversationUnreadSummaryResponse;
 import io.micronaut.core.annotation.Nullable;
 import com.sadafm.userservice.messaging.domain.ChatMessageRow;
@@ -15,6 +14,7 @@ import com.sadafm.userservice.messaging.domain.ConversationStatus;
 import com.sadafm.userservice.messaging.domain.MessageRequestRow;
 import com.sadafm.userservice.messaging.domain.MessageRequestStatus;
 import com.sadafm.userservice.messaging.domain.PendingMessageRequestRow;
+import com.sadafm.userservice.messaging.domain.SendPreflight;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
 import io.micronaut.data.model.query.builder.sql.Dialect;
@@ -103,34 +103,26 @@ interface ConversationRepository extends GenericRepository<Conversation, UUID> {
     Optional<ConversationRow> findForMember(UUID conversationId, UUID userId);
 
     @Query(value = """
-            SELECT c.id, c.user_low, c.user_high, c.status,
-                   sender.status = 'ACTIVE' AS sender_active,
-                   recipient.status = 'ACTIVE' AS recipient_active,
-                   COALESCE(policy.contact_policy, 'OFF') AS contact_policy,
-                   CASE WHEN policy.contact_policy = 'MUTUALS' THEN EXISTS (
-                       SELECT 1 FROM user_service.follows f
-                       JOIN user_service.follows reverse_follow
-                         ON reverse_follow.follower_id = f.following_id
-                        AND reverse_follow.following_id = f.follower_id
-                       WHERE f.follower_id = sender.id AND f.following_id = recipient.id
-                   ) ELSE FALSE END AS mutual,
-                   EXISTS (
-                       SELECT 1 FROM user_service.blocks b
-                       WHERE (b.blocker_id = sender.id AND b.blocked_id = recipient.id)
-                          OR (b.blocker_id = recipient.id AND b.blocked_id = sender.id)
-                   ) AS blocked,
-                   EXISTS (
-                       SELECT 1 FROM user_service.message m
-                       WHERE m.sender_id = :senderId AND m.client_message_id = :clientMessageId
-                   ) AS retry
-            FROM user_service.conversation c
-            JOIN user_service.conversation_member member
-              ON member.conversation_id = c.id AND member.user_id = :senderId
-            JOIN user_service.users sender ON sender.id = member.user_id
-            JOIN user_service.users recipient
-              ON recipient.id = CASE WHEN c.user_low = sender.id THEN c.user_high ELSE c.user_low END
-            LEFT JOIN user_service.messaging_account_policy policy ON policy.user_id = recipient.id
-            WHERE c.id = :conversationId
+            WITH pair AS (
+                SELECT thread.status, CASE WHEN thread.user_low = :senderId
+                    THEN thread.user_high ELSE thread.user_low END AS recipient_id
+                FROM user_service.conversation thread
+                JOIN user_service.conversation_member member ON member.conversation_id = thread.id
+                WHERE thread.id = :conversationId AND member.user_id = :senderId
+            )
+            SELECT pair.recipient_id, pair.status,
+                   sender.status = 'ACTIVE' AS sender_active, recipient.status = 'ACTIVE' AS recipient_active,
+                   policy.contact_policy,
+                   EXISTS (SELECT 1 FROM user_service.social_block_pairs block
+                           WHERE (block.blocker_id = :senderId AND block.blocked_id = pair.recipient_id)
+                              OR (block.blocker_id = pair.recipient_id AND block.blocked_id = :senderId)) AS blocked,
+                   EXISTS (SELECT 1 FROM user_service.message message
+                           WHERE message.sender_id = :senderId AND message.client_message_id = :clientMessageId)
+                       AS retry_candidate
+            FROM pair
+            LEFT JOIN user_service.users sender ON sender.id = :senderId
+            LEFT JOIN user_service.users recipient ON recipient.id = pair.recipient_id
+            LEFT JOIN user_service.messaging_account_policy policy ON policy.user_id = pair.recipient_id
             """, nativeQuery = true)
     Optional<SendPreflight> findSendPreflight(UUID conversationId, UUID senderId, UUID clientMessageId);
 

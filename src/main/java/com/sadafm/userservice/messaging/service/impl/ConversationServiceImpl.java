@@ -133,24 +133,27 @@ class ConversationServiceImpl implements ConversationService {
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
         var preflight = store.findSendPreflight(conversationId, senderId, clientMessageId)
                 .orElseThrow(ConversationServiceImpl::conversationNotFound);
-        ConversationRow conversation = preflight.conversation();
-        UUID recipientId = conversation.otherParticipant(senderId);
-        if (!preflight.senderActive() || !preflight.recipientActive()) {
-            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this account");
-        }
-        if (!canReceive(preflight.contactPolicy(), preflight.mutual()) || preflight.blocked()) {
-            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
-        }
-        requireMediaConversation(conversation, body);
-        if (preflight.retry()) {
-            conversation = lockMember(conversationId, senderId, recipientId);
+        UUID recipientId = preflight.recipientId();
+        requireActive(preflight.senderActive());
+        requireActive(preflight.recipientActive());
+        requireCanReceive(senderId, recipientId, preflight.contactPolicy());
+        rejectBlock(preflight.blocked());
+
+        ConversationStatus status = preflight.status();
+        requireMediaConversation(status, body);
+        if (preflight.retryCandidate()) {
+            ConversationRow conversation = lockMember(conversationId, senderId, recipientId);
             requireSendAuthorization(senderId, recipientId, true);
-            requireMediaConversation(conversation, body);
+            status = conversation.status();
+            requireMediaConversation(status, body);
             var committed = findRetriedSend(senderId, conversation, clientMessageId, body);
             if (committed.isPresent()) return new PreparedSend(recipientId, committed);
         }
-        requireOpenForSend(conversation);
-        requireVisibleReplyTarget(senderId, conversation, body);
+        requireOpenForSend(status);
+        if (body.replyToMessageId() != null
+                && !store.isMessageVisible(conversationId, senderId, body.replyToMessageId())) {
+            throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
+        }
         return new PreparedSend(recipientId, Optional.empty());
     }
 
@@ -194,9 +197,9 @@ class ConversationServiceImpl implements ConversationService {
         UUID recipientId = findMember(conversationId, senderId).otherParticipant(senderId);
         ConversationRow conversation = lockMember(conversationId, senderId, recipientId);
         requireSendAuthorization(senderId, recipientId, true);
-        requireMediaConversation(conversation, body);
+        requireMediaConversation(conversation.status(), body);
         return findRetriedSend(senderId, conversation, clientMessageId, body).orElseGet(() -> {
-            requireOpenForSend(conversation);
+            requireOpenForSend(conversation.status());
             return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
         });
     }
@@ -212,24 +215,17 @@ class ConversationServiceImpl implements ConversationService {
                 .map(message -> retryResponse(conversation, senderId, message, body));
     }
 
-    private void requireVisibleReplyTarget(UUID senderId, ConversationRow conversation, MessagePayload body) {
-        if (body.replyToMessageId() != null
-                && !store.isMessageVisible(conversation.id(), senderId, body.replyToMessageId())) {
-            throw ProblemType.CONVERSATION_NOT_FOUND.because("Message not found");
-        }
-    }
-
-    private static void requireMediaConversation(ConversationRow conversation, MessagePayload body) {
-        if (!"TEXT".equals(body.kind()) && conversation.status() != ConversationStatus.ACTIVE) {
+    private static void requireMediaConversation(ConversationStatus status, MessagePayload body) {
+        if (!"TEXT".equals(body.kind()) && status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
     }
 
-    private static void requireOpenForSend(ConversationRow conversation) {
-        if (conversation.status() == ConversationStatus.PENDING) {
+    private static void requireOpenForSend(ConversationStatus status) {
+        if (status == ConversationStatus.PENDING) {
             throw ProblemType.MESSAGE_REQUEST_PENDING.because("Accept the message request before sending more messages");
         }
-        if (conversation.status() != ConversationStatus.ACTIVE) {
+        if (status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("This conversation is closed");
         }
     }
@@ -679,13 +675,16 @@ class ConversationServiceImpl implements ConversationService {
     private void requireActiveUsers(UUID... userIds) {
         Map<UUID, Boolean> statuses = profiles.activeStatusesFromDatabase(List.of(userIds));
         for (UUID userId : userIds) {
-            Boolean active = statuses.get(userId);
-            if (active == null) {
-                throw ProblemType.USER_NOT_FOUND.because("Profile not found");
-            }
-            if (!active) {
-                throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this account");
-            }
+            requireActive(statuses.get(userId));
+        }
+    }
+
+    private static void requireActive(@Nullable Boolean active) {
+        if (active == null) {
+            throw ProblemType.USER_NOT_FOUND.because("Profile not found");
+        }
+        if (!active) {
+            throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this account");
         }
     }
 
@@ -702,22 +701,26 @@ class ConversationServiceImpl implements ConversationService {
     private void requireCanReceive(UUID senderId, UUID recipientId, boolean locked) {
         // Only the final command locks the recipient policy, serializing it with changes to that policy.
         var current = locked ? store.lockRecipientPolicy(recipientId) : store.findPolicy(recipientId);
-        var policy = current.map(MessagingAccountPolicy::contactPolicy).orElse(MessagingContactPolicy.OFF);
+        requireCanReceive(senderId, recipientId, current.map(MessagingAccountPolicy::contactPolicy).orElse(null));
+    }
+
+    private void requireCanReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
         if (!canReceive(senderId, recipientId, policy)) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
     }
 
-    private boolean canReceive(UUID senderId, UUID recipientId, MessagingContactPolicy policy) {
-        return canReceive(policy, policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(senderId, recipientId));
-    }
-
-    private static boolean canReceive(MessagingContactPolicy policy, boolean mutual) {
-        return policy == MessagingContactPolicy.ALLOW_REQUESTS || (policy == MessagingContactPolicy.MUTUALS && mutual);
+    private boolean canReceive(UUID senderId, UUID recipientId, @Nullable MessagingContactPolicy policy) {
+        return policy == MessagingContactPolicy.ALLOW_REQUESTS ||
+                (policy == MessagingContactPolicy.MUTUALS && relationships.followsBoth(senderId, recipientId));
     }
 
     private void requireNotBlocked(UUID firstUserId, UUID secondUserId) {
-        if (relationships.blockedBetween(firstUserId, secondUserId)) {
+        rejectBlock(relationships.blockedBetween(firstUserId, secondUserId));
+    }
+
+    private static void rejectBlock(boolean blocked) {
+        if (blocked) {
             throw ProblemType.MESSAGE_NOT_ALLOWED.because("Messaging is unavailable for this relationship");
         }
     }
