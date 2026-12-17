@@ -397,6 +397,35 @@ class MessagingMutationTest extends ApiTestBase {
         assertEquals(0, unread("alex"));
     }
 
+    @Test
+    void deleteConversationClearsOnlyTheCallerAndNewMessagesBringItBack() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var sent = conversations.start(alex, new StartConversationRequest(sam, UUID.randomUUID(), "Original"));
+        var id = sent.conversationId();
+        var url = BASE + "/" + id;
+        var voice = conversations.sendMedia(alex, id, UUID.randomUUID(),
+                new MessagePayload(MessageKind.VOICE, null, "test-audio", null, null, null, 2_000, "audio/webm"),
+                new byte[]{1, 2, 3}).message();
+        assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.DELETE(url), "outsider"));
+        assertEquals(2, unread("sam"));
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(url), "sam").getStatus());
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(url), "sam").getStatus());
+        assertEquals(0, unread("sam"));
+        assertTrue(conversations.inbox(sam, 20, null, null).items().isEmpty());
+        assertTrue(conversations.history(sam, id, 20, null).messages().isEmpty());
+        assertStatus(HttpStatus.NOT_FOUND, () -> send(HttpRequest.GET(path(id, voice.id()) + "/voice"), "sam"));
+        assertEquals(2, conversations.history(alex, id, 20, null).messages().size());
+        assertEquals(HttpStatus.OK, send(HttpRequest.GET(path(id, voice.id()) + "/voice"), "alex").getStatus());
+
+        conversations.send(alex, id, new SendMessageRequest(UUID.randomUUID(), "New message"));
+        assertEquals(1, unread("sam"));
+        assertEquals("New message", conversations.inbox(sam, 20, null, null).items().getFirst().lastMessagePreview());
+        assertEquals("New message", conversations.history(sam, id, 20, null).messages().getFirst().text());
+        assertEquals(1, conversations.history(sam, id, 20, null).messages().size());
+    }
+
     private void prepareUsers() {
         register("alex");
         register("sam");

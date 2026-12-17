@@ -33,6 +33,7 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Header;
 import io.micronaut.http.annotation.Part;
@@ -139,6 +140,12 @@ class MessagingController {
     HttpResponse<ConversationMuteResponse> updateMute(@CurrentUser UUID userId, @PathVariable UUID conversationId,
                                                       @Body @Valid UpdateConversationMuteRequest request) {
         return HttpResponse.ok(conversations.updateMute(userId, conversationId, request));
+    }
+
+    @Delete("/conversations/{conversationId}")
+    HttpResponse<Void> deleteConversation(@CurrentUser UUID userId, @PathVariable UUID conversationId) {
+        conversations.deleteConversationForMe(userId, conversationId);
+        return HttpResponse.noContent();
     }
 
     @Get("/conversations/{conversationId}")
@@ -249,7 +256,7 @@ class MessagingController {
     record Capabilities(boolean gif, boolean voice, int maxVoiceDurationMs, int maxVoiceBytes,
                         boolean conversationLookup, boolean inboxFilters, boolean voiceWaveform, boolean privateReplies,
                         boolean messageMutations, boolean messageReactions, boolean structuredCorrections,
-                        boolean persistentRoomInvites) {}
+                        boolean persistentRoomInvites, boolean conversationDelete) {}
 
     @Serdeable
     record GifRequest(@NotNull UUID clientMessageId,
@@ -259,7 +266,7 @@ class MessagingController {
     HttpResponse<Capabilities> capabilities() {
         return HttpResponse.ok(new Capabilities(
                 klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES,
-                true, true, true, true, true, true, true, internalAuthorization.configured()));
+                true, true, true, true, true, true, true, internalAuthorization.configured(), true));
     }
 
     @Post("/conversations/{conversationId}/messages/gif")

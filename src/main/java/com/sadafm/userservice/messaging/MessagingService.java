@@ -400,6 +400,17 @@ public class MessagingService {
         return ProblemType.CONVERSATION_NOT_FOUND.because("Conversation not found");
     }
 
+    /** Clear the actor's history without changing what the other participant can see. */
+    @Transactional
+    public void deleteConversationForMe(UUID userId, UUID conversationId) {
+        if (lockedAccess(userId, conversationId).status() != ConversationStatus.ACTIVE) {
+            throw conversationNotFound();
+        }
+        if (store.clearForMember(conversationId, userId) != 0) {
+            sync.changed(MessagingSync.Kind.RESTRICTION_CHANGED, userId);
+        }
+    }
+
     public ConversationInboxResponse inbox(UUID userId, int size,
                                            @Nullable Instant beforeActivityAt,
                                            @Nullable UUID beforeConversationId) {

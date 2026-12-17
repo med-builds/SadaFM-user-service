@@ -115,6 +115,7 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                 LIMIT 1
             ) preview ON TRUE
             WHERE member.user_id = :userId AND c.status NOT IN ('PENDING', 'RESTRICTED')
+              AND (member.cleared_before_sequence = 0 OR c.next_sequence - 1 > member.cleared_before_sequence)
               AND EXISTS (SELECT 1 FROM user_service.users peer
                           WHERE peer.id = other.user_id AND peer.status = 'ACTIVE'
                             AND (:query = '' OR strpos(lower(peer.display_name), lower(:query)) > 0))
@@ -123,6 +124,17 @@ public interface ConversationRepository extends GenericRepository<Conversation, 
                               WHERE (block.blocker_id = :userId AND block.blocked_id = other.user_id)
                                  OR (block.blocked_id = :userId AND block.blocker_id = other.user_id))
             """;
+
+    @Query(value = """
+            UPDATE user_service.conversation_member member
+            SET cleared_before_sequence = c.next_sequence - 1,
+                last_read_sequence = GREATEST(member.last_read_sequence, c.next_sequence - 1),
+                unread_count = 0
+            FROM user_service.conversation c
+            WHERE member.conversation_id = c.id AND c.id = :conversationId AND member.user_id = :userId
+              AND c.status = 'ACTIVE' AND c.next_sequence - 1 > member.cleared_before_sequence
+            """, nativeQuery = true)
+    int clearForMember(UUID conversationId, UUID userId);
 
     @Query(value = """
             INSERT INTO user_service.conversation (id, user_low, user_high, status, next_sequence, created_at, updated_at)
