@@ -179,6 +179,16 @@ class NotificationServiceSecurityTest {
 
         NotificationPreferences preferences = new NotificationPreferences() {
             @Override
+            public boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences) {
+                throw new AssertionError("This test exercises notification dispatch only");
+            }
+
+            @Override
+            public List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients) {
+                throw new AssertionError("This test exercises notification dispatch only");
+            }
+
+            @Override
             public List<UUID> hostLiveRecipients(UUID actorId) {
                 return List.of();
             }

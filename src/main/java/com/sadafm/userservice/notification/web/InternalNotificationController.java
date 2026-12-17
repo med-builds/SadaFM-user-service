@@ -5,6 +5,8 @@ import com.sadafm.userservice.notification.dto.DispatchNotificationResponse;
 import com.sadafm.userservice.notification.dto.InternalDispatchNotificationRequest;
 import com.sadafm.userservice.notification.service.NotificationService;
 import com.sadafm.userservice.preferences.service.PresencePreferences;
+import com.sadafm.userservice.preferences.service.NotificationPreferences;
+import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.annotation.Body;
@@ -38,6 +40,19 @@ class InternalNotificationController {
     private final NotificationService notifications;
     private final InternalServiceAuthorization authorization;
     private final PresencePreferences presencePreferences;
+    private final NotificationPreferences preferences;
+
+    @Serdeable.Deserializable
+    record RoomInviteCandidates(@NotNull UUID actorId, @NotNull UUID roomId,
+                                @NotNull @Size(max = 100) List<@NotNull UUID> recipientIds) {}
+
+    @Post("/room-invite-candidates")
+    HttpResponse<List<UUID>> roomInviteCandidates(
+            @Nullable @Header("X-Internal-Service-Secret") String secret,
+            @Body @Valid RoomInviteCandidates request) {
+        if (!authorization.authorized(secret)) return HttpResponse.unauthorized();
+        return HttpResponse.ok(preferences.roomInviteCandidates(request.actorId(), request.roomId(), request.recipientIds()));
+    }
 
     @Post("/presence-visibility")
     HttpResponse<List<UUID>> visibleUsers(

@@ -155,6 +155,7 @@ public class MessagingService {
     private final MessagingSync sync;
     private final VoiceWaveform waveformCodec;
     private final MessagingNoticeEligibility eligibility;
+    private final NotificationPreferences preferences;
     private static final long EDIT_WINDOW_MINUTES = 15;
 
     public MessagingPrivacyResponse privacy(UUID userId) {
@@ -207,6 +208,7 @@ public class MessagingService {
     public Optional<PreparedSend> prepareInvitation(RoomInvitationRequest request) {
         var prepared = prepareSend(request.senderId(), request.conversationId(), request.clientMessageId(),
                 MessagePayload.roomInvitation(request.invitation()), request.targetUserId());
+        if (prepared.committed().isEmpty()) requireRoomInviteAccess(request.senderId(), request.targetUserId(), false);
         return prepared.committed().isEmpty()
                 && messages.hasRoomInvitation(request.targetUserId(), request.invitation().roomId())
                 ? Optional.empty() : Optional.of(prepared);
@@ -287,11 +289,19 @@ public class MessagingService {
         }
         requireOpenForSend(current.status());
         // Claim and persist together; any failure rolls back the claim along with the message.
-        if (body.invitation() != null
-                && messages.claimRoomInvitation(recipientId, body.invitation().roomId()) == 0) {
-            return Optional.empty();
+        if (body.invitation() != null) {
+            requireRoomInviteAccess(senderId, recipientId, true);
+            if (messages.claimRoomInvitation(recipientId, body.invitation().roomId()) == 0) {
+                return Optional.empty();
+            }
         }
         return Optional.of(sendNewMessage(senderId, conversation, clientMessageId, body, bytes));
+    }
+
+    private void requireRoomInviteAccess(UUID senderId, UUID recipientId, boolean lockPreferences) {
+        if (!preferences.allowsRoomInvitation(recipientId, senderId, lockPreferences)) {
+            throw ProblemType.ROOM_INVITATION_UNAVAILABLE.because("Can't invite this person");
+        }
     }
 
     private ConversationRow lockMember(UUID conversationId, UUID actorId, UUID peer) {
@@ -1199,7 +1209,7 @@ public class MessagingService {
     @Requires(property = "sadafm.messaging.enabled", value = "true")
     public static class MessagingNoticeEligibility {
         private static final String CANDIDATE = """
-                SELECT c.id, m.sender_id, m.type, c.status
+                SELECT c.id, m.sender_id, m.type, c.status, m.content ->> 'invitedRoomId' IS NOT NULL
                   FROM user_service.message m
                   JOIN user_service.conversation c ON c.id = m.conversation_id
                   JOIN user_service.conversation_member me ON me.conversation_id = c.id AND me.user_id = ?
@@ -1244,6 +1254,10 @@ public class MessagingService {
                 var senderId = candidate.senderId();
                 var flag = candidate.kind() == MessagingNotice.Kind.REQUEST
                         ? NotificationPreferences.Kind.MESSAGE_REQUEST : NotificationPreferences.Kind.PRIVATE_MESSAGE;
+                if (candidate.roomInvitation() && notificationPreferences.filterAllowedRecipients(
+                        List.of(recipientId), NotificationPreferences.Kind.ROOM_DIRECT_INVITE, senderId).isEmpty()) {
+                    return Optional.empty();
+                }
                 return notificationPreferences.allowedMessageAppearance(recipientId, flag, senderId)
                         .map(settings -> new MessagingNotice(messageId, candidate.conversationId(), messageId,
                                 candidate.kind(), candidate.mediaType(), settings.previews(), settings.sounds()));
@@ -1259,14 +1273,15 @@ public class MessagingService {
                         if (!rows.next()) return Optional.empty();
                         return Optional.of(new Candidate(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class),
                                 MessagingNotice.MediaType.valueOf(rows.getString(3)),
-                                "PENDING".equals(rows.getString(4)) ? MessagingNotice.Kind.REQUEST : MessagingNotice.Kind.MESSAGE));
+                                "PENDING".equals(rows.getString(4)) ? MessagingNotice.Kind.REQUEST : MessagingNotice.Kind.MESSAGE,
+                                rows.getBoolean(5)));
                     }
                 }
             });
         }
 
         private record Candidate(UUID conversationId, UUID senderId, MessagingNotice.MediaType mediaType,
-                                 MessagingNotice.Kind kind) {}
+                                 MessagingNotice.Kind kind, boolean roomInvitation) {}
 
         public Optional<MessagingNotice> eligible(UUID recipientId, UUID messageId, MessagingNotice.Kind kind) {
             return eligible(recipientId, messageId).filter(notice -> notice.kind() == kind);

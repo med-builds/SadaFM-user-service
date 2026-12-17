@@ -42,6 +42,7 @@ public enum ProblemType {
     TOO_MANY_LEARNING_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many learning languages"),
     TOO_MANY_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many languages"),
     NO_LEARNING_LANGUAGE(HttpStatus.UNPROCESSABLE_ENTITY, "No learning language to match on"),
+    ROOM_INVITATION_UNAVAILABLE(HttpStatus.FORBIDDEN, "Can't invite this person"),
     INVALID_INPUT(HttpStatus.BAD_REQUEST, "Invalid input");
 
     private static final String TYPE_PREFIX = "urn:SadaFM:user:problem:";

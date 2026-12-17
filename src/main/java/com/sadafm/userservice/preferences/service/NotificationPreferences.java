@@ -21,6 +21,11 @@ public interface NotificationPreferences {
                 ? Optional.empty() : Optional.of(messageAppearance(recipient));
     }
 
+    /** Sender permission only, independent of delivery preferences. */
+    boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences);
+
+    List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients);
+
     List<UUID> hostLiveRecipients(UUID actorId);
 
     List<UUID> filterAllowedRecipients(List<UUID> recipients, Kind kind, UUID actorId);

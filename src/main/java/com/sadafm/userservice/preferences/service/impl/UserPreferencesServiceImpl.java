@@ -49,6 +49,16 @@ class UserPreferencesServiceImpl implements UserPreferencesService, Notification
     }
 
     @Override
+    public boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences) {
+        return store.allowsRoomInvitation(recipientId, actorId, lockPreferences);
+    }
+
+    @Override
+    public List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients) {
+        return store.roomInviteCandidates(actorId, roomId, recipients);
+    }
+
+    @Override
     public List<UUID> filterAllowedRecipients(List<UUID> recipients, Kind kind, UUID actorId) {
         if (recipients.isEmpty()) {
             return recipients;

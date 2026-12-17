@@ -26,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MessagingMutationTest extends ApiTestBase {
+    @Inject
+    com.sadafm.userservice.messaging.MessagingService.MessagingNoticeEligibility invitationNotices;
+
     private static final String BASE = "/api/v1/conversations";
     @Inject MessagingService conversations;
     @Inject JdbcOperations jdbc;
@@ -141,6 +144,52 @@ class MessagingMutationTest extends ApiTestBase {
         block("sam", "alex");
         payload.put("clientMessageId", UUID.randomUUID());
         assertStatus(HttpStatus.FORBIDDEN, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")));
+    }
+
+    @Test
+    void invitePrivacyIsIndependentOfDeliveryPreferencesAndPickerNeverShowsIneligiblePeople() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var outsider = id("outsider");
+        var thread = conversations.start(alex,
+                new StartConversationRequest(sam, UUID.randomUUID(), "Initial")).conversationId();
+        var room = UUID.randomUUID();
+        var endpoint = "/api/v1/notifications/internal/chat-invitations";
+        var picker = "/api/v1/notifications/internal/room-invite-candidates";
+        var prefs = "/api/v1/users/me/preferences";
+        var header = "X-Internal-Service-Secret";
+        var payload = Map.of("senderId", alex, "targetUserId", sam, "conversationId", thread,
+                "clientMessageId", UUID.randomUUID(), "invitation",
+                Map.of("roomId", room, "title", "Café", "targetLanguage", "en"));
+        var lookup = Map.of("actorId", alex, "roomId", room, "recipientIds", java.util.List.of(sam));
+        var ids = io.micronaut.core.type.Argument.listOf(UUID.class);
+        assertEquals(java.util.List.of(sam),
+                http.retrieve(HttpRequest.POST(picker, lookup).header(header, "test-current"), ids));
+
+        patch(prefs, "sam", Map.of("privacy", Map.of("allowRoomInvites", "NOBODY")));
+        assertStatus(HttpStatus.FORBIDDEN, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")));
+        assertEquals(java.util.List.of(), http.retrieve(HttpRequest.POST(picker, lookup).header(header, "test-current"), ids));
+
+        patch(prefs, "sam", Map.of("privacy", Map.of("allowRoomInvites", "FOLLOWING"),
+                "notifications", Map.of("roomDirectInvite", false)));
+        assertEquals(java.util.List.of(), http.retrieve(HttpRequest.POST(picker, lookup).header(header, "test-current"), ids));
+        var directDispatch = http.retrieve(HttpRequest.POST("/api/v1/notifications/internal/dispatch",
+                Map.of("type", "ROOM_DIRECT_INVITE", "actorId", alex, "referenceId", room,
+                        "recipientIds", java.util.List.of(sam))).header(header, "test-current"), MAP);
+        assertEquals(0, ((Number) directDispatch.get("delivered")).intValue());
+        assertEquals(false, directDispatch.get("deduplicated"));
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")).status());
+        var committed = conversations.history(sam, thread, 20, null).messages().stream()
+                .filter(m -> m.invitation() != null && room.equals(m.invitation().roomId())).findFirst().orElseThrow();
+        assertTrue(invitationNotices.eligible(sam, committed.id()).isEmpty(),
+                "turning off room alerts must not erase the card or send a private-message alert instead");
+
+        patch(prefs, "sam", Map.of("notifications", Map.of("roomDirectInvite", true)));
+        assertEquals(java.util.List.of(), http.retrieve(HttpRequest.POST(picker, lookup).header(header, "test-current"), ids));
+        assertEquals(java.util.List.of(), http.retrieve(HttpRequest.POST(picker,
+                Map.of("actorId", outsider, "roomId", UUID.randomUUID(), "recipientIds", java.util.List.of(sam)))
+                .header(header, "test-current"), ids));
     }
 
     @Test

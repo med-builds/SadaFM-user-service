@@ -55,6 +55,16 @@ public class PreferencesStore {
         return repository.hostLiveRecipients(actorId, "hostWentLive");
     }
 
+    public boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences) {
+        if (lockPreferences && repository.lockOwner(recipientId).isEmpty()) return false;
+        return repository.allowsRoomInvitation(recipientId, actorId);
+    }
+
+    public List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients) {
+        return recipients.isEmpty() ? List.of()
+                : repository.roomInviteCandidates(actorId, roomId, uuidArray(recipients), "roomDirectInvite");
+    }
+
     public List<UUID> visibleUsers(List<UUID> userIds) {
         return repository.visibleUsers(uuidArray(userIds));
     }

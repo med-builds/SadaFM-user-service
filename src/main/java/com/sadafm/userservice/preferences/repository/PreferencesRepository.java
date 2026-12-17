@@ -23,11 +23,28 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
             """, nativeQuery = true)
     List<UUID> visibleUsers(String users);
 
+    String ROOM_INVITE_ACCESS = """
+              AND CASE p.preferences->'privacy'->>'allowRoomInvites'
+                  WHEN 'NOBODY' THEN FALSE
+                  WHEN 'FOLLOWING' THEN EXISTS (
+                      SELECT 1 FROM user_service.social_follow_pairs f
+                      WHERE f.follower_id = candidate.id AND f.following_id = :actorId
+                  )
+                  ELSE TRUE END
+            """;
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1 FROM user_service.users candidate
+                LEFT JOIN user_service.user_preferences p ON p.user_id = candidate.id
+                WHERE candidate.id = :recipientId AND candidate.status = 'ACTIVE'
+            """ + ROOM_INVITE_ACCESS + ")", nativeQuery = true)
+    boolean allowsRoomInvitation(UUID recipientId, UUID actorId);
+
     String NOTIFICATION_ELIGIBILITY = """
             LEFT JOIN user_service.user_preferences p ON p.user_id = candidate.id
             CROSS JOIN LATERAL (
-                SELECT p.preferences->'notifications'->'quietHours' AS quiet,
-                       p.preferences->'privacy'->>'allowRoomInvites' AS invites
+                SELECT p.preferences->'notifications'->'quietHours' AS quiet
             ) settings
             CROSS JOIN LATERAL (
                 SELECT CAST(timezone(settings.quiet->>'timezone', CURRENT_TIMESTAMP) AS time) AS local_time,
@@ -69,15 +86,29 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
 
     @Query(value = """
             SELECT candidate.id
+            FROM user_service.users candidate
+            """ + NOTIFICATION_ELIGIBILITY + ROOM_INVITE_ACCESS + """
+              AND candidate.id = ANY(CAST(:recipients AS uuid[]))
+              AND candidate.status = 'ACTIVE' AND candidate.id <> :actorId
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_service.social_block_pairs b
+                  WHERE (b.blocker_id = :actorId AND b.blocked_id = candidate.id)
+                     OR (b.blocker_id = candidate.id AND b.blocked_id = :actorId)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_service.room_invitation_claim a
+                  WHERE a.recipient_id = candidate.id AND a.room_id = :roomId
+              )
+            """, nativeQuery = true)
+    List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, String recipients, String flag);
+
+    @Query(value = """
+            SELECT candidate.id
             FROM unnest(CAST(:recipients AS uuid[])) WITH ORDINALITY AS candidate(id, position)
             """ + NOTIFICATION_ELIGIBILITY + """
-              AND (NOT :invite OR CASE settings.invites
-                  WHEN 'NOBODY' THEN FALSE
-                  WHEN 'FOLLOWING' THEN EXISTS (
-                      SELECT 1 FROM user_service.social_follow_pairs f
-                      WHERE f.follower_id = candidate.id AND f.following_id = :actorId
-                  )
-                  ELSE TRUE END)
+              AND (NOT :invite OR (TRUE
+            """ + ROOM_INVITE_ACCESS + """
+              ))
               AND (:flag <> 'hostWentLive' OR NOT EXISTS (
                   SELECT 1 FROM user_service.social_follow_pairs f
                   WHERE f.follower_id = candidate.id AND f.following_id = :actorId
