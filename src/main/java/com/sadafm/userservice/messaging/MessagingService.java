@@ -224,7 +224,7 @@ public class MessagingService {
     @Transactional
     public ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request) {
         return sendToMember(senderId, conversationId, request.clientMessageId(),
-                MessagePayload.text(request.text()).replyingTo(request.replyToMessageId()), null);
+                request.payload(), null);
     }
 
     @Transactional
@@ -278,7 +278,7 @@ public class MessagingService {
     }
 
     private static void requireMediaConversation(ConversationStatus status, MessagePayload body) {
-        if (body.kind() != MessageKind.TEXT && status != ConversationStatus.ACTIVE) {
+        if ((body.kind() != MessageKind.TEXT || body.correction() != null) && status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
     }
@@ -677,6 +677,10 @@ public class MessagingService {
         MessageQuoteRow quote = body.replyToMessageId() == null ? null
                 : messages.findQuote(conversation.id(), senderId, body.replyToMessageId())
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
+        if (body.correction() != null && (quote == null || senderId.equals(quote.senderId())
+                || !MessageKind.TEXT.name().equals(quote.kind()))) {
+            throw ProblemType.INVALID_INPUT.because("Correction requires a received text message");
+        }
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
         var appended = writes.appendMessage(conversation.id(), senderId, recipientId,
@@ -897,7 +901,7 @@ public class MessagingService {
                         message.previewUrl(), message.altText(), message.gifWidth(), message.gifHeight(),
                         message.previewWidth(), message.previewHeight()),
                 message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
-                        waveformCodec.parse(message.waveformJson())), reply, reactions);
+                        waveformCodec.parse(message.waveformJson())), reply, reactions, message.correction());
     }
 
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {
@@ -977,7 +981,7 @@ public class MessagingService {
     }
 
     private static boolean canEdit(MessageMutationTarget target, Instant now) {
-        return !target.deleted() && "TEXT".equals(target.kind())
+        return !target.deleted() && !target.correction() && "TEXT".equals(target.kind())
                 && now.isBefore(target.createdAt().plus(EDIT_WINDOW_MINUTES, ChronoUnit.MINUTES));
     }
 
@@ -1380,7 +1384,7 @@ final class MessageSendAdmission {
     }
 
     HttpResponse<ConversationMessageResponse> sendText(UUID userId, UUID conversationId, SendMessageRequest request) {
-        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
+        var body = request.payload();
         return send(userId, conversations.prepareSend(userId, conversationId, request.clientMessageId(), body), () -> true,
                 () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
     }

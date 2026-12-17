@@ -242,7 +242,7 @@ class MessagingController {
     @Serdeable
     record Capabilities(boolean gif, boolean voice, int maxVoiceDurationMs, int maxVoiceBytes,
                         boolean conversationLookup, boolean inboxFilters, boolean voiceWaveform, boolean privateReplies,
-                        boolean messageMutations, boolean messageReactions) {}
+                        boolean messageMutations, boolean messageReactions, boolean structuredCorrections) {}
 
     @Serdeable
     record GifRequest(@NotNull UUID clientMessageId,
@@ -252,7 +252,7 @@ class MessagingController {
     HttpResponse<Capabilities> capabilities() {
         return HttpResponse.ok(new Capabilities(
                 klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES,
-                true, true, true, true, true, true));
+                true, true, true, true, true, true, true));
     }
 
     @Post("/conversations/{conversationId}/messages/gif")

@@ -62,6 +62,62 @@ class MessagingMutationTest extends ApiTestBase {
     }
 
     @Test
+    void structuredCorrectionPersistsAcrossTransportsAndRespectsReplyVisibility() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var original = conversations.start(alex,
+                new StartConversationRequest(sam, UUID.randomUUID(), "I has an apple."));
+        var thread = original.conversationId();
+        var sourceId = original.message().id();
+        var clientId = UUID.randomUUID();
+        var text = "Suggested correction:\nI have an apple.\n\nUse have with I.";
+        var correction = Map.of("wording", "I have an apple.", "explanation", "Use have with I.");
+        var payload = Map.of("clientMessageId", clientId, "text", text,
+                "replyToMessageId", sourceId, "correction", correction);
+        var endpoint = BASE + "/" + thread + "/messages";
+
+        assertStatus(HttpStatus.BAD_REQUEST, () -> post(endpoint, "alex", payload));
+        assertStatus(HttpStatus.BAD_REQUEST, () -> post(endpoint, "sam",
+                Map.of("clientMessageId", clientId, "text", text, "correction", correction)));
+        assertStatus(HttpStatus.BAD_REQUEST, () -> post(endpoint, "sam",
+                Map.of("clientMessageId", clientId, "text", "Forged fallback",
+                        "replyToMessageId", sourceId, "correction", correction)));
+        assertStatus(HttpStatus.NOT_FOUND, () -> post(endpoint, "outsider", payload));
+
+        var socket = sendChat(thread, "sam", payload);
+        var recovered = post(endpoint, "sam", payload);
+        assertEquals(socket.get("message"), recovered.get("message"));
+        assertEquals(1, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", clientId));
+        assertStatus(HttpStatus.CONFLICT, () -> post(endpoint, "sam",
+                Map.of("clientMessageId", clientId, "text", text, "replyToMessageId", sourceId)));
+
+        var sent = conversations.history(alex, thread, 20, null).messages().stream()
+                .filter(message -> clientId.equals(message.clientMessageId())).findFirst().orElseThrow();
+        assertEquals("TEXT", sent.kind());
+        assertEquals(text, sent.text());
+        assertEquals("I have an apple.", sent.correction().wording());
+        assertEquals("Use have with I.", sent.correction().explanation());
+        assertTrue(sent.reply().available());
+        assertEquals(false, get(path(thread, sent.id()) + "/actions", "sam").get("canEdit"));
+        assertStatus(HttpStatus.FORBIDDEN, () -> editChat(path(thread, sent.id()), "sam", Map.of("text", "Edited")));
+
+        conversations.deleteForMe(alex, thread, sourceId);
+        var privateView = conversations.history(alex, thread, 20, null).messages().stream()
+                .filter(message -> sent.id().equals(message.id())).findFirst().orElseThrow();
+        assertEquals(false, privateView.reply().available());
+        assertNull(privateView.reply().text());
+        assertEquals(sent.correction(), privateView.correction());
+
+        conversations.deleteForEveryone(sam, thread, sent.id());
+        var tombstone = conversations.history(alex, thread, 20, null).messages().stream()
+                .filter(message -> sent.id().equals(message.id())).findFirst().orElseThrow();
+        assertNotNull(tombstone.deletedAt());
+        assertNull(tombstone.correction());
+        assertNull(tombstone.text());
+    }
+
+    @Test
     void editUsesSenderWindowAndExpectedVersionAndPreservesSendIdentity() {
         prepareUsers();
         var request = new StartConversationRequest(id("sam"), UUID.randomUUID(), "Original");

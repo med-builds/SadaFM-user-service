@@ -60,7 +60,9 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'gifHeight')::integer END AS gif_height,
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewWidth')::integer END AS preview_width,
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewHeight')::integer END AS preview_height,
-            CASE WHEN message.deleted_at IS NULL THEN message.reply_to_message_id END AS reply_to_message_id
+            CASE WHEN message.deleted_at IS NULL THEN message.reply_to_message_id END AS reply_to_message_id,
+            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'correctionWording' END AS correction_wording,
+            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'correctionExplanation' END AS correction_explanation
             """;
 
     @Query(value = "SELECT " + PROJECTION + """
@@ -196,6 +198,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
     @Query(value = """
             SELECT m.sender_id, m.type AS kind, m.content ->> 'text' AS text, m.created_at, m.edited_at,
                    m.deleted_at IS NOT NULL AS deleted,
+                   (m.content ->> 'correctionWording') IS NOT NULL AS correction,
                    EXISTS (SELECT 1 FROM user_service.message_visibility visibility
                            WHERE visibility.message_id = m.id AND visibility.user_id = member.user_id) AS hidden
             FROM user_service.message m
@@ -211,7 +214,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             SET original_text_digest = COALESCE(original_text_digest, sha256(convert_to(content ->> 'text', 'UTF8'))),
                 content = jsonb_set(content, '{text}', to_jsonb(CAST(:text AS text))), edited_at = :editedAt
             WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
-              AND deleted_at IS NULL AND type = 'TEXT'
+              AND deleted_at IS NULL AND type = 'TEXT' AND (content ->> 'correctionWording') IS NULL
             """, nativeQuery = true)
     int updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
 
@@ -447,7 +450,8 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                                     'text', ?::text, 'ref', ?::text, 'url', ?::text, 'previewUrl', ?::text, 'altText', ?::text,
                                     'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb,
                                     'gifWidth', ?::integer, 'gifHeight', ?::integer,
-                                    'previewWidth', ?::integer, 'previewHeight', ?::integer)), ?, ?
+                                    'previewWidth', ?::integer, 'previewHeight', ?::integer,
+                                    'correctionWording', ?::text, 'correctionExplanation', ?::text)), ?, ?
                             FROM locked_thread
                             ON CONFLICT (sender_id, client_message_id) DO NOTHING
                             RETURNING message.*
@@ -507,11 +511,14 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                     statement.setObject(14, gif == null ? null : gif.height());
                     statement.setObject(15, preview == null ? null : preview.width());
                     statement.setObject(16, preview == null ? null : preview.height());
-                    statement.setObject(17, at.atOffset(ZoneOffset.UTC));
-                    statement.setObject(18, body.replyToMessageId());
-                    statement.setObject(19, recipientId);
-                    statement.setBoolean(20, incrementUnread);
+                    var correction = body.correction();
+                    statement.setString(17, correction == null ? null : correction.wording());
+                    statement.setString(18, correction == null ? null : correction.explanation());
+                    statement.setObject(19, at.atOffset(ZoneOffset.UTC));
+                    statement.setObject(20, body.replyToMessageId());
                     statement.setObject(21, recipientId);
+                    statement.setBoolean(22, incrementUnread);
+                    statement.setObject(23, recipientId);
                     try (var rows = statement.executeQuery()) {
                         if (!rows.next()) return Optional.empty();
                         if (rows.getLong("updated_members") != 2) {
@@ -548,7 +555,9 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                     rows.getObject("gif_height", Integer.class),
                     rows.getObject("preview_width", Integer.class),
                     rows.getObject("preview_height", Integer.class),
-                    rows.getObject("reply_to_message_id", UUID.class));
+                    rows.getObject("reply_to_message_id", UUID.class),
+                    rows.getString("correction_wording"),
+                    rows.getString("correction_explanation"));
         }
 
         @Nullable

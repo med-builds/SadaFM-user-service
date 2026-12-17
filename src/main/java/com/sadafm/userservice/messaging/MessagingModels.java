@@ -3,6 +3,7 @@ package com.sadafm.userservice.messaging;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sadafm.userservice.profile.dto.UserSummaryResponse;
 import com.sadafm.userservice.shared.config.UserConstants;
+import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.text.VisibleText;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
@@ -11,6 +12,7 @@ import io.micronaut.data.annotation.MappedEntity;
 import io.micronaut.data.annotation.TypeDef;
 import io.micronaut.data.model.DataType;
 import io.micronaut.serde.annotation.Serdeable;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -54,11 +56,34 @@ public final class MessagingModels {
 
     public enum MessageKind { TEXT, GIF, VOICE }
 
+    /** A peer-authored language suggestion; the original message remains a private reply. */
+    @Serdeable
+    public record Correction(
+            @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String wording,
+            @Nullable @VisibleText(allowEmpty = true, multiline = true) @Size(max = 300) String explanation) {
+        public Correction {
+            if (explanation != null && explanation.isEmpty()) explanation = null;
+        }
+
+        String fallbackText() {
+            return "Suggested correction:\n" + wording + (explanation == null ? "" : "\n\n" + explanation);
+        }
+    }
+
     /** Validated message metadata; raw private audio is persisted separately. */
     public record MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
         @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
         @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
-        @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
+        @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId,
+        @Nullable Correction correction) {
+
+        public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
+                              @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
+                              @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
+                              @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
+            this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, gifSize, previewSize,
+                    replyToMessageId, null);
+        }
 
         public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
@@ -70,7 +95,7 @@ public final class MessagingModels {
         public MessagePayload replyingTo(@Nullable UUID target) {
             if (target == null) return this;
             return new MessagePayload(kind, text, reference, url, previewUrl, altText, durationMs, mediaType,
-                    waveform, gifSize, previewSize, target);
+                    waveform, gifSize, previewSize, target, correction);
         }
 
         public record GifSize(int width, int height) {
@@ -124,6 +149,7 @@ public final class MessagingModels {
             return kind.name().equals(row.kind()) && exactText
                 && Objects.equals(reference, row.mediaReference())
                 && Objects.equals(replyToMessageId, row.replyToMessageId())
+                && Objects.equals(correction, row.correction())
                 && Objects.equals(durationMs, row.durationMs())
                 && Objects.equals(mediaType, row.mediaType())
                 && waveform.equals(storedWaveform);
@@ -153,7 +179,13 @@ public final class MessagingModels {
             @Nullable Integer gifHeight,
             @Nullable Integer previewWidth,
             @Nullable Integer previewHeight,
-            @Nullable UUID replyToMessageId) {
+            @Nullable UUID replyToMessageId,
+            @Nullable String correctionWording,
+            @Nullable String correctionExplanation) {
+        @Nullable
+        public Correction correction() {
+            return correctionWording == null ? null : new Correction(correctionWording, correctionExplanation);
+        }
     }
 
     @Introspected
@@ -224,7 +256,7 @@ public final class MessagingModels {
 
     @Introspected
     public record MessageMutationTarget(UUID senderId, String kind, @Nullable String text, Instant createdAt,
-                                        @Nullable Instant editedAt, boolean deleted, boolean hidden) {}
+                                        @Nullable Instant editedAt, boolean deleted, boolean hidden, boolean correction) {}
 
     @Introspected
     public record ConversationMemberState(long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
@@ -258,9 +290,23 @@ public final class MessagingModels {
     public record SendMessageRequest(
             @NotNull UUID clientMessageId,
             @NotBlank @VisibleText(multiline = true) @Size(max = MessagingConstants.MAX_TEXT_LENGTH) String text,
-            @Nullable UUID replyToMessageId) {
+            @Nullable UUID replyToMessageId,
+            @Nullable @Valid Correction correction) {
         public SendMessageRequest(UUID clientMessageId, String text) {
-            this(clientMessageId, text, null);
+            this(clientMessageId, text, null, null);
+        }
+
+        public SendMessageRequest(UUID clientMessageId, String text, @Nullable UUID replyToMessageId) {
+            this(clientMessageId, text, replyToMessageId, null);
+        }
+
+        MessagePayload payload() {
+            if (correction == null) return MessagePayload.text(text).replyingTo(replyToMessageId);
+            if (replyToMessageId == null || !correction.fallbackText().equals(text)) {
+                throw ProblemType.INVALID_INPUT.because("Correction requires a reply and matching fallback text");
+            }
+            return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null,
+                    List.of(), null, null, replyToMessageId, correction);
         }
     }
 
@@ -279,7 +325,8 @@ public final class MessagingModels {
             @Nullable Gif gif,
             @Nullable Voice voice,
             @Nullable Reply reply,
-            List<MessageReactionSummary> reactions) {
+            List<MessageReactionSummary> reactions,
+            @Nullable @JsonInclude(JsonInclude.Include.NON_NULL) Correction correction) {
         @Serdeable
         public record Reply(UUID messageId, boolean available, @Nullable UUID senderId,
                             @Nullable String kind, @Nullable String text) {}
@@ -288,7 +335,7 @@ public final class MessagingModels {
                                    String text, Instant createdAt, Instant editedAt, Instant deletedAt,
                                    String kind, Gif gif, Voice voice) {
             this(id, conversationId, sequence, senderId, clientMessageId, text, createdAt, editedAt, deletedAt,
-                    kind, gif, voice, null, List.of());
+                    kind, gif, voice, null, List.of(), null);
         }
         @Serdeable
         public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText,
