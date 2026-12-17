@@ -66,6 +66,7 @@ class MessagingMutationTest extends ApiTestBase {
     @Test
     void roomInvitationIsTrustedIdempotentAndUsesThePrivateConversation() {
         prepareUsers();
+        follow("sam", "outsider");
         var alex = id("alex");
         var sam = id("sam");
         var conversation = conversations.start(alex,
@@ -91,6 +92,31 @@ class MessagingMutationTest extends ApiTestBase {
         // A room rename is not a change of client intent. Rotating secrets can recover the same commit.
         payload.put("invitation", Map.of("roomId", roomId, "title", "Renamed room", "targetLanguage", "en"));
         assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-previous")).status());
+        var duplicate = new java.util.HashMap<>(payload);
+        var duplicateClientId = UUID.randomUUID();
+        duplicate.put("clientMessageId", duplicateClientId);
+        assertEquals(HttpStatus.NO_CONTENT,
+                http.exchange(HttpRequest.POST(endpoint, duplicate).header(header, "test-current")).status());
+        assertEquals(0, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", duplicateClientId));
+
+        var notification = Map.of("type", "ROOM_DIRECT_INVITE", "actorId", id("outsider"),
+                "recipientIds", java.util.List.of(sam), "referenceId", roomId);
+        var dispatch = "/api/v1/notifications/internal/dispatch";
+        http.exchange(HttpRequest.POST(dispatch, notification).header(header, "test-current"));
+        assertEquals(0, count("SELECT count(*) FROM notifications_schema.notifications WHERE reference_id = ?", roomId));
+
+        // An alert sent first also blocks a chat duplicate, even when the inviter differs.
+        var otherRoomId = UUID.randomUUID();
+        http.exchange(HttpRequest.POST(dispatch, Map.of("type", "ROOM_DIRECT_INVITE", "actorId", id("outsider"),
+                "recipientIds", java.util.List.of(sam), "referenceId", otherRoomId)).header(header, "test-current"));
+        var alertDuplicateId = UUID.randomUUID();
+        duplicate.put("clientMessageId", alertDuplicateId);
+        duplicate.put("invitation", Map.of("roomId", otherRoomId, "title", "Another room", "targetLanguage", "en"));
+        assertEquals(HttpStatus.NO_CONTENT,
+                http.exchange(HttpRequest.POST(endpoint, duplicate).header(header, "test-current")).status());
+        assertEquals(1, count("SELECT count(*) FROM notifications_schema.notifications WHERE reference_id = ?", otherRoomId));
+        assertEquals(0, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", alertDuplicateId));
+
         assertEquals(1, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", clientId));
         assertEquals(2, unread("sam"));
         var sent = conversations.history(sam, conversation, 20, null).messages().stream()

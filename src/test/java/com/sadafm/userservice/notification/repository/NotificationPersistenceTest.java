@@ -18,6 +18,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -92,6 +94,41 @@ class NotificationPersistenceTest extends ApiTestBase {
         insert(List.of(recipient), UUID.randomUUID(), UUID.randomUUID(), "Third");
         service.markAllRead(recipient);
         assertEquals(0, service.unreadCount(recipient));
+    }
+
+    @Test
+    void roomInvitationClaimRollsBackOnFailureAndAllowsOnlyOneConcurrentInviter() throws Exception {
+        register("host");
+        register("alice");
+        register("bob");
+        var room = UUID.randomUUID();
+        var recipient = id("alice");
+        assertThrows(DataAccessException.class,
+                () -> invite(room, id("host"), recipient, "x".repeat(121)));
+
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = pool.submit(() -> {
+                start.await();
+                return invite(room, id("host"), recipient, "Host invite");
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return invite(room, id("bob"), recipient, "Bob invite");
+            });
+            start.countDown();
+            assertEquals(1, first.get().insertedIds().size() + second.get().insertedIds().size());
+        }
+
+        service.clearNotifications(recipient, "all");
+        assertTrue(invite(room, id("host"), recipient, "Repeated invite").deduplicated());
+        assertEquals(1, invite(UUID.randomUUID(), id("host"), recipient, "Different room").insertedIds().size());
+        assertEquals(1, invite(room, id("host"), id("bob"), "Different recipient").insertedIds().size());
+    }
+
+    private NotificationStore.BatchInsertResult invite(UUID room, UUID actor, UUID recipient, String title) {
+        return bulk.insertBatch(List.of(recipient), actor, null, null, NotificationType.ROOM_DIRECT_INVITE,
+                room, title, null, Instant.now(), Duration.ofMinutes(5));
     }
 
     private Map<UUID, UUID> insert(List<UUID> recipients, UUID actor, UUID room, String title) {

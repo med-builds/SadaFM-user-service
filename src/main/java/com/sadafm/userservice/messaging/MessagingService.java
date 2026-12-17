@@ -204,9 +204,12 @@ public class MessagingService {
     }
 
     @Transactional
-    public PreparedSend prepareInvitation(RoomInvitationRequest request) {
-        return prepareSend(request.senderId(), request.conversationId(), request.clientMessageId(),
+    public Optional<PreparedSend> prepareInvitation(RoomInvitationRequest request) {
+        var prepared = prepareSend(request.senderId(), request.conversationId(), request.clientMessageId(),
                 MessagePayload.roomInvitation(request.invitation()), request.targetUserId());
+        return prepared.committed().isEmpty()
+                && messages.hasRoomInvitation(request.targetUserId(), request.invitation().roomId())
+                ? Optional.empty() : Optional.of(prepared);
     }
 
     private PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId,
@@ -237,12 +240,12 @@ public class MessagingService {
     @Transactional
     public ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request) {
         return sendToMember(senderId, conversationId, request.clientMessageId(),
-                request.payload(), null, null);
+                request.payload(), null, null).orElseThrow();
     }
 
     @Transactional
-    public ConversationMessageResponse sendInvitation(RoomInvitationRequest request) {
-        return sendToMember(request.senderId(), request.conversationId(), request.clientMessageId(),
+    public void sendInvitation(RoomInvitationRequest request) {
+        sendToMember(request.senderId(), request.conversationId(), request.clientMessageId(),
                 MessagePayload.roomInvitation(request.invitation()), null, request.targetUserId());
     }
 
@@ -252,7 +255,7 @@ public class MessagingService {
         if (body.kind() == MessageKind.TEXT) {
             throw ProblemType.INVALID_INPUT.because("Unsupported media");
         }
-        return sendToMember(senderId, conversationId, clientMessageId, body, bytes, null);
+        return sendToMember(senderId, conversationId, clientMessageId, body, bytes, null).orElseThrow();
     }
 
     @Transactional
@@ -263,7 +266,7 @@ public class MessagingService {
                 .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
     }
 
-    private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
+    private Optional<ConversationMessageResponse> sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
                                                       MessagePayload body, @Nullable byte[] bytes, @Nullable UUID expectedRecipient) {
         var before = access(conversationId, senderId, null);
         requireActive(before.senderActive());
@@ -280,10 +283,15 @@ public class MessagingService {
         requireMediaConversation(current.status(), body);
         if (current.retryCandidate()) {
             var retry = findRetriedSend(senderId, conversation, clientMessageId, body);
-            if (retry.isPresent()) return retry.get();
+            if (retry.isPresent()) return retry;
         }
         requireOpenForSend(current.status());
-        return sendNewMessage(senderId, conversation, clientMessageId, body, bytes);
+        // Claim and persist together; any failure rolls back the claim along with the message.
+        if (body.invitation() != null
+                && messages.claimRoomInvitation(recipientId, body.invitation().roomId()) == 0) {
+            return Optional.empty();
+        }
+        return Optional.of(sendNewMessage(senderId, conversation, clientMessageId, body, bytes));
     }
 
     private ConversationRow lockMember(UUID conversationId, UUID actorId, UUID peer) {

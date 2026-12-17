@@ -17,6 +17,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,8 +73,13 @@ class NotificationBulkRepository {
             return new NotificationStore.BatchInsertResult(Map.of(), false);
         }
         return jdbc.execute(connection -> {
-            List<UUID> eligible = dedupTtl == null ? recipientIds
-                    : claimRecipients(connection, recipientIds, actorId, type, referenceId, createdAt, dedupTtl);
+            List<UUID> eligible;
+            if (type == NotificationType.ROOM_DIRECT_INVITE && referenceId != null) {
+                eligible = claimRoomInvitations(connection, recipientIds, referenceId);
+            } else {
+                eligible = dedupTtl == null ? recipientIds
+                        : claimRecipients(connection, recipientIds, actorId, type, referenceId, createdAt, dedupTtl);
+            }
             if (eligible.isEmpty()) {
                 return new NotificationStore.BatchInsertResult(Map.of(), true);
             }
@@ -119,6 +125,29 @@ class NotificationBulkRepository {
                 pgArray.free();
             }
         });
+    }
+
+    private static List<UUID> claimRoomInvitations(Connection connection, List<UUID> recipients, UUID room)
+            throws SQLException {
+        Array ids = connection.createArrayOf("uuid", recipients.toArray(UUID[]::new));
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO user_service.room_invitation_claim (recipient_id, room_id)
+                SELECT u.id, ? FROM unnest(?::uuid[]) AS t(id)
+                JOIN user_service.users u ON u.id = t.id
+                ORDER BY u.id
+                ON CONFLICT DO NOTHING
+                RETURNING recipient_id
+                """)) {
+            statement.setObject(1, room);
+            statement.setArray(2, ids);
+            var claimed = new ArrayList<UUID>();
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) claimed.add(result.getObject(1, UUID.class));
+            }
+            return claimed;
+        } finally {
+            ids.free();
+        }
     }
 
     private static List<UUID> claimRecipients(Connection connection, List<UUID> recipients, UUID actorId,

@@ -392,7 +392,7 @@ class MessagingInvariantsTest extends ApiTestBase {
         assertTrue(conversations.acceptRequest(id("sam"), started.conversationId()));
         assertTrue(conversations.details(id("alex"), started.conversationId()).canSend());
         assertEquals(HttpStatus.CREATED, socketResponse("alex", "SEND", started.conversationId(), "send",
-                Map.of("clientMessageId", UUID.randomUUID(), "Still available")).getStatus());
+                Map.of("clientMessageId", UUID.randomUUID(), "text", "Still available")).getStatus());
     }
 
     @Test

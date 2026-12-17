@@ -74,6 +74,19 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             """, nativeQuery = true)
     Optional<ChatMessageRow> findMessage(UUID senderId, UUID clientMessageId);
 
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM user_service.room_invitation_claim
+                            WHERE recipient_id = :recipientId AND room_id = :roomId)
+            """, nativeQuery = true)
+    boolean hasRoomInvitation(UUID recipientId, UUID roomId);
+
+    @Query(value = """
+            INSERT INTO user_service.room_invitation_claim (recipient_id, room_id)
+            VALUES (:recipientId, :roomId)
+            ON CONFLICT DO NOTHING
+            """, nativeQuery = true)
+    int claimRoomInvitation(UUID recipientId, UUID roomId);
+
     String VIEWER_HISTORY = "SELECT " + PROJECTION + """
             FROM user_service.message message
             JOIN user_service.conversation_member member

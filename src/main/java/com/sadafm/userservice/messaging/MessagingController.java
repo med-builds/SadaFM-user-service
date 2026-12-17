@@ -373,9 +373,15 @@ class InternalChatInvitationController {
     HttpResponse<Void> invite(@Nullable @Header("X-Internal-Service-Secret") String secret,
                               @Body @Valid RoomInvitationRequest request) {
         if (!authorization.authorized(secret)) return HttpResponse.unauthorized();
-        var response = admission.send(request.senderId(), conversations.prepareInvitation(request), () -> true,
-                () -> HttpResponse.created(conversations.sendInvitation(request)));
-        if (response.getStatus() == HttpStatus.CREATED) return HttpResponse.noContent();
+        var prepared = conversations.prepareInvitation(request);
+        if (prepared.isEmpty()) return HttpResponse.noContent();
+        var response = admission.send(request.senderId(), prepared.get(), () -> true, () -> {
+            conversations.sendInvitation(request);
+            return HttpResponse.noContent();
+        });
+        if (response.getStatus() == HttpStatus.CREATED || response.getStatus() == HttpStatus.NO_CONTENT) {
+            return HttpResponse.noContent();
+        }
         var rejected = HttpResponse.<Void>status(response.getStatus());
         var retryAfter = response.getHeaders().get(HttpHeaders.RETRY_AFTER);
         if (retryAfter != null) rejected.header(HttpHeaders.RETRY_AFTER, retryAfter);
