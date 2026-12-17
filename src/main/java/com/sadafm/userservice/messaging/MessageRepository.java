@@ -62,7 +62,10 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'previewHeight')::integer END AS preview_height,
             CASE WHEN message.deleted_at IS NULL THEN message.reply_to_message_id END AS reply_to_message_id,
             CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'correctionWording' END AS correction_wording,
-            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'correctionExplanation' END AS correction_explanation
+            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'correctionExplanation' END AS correction_explanation,
+            CASE WHEN message.deleted_at IS NULL THEN (message.content ->> 'invitedRoomId')::uuid END AS invited_room_id,
+            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'invitedRoomTitle' END AS invited_room_title,
+            CASE WHEN message.deleted_at IS NULL THEN message.content ->> 'invitedRoomLanguage' END AS invited_room_language
             """;
 
     @Query(value = "SELECT " + PROJECTION + """
@@ -198,7 +201,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
     @Query(value = """
             SELECT m.sender_id, m.type AS kind, m.content ->> 'text' AS text, m.created_at, m.edited_at,
                    m.deleted_at IS NOT NULL AS deleted,
-                   (m.content ->> 'correctionWording') IS NOT NULL AS correction,
+                   ((m.content ->> 'correctionWording') IS NOT NULL OR (m.content ->> 'invitedRoomId') IS NOT NULL) AS structured,
                    EXISTS (SELECT 1 FROM user_service.message_visibility visibility
                            WHERE visibility.message_id = m.id AND visibility.user_id = member.user_id) AS hidden
             FROM user_service.message m
@@ -214,7 +217,7 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
             SET original_text_digest = COALESCE(original_text_digest, sha256(convert_to(content ->> 'text', 'UTF8'))),
                 content = jsonb_set(content, '{text}', to_jsonb(CAST(:text AS text))), edited_at = :editedAt
             WHERE id = :messageId AND conversation_id = :conversationId AND sender_id = :actorId
-              AND deleted_at IS NULL AND type = 'TEXT' AND (content ->> 'correctionWording') IS NULL
+              AND deleted_at IS NULL AND type = 'TEXT' AND (content ->> 'correctionWording') IS NULL AND (content ->> 'invitedRoomId') IS NULL
             """, nativeQuery = true)
     int updateMessageText(UUID conversationId, UUID messageId, UUID actorId, String text, Instant editedAt);
 
@@ -451,7 +454,8 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                                     'durationMs', ?::integer, 'mediaType', ?::text, 'waveform', ?::jsonb,
                                     'gifWidth', ?::integer, 'gifHeight', ?::integer,
                                     'previewWidth', ?::integer, 'previewHeight', ?::integer,
-                                    'correctionWording', ?::text, 'correctionExplanation', ?::text)), ?, ?
+                                    'correctionWording', ?::text, 'correctionExplanation', ?::text,
+                                    'invitedRoomId', ?::uuid, 'invitedRoomTitle', ?::text, 'invitedRoomLanguage', ?::text)), ?, ?
                             FROM locked_thread
                             ON CONFLICT (sender_id, client_message_id) DO NOTHING
                             RETURNING message.*
@@ -514,11 +518,15 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                     var correction = body.correction();
                     statement.setString(17, correction == null ? null : correction.wording());
                     statement.setString(18, correction == null ? null : correction.explanation());
-                    statement.setObject(19, at.atOffset(ZoneOffset.UTC));
-                    statement.setObject(20, body.replyToMessageId());
-                    statement.setObject(21, recipientId);
-                    statement.setBoolean(22, incrementUnread);
-                    statement.setObject(23, recipientId);
+                    var invitation = body.invitation();
+                    statement.setObject(19, invitation == null ? null : invitation.roomId());
+                    statement.setString(20, invitation == null ? null : invitation.title());
+                    statement.setString(21, invitation == null ? null : invitation.targetLanguage());
+                    statement.setObject(22, at.atOffset(ZoneOffset.UTC));
+                    statement.setObject(23, body.replyToMessageId());
+                    statement.setObject(24, recipientId);
+                    statement.setBoolean(25, incrementUnread);
+                    statement.setObject(26, recipientId);
                     try (var rows = statement.executeQuery()) {
                         if (!rows.next()) return Optional.empty();
                         if (rows.getLong("updated_members") != 2) {
@@ -557,7 +565,10 @@ public interface MessageRepository extends GenericRepository<Conversation, UUID>
                     rows.getObject("preview_height", Integer.class),
                     rows.getObject("reply_to_message_id", UUID.class),
                     rows.getString("correction_wording"),
-                    rows.getString("correction_explanation"));
+                    rows.getString("correction_explanation"),
+                    rows.getObject("invited_room_id", UUID.class),
+                    rows.getString("invited_room_title"),
+                    rows.getString("invited_room_language"));
         }
 
         @Nullable

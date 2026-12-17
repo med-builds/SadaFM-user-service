@@ -34,6 +34,8 @@ class MessagingMutationTest extends ApiTestBase {
     public Map<String, String> getProperties() {
         var properties = super.getProperties();
         properties.put("sadafm.messaging.enabled", "true");
+        properties.put("notifications.internal-secret", "test-current");
+        properties.put("notifications.previous-internal-secret", "test-previous");
         properties.put("sadafm.messaging.voice.enabled", "true");
         properties.put("sadafm.messaging.admission.window", "60s");
         properties.put("sadafm.messaging.admission.sender-limit", "100");
@@ -59,6 +61,60 @@ class MessagingMutationTest extends ApiTestBase {
         assertStatus(HttpStatus.CONFLICT, () -> post(BASE + "/" + thread + "/messages", "alex",
                 Map.of("clientMessageId", clientId, "text", "Different payload")));
         assertStatus(HttpStatus.NOT_FOUND, () -> post(BASE + "/" + thread + "/messages", "outsider", payload));
+    }
+
+    @Test
+    void roomInvitationIsTrustedIdempotentAndUsesThePrivateConversation() {
+        prepareUsers();
+        var alex = id("alex");
+        var sam = id("sam");
+        var conversation = conversations.start(alex,
+                new StartConversationRequest(sam, UUID.randomUUID(), "Initial")).conversationId();
+        var roomId = UUID.randomUUID();
+        var clientId = UUID.randomUUID();
+        var invitation = Map.of("roomId", roomId, "title", "Language café", "targetLanguage", "en");
+        var payload = new java.util.HashMap<String, Object>(Map.of("senderId", alex, "targetUserId", sam,
+                "conversationId", conversation, "clientMessageId", clientId, "invitation", invitation));
+        var endpoint = "/api/v1/notifications/internal/chat-invitations";
+        var header = "X-Internal-Service-Secret";
+
+        assertStatus(HttpStatus.UNAUTHORIZED, () -> http.exchange(HttpRequest.POST(endpoint, payload)));
+        assertStatus(HttpStatus.UNAUTHORIZED, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "wrong")));
+        // An ordinary authenticated client cannot use the internal route without the service credential.
+        assertStatus(HttpStatus.UNAUTHORIZED, () -> send(HttpRequest.POST(endpoint, payload), "alex"));
+
+        payload.put("targetUserId", id("outsider"));
+        assertStatus(HttpStatus.NOT_FOUND, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")));
+        payload.put("targetUserId", sam);
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")).status());
+
+        // A room rename is not a change of client intent. Rotating secrets can recover the same commit.
+        payload.put("invitation", Map.of("roomId", roomId, "title", "Renamed room", "targetLanguage", "en"));
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-previous")).status());
+        assertEquals(1, count("SELECT count(*) FROM user_service.message WHERE client_message_id = ?", clientId));
+        assertEquals(2, unread("sam"));
+        var sent = conversations.history(sam, conversation, 20, null).messages().stream()
+                .filter(message -> clientId.equals(message.clientMessageId())).findFirst().orElseThrow();
+        assertEquals("TEXT", sent.kind());
+        assertEquals(roomId, sent.invitation().roomId());
+        assertEquals("Language café", sent.invitation().title());
+        assertEquals("en", sent.invitation().targetLanguage());
+        assertEquals("Room invitation: Language café", sent.text());
+        assertEquals(false, get(path(conversation, sent.id()) + "/actions", "alex").get("canEdit"));
+        assertStatus(HttpStatus.FORBIDDEN, () -> editChat(path(conversation, sent.id()), "alex", Map.of("text", "Fake invite")));
+        assertStatus(HttpStatus.CONFLICT, () -> post(BASE + "/" + conversation + "/messages", "alex",
+                Map.of("clientMessageId", clientId, "text", sent.text())));
+        payload.put("invitation", Map.of("roomId", UUID.randomUUID(), "title", "Other room", "targetLanguage", "en"));
+        assertStatus(HttpStatus.CONFLICT, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")));
+
+        conversations.deleteForEveryone(alex, conversation, sent.id());
+        var tombstone = conversations.history(sam, conversation, 20, null).messages().stream()
+                .filter(message -> sent.id().equals(message.id())).findFirst().orElseThrow();
+        assertNull(tombstone.invitation());
+        assertNull(tombstone.text());
+        block("sam", "alex");
+        payload.put("clientMessageId", UUID.randomUUID());
+        assertStatus(HttpStatus.FORBIDDEN, () -> http.exchange(HttpRequest.POST(endpoint, payload).header(header, "test-current")));
     }
 
     @Test

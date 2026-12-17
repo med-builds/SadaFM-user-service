@@ -17,6 +17,8 @@ import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRes
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.RoomInvitationRequest;
+import com.sadafm.userservice.shared.security.InternalServiceAuthorization;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
 import com.sadafm.userservice.messaging.MessagingService.VoiceWaveform;
 import com.sadafm.userservice.shared.config.ProblemType;
@@ -32,6 +34,7 @@ import io.micronaut.http.MutableHttpResponse;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
+import io.micronaut.http.annotation.Header;
 import io.micronaut.http.annotation.Part;
 import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Post;
@@ -77,18 +80,21 @@ class MessagingController {
     private final KlipyLookup klipy;
     private final VoiceAudioValidator audioValidator;
     private final VoiceWaveform waveformCodec;
+    private final InternalServiceAuthorization internalAuthorization;
 
     MessagingController(
             MessagingService conversations,
             MessageSendAdmission admission,
             KlipyLookup klipy,
             VoiceWaveform waveformCodec,
+            InternalServiceAuthorization internalAuthorization,
             @Value("${sadafm.messaging.voice.enabled:false}") boolean voiceEnabled,
             @Value("${sadafm.messaging.voice.ffprobe:}") String ffprobe,
             @Value("${sadafm.messaging.voice.ffmpeg:}") String ffmpeg) {
         this.conversations = conversations;
         this.admission = admission;
         this.waveformCodec = waveformCodec;
+        this.internalAuthorization = internalAuthorization;
         this.klipy = klipy;
         this.audioValidator = new VoiceAudioValidator(voiceEnabled, ffprobe, ffmpeg);
     }
@@ -242,7 +248,8 @@ class MessagingController {
     @Serdeable
     record Capabilities(boolean gif, boolean voice, int maxVoiceDurationMs, int maxVoiceBytes,
                         boolean conversationLookup, boolean inboxFilters, boolean voiceWaveform, boolean privateReplies,
-                        boolean messageMutations, boolean messageReactions, boolean structuredCorrections) {}
+                        boolean messageMutations, boolean messageReactions, boolean structuredCorrections,
+                        boolean persistentRoomInvites) {}
 
     @Serdeable
     record GifRequest(@NotNull UUID clientMessageId,
@@ -252,7 +259,7 @@ class MessagingController {
     HttpResponse<Capabilities> capabilities() {
         return HttpResponse.ok(new Capabilities(
                 klipy.available(), audioValidator.available(), MAX_DURATION_MS, MAX_BYTES,
-                true, true, true, true, true, true, true));
+                true, true, true, true, true, true, true, internalAuthorization.configured()));
     }
 
     @Post("/conversations/{conversationId}/messages/gif")
@@ -341,6 +348,38 @@ class MessagingController {
         return conversations.notificationPreview(recipientId, conversationId, messageId)
                 .map(HttpResponse::ok)
                 .orElseGet(HttpResponse::notFound);
+    }
+}
+
+/** Same authenticated internal boundary as room notification dispatch; no public SEND can create an invitation. */
+@Controller("/api/v1/notifications/internal/chat-invitations")
+@Secured(SecurityRule.IS_ANONYMOUS)
+@Requires(property = "sadafm.messaging.enabled", value = "true")
+@ExecuteOn(TaskExecutors.VIRTUAL)
+@Validated
+class InternalChatInvitationController {
+    private final InternalServiceAuthorization authorization;
+    private final MessagingService conversations;
+    private final MessageSendAdmission admission;
+
+    InternalChatInvitationController(InternalServiceAuthorization authorization,
+                                     MessagingService conversations, MessageSendAdmission admission) {
+        this.authorization = authorization;
+        this.conversations = conversations;
+        this.admission = admission;
+    }
+
+    @Post
+    HttpResponse<Void> invite(@Nullable @Header("X-Internal-Service-Secret") String secret,
+                              @Body @Valid RoomInvitationRequest request) {
+        if (!authorization.authorized(secret)) return HttpResponse.unauthorized();
+        var response = admission.send(request.senderId(), conversations.prepareInvitation(request), () -> true,
+                () -> HttpResponse.created(conversations.sendInvitation(request)));
+        if (response.getStatus() == HttpStatus.CREATED) return HttpResponse.noContent();
+        var rejected = HttpResponse.<Void>status(response.getStatus());
+        var retryAfter = response.getHeaders().get(HttpHeaders.RETRY_AFTER);
+        if (retryAfter != null) rejected.header(HttpHeaders.RETRY_AFTER, retryAfter);
+        return rejected;
     }
 }
 

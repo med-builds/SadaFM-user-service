@@ -70,19 +70,36 @@ public final class MessagingModels {
         }
     }
 
+    /** Metadata from the live service, never accepted on public chat SEND. */
+    @Serdeable
+    public record RoomInvitation(
+            @NotNull UUID roomId,
+            @NotBlank @VisibleText @Size(max = 80) String title,
+            @NotBlank @Size(max = 10) String targetLanguage) {
+        String fallbackText() {
+            return "Room invitation: " + title;
+        }
+    }
+
+    @Serdeable.Deserializable
+    public record RoomInvitationRequest(
+            @NotNull UUID senderId, @NotNull UUID targetUserId,
+            @NotNull UUID conversationId, @NotNull UUID clientMessageId,
+            @NotNull @Valid RoomInvitation invitation) {}
+
     /** Validated message metadata; raw private audio is persisted separately. */
     public record MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
         @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
         @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
         @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId,
-        @Nullable Correction correction) {
+        @Nullable Correction correction, @Nullable RoomInvitation invitation) {
 
         public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
                               @Nullable String url, @Nullable String previewUrl, @Nullable String altText,
                               @Nullable Integer durationMs, @Nullable String mediaType, List<Double> waveform,
                               @Nullable GifSize gifSize, @Nullable GifSize previewSize, @Nullable UUID replyToMessageId) {
             this(kind, text, reference, url, previewUrl, altText, durationMs, mediaType, waveform, gifSize, previewSize,
-                    replyToMessageId, null);
+                    replyToMessageId, null, null);
         }
 
         public MessagePayload(MessageKind kind, @Nullable String text, @Nullable String reference,
@@ -95,7 +112,7 @@ public final class MessagingModels {
         public MessagePayload replyingTo(@Nullable UUID target) {
             if (target == null) return this;
             return new MessagePayload(kind, text, reference, url, previewUrl, altText, durationMs, mediaType,
-                    waveform, gifSize, previewSize, target, correction);
+                    waveform, gifSize, previewSize, target, correction, invitation);
         }
 
         public record GifSize(int width, int height) {
@@ -129,6 +146,11 @@ public final class MessagingModels {
             return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null);
         }
 
+        static MessagePayload roomInvitation(RoomInvitation invitation) {
+            return new MessagePayload(MessageKind.TEXT, invitation.fallbackText(), null, null, null, null,
+                    null, null, List.of(), null, null, null, null, invitation);
+        }
+
         public static MessagePayload gifReference(String reference) {
             return new MessagePayload(MessageKind.GIF, null, reference, null, null, null, null, null);
         }
@@ -146,7 +168,9 @@ public final class MessagingModels {
         }
 
         public boolean matches(ChatMessageRow row, List<Double> storedWaveform, boolean exactText) {
-            return kind.name().equals(row.kind()) && exactText
+            // Room titles are server snapshots, so a rename does not change an invitation's retry identity.
+            return kind.name().equals(row.kind()) && (exactText || invitation != null)
+                && Objects.equals(invitation == null ? null : invitation.roomId(), row.invitedRoomId())
                 && Objects.equals(reference, row.mediaReference())
                 && Objects.equals(replyToMessageId, row.replyToMessageId())
                 && Objects.equals(correction, row.correction())
@@ -181,7 +205,15 @@ public final class MessagingModels {
             @Nullable Integer previewHeight,
             @Nullable UUID replyToMessageId,
             @Nullable String correctionWording,
-            @Nullable String correctionExplanation) {
+            @Nullable String correctionExplanation,
+            @Nullable UUID invitedRoomId,
+            @Nullable String invitedRoomTitle,
+            @Nullable String invitedRoomLanguage) {
+        @Nullable
+        public RoomInvitation invitation() {
+            return invitedRoomId == null ? null : new RoomInvitation(invitedRoomId, invitedRoomTitle, invitedRoomLanguage);
+        }
+
         @Nullable
         public Correction correction() {
             return correctionWording == null ? null : new Correction(correctionWording, correctionExplanation);
@@ -256,7 +288,7 @@ public final class MessagingModels {
 
     @Introspected
     public record MessageMutationTarget(UUID senderId, String kind, @Nullable String text, Instant createdAt,
-                                        @Nullable Instant editedAt, boolean deleted, boolean hidden, boolean correction) {}
+                                        @Nullable Instant editedAt, boolean deleted, boolean hidden, boolean structured) {}
 
     @Introspected
     public record ConversationMemberState(long lastReadSequence, @Nullable Instant mutedUntil, boolean mutedIndefinitely) {}
@@ -306,7 +338,7 @@ public final class MessagingModels {
                 throw ProblemType.INVALID_INPUT.because("Correction requires a reply and matching fallback text");
             }
             return new MessagePayload(MessageKind.TEXT, text, null, null, null, null, null, null,
-                    List.of(), null, null, replyToMessageId, correction);
+                    List.of(), null, null, replyToMessageId, correction, null);
         }
     }
 
@@ -326,7 +358,8 @@ public final class MessagingModels {
             @Nullable Voice voice,
             @Nullable Reply reply,
             List<MessageReactionSummary> reactions,
-            @Nullable @JsonInclude(JsonInclude.Include.NON_NULL) Correction correction) {
+            @Nullable @JsonInclude(JsonInclude.Include.NON_NULL) Correction correction,
+            @Nullable @JsonInclude(JsonInclude.Include.NON_NULL) RoomInvitation invitation) {
         @Serdeable
         public record Reply(UUID messageId, boolean available, @Nullable UUID senderId,
                             @Nullable String kind, @Nullable String text) {}
@@ -335,7 +368,7 @@ public final class MessagingModels {
                                    String text, Instant createdAt, Instant editedAt, Instant deletedAt,
                                    String kind, Gif gif, Voice voice) {
             this(id, conversationId, sequence, senderId, clientMessageId, text, createdAt, editedAt, deletedAt,
-                    kind, gif, voice, null, List.of(), null);
+                    kind, gif, voice, null, List.of(), null, null);
         }
         @Serdeable
         public record Gif(String providerId, String url, @Nullable String previewUrl, @Nullable String altText,
