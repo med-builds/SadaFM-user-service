@@ -37,6 +37,7 @@ import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestRow
 import com.sadafm.userservice.messaging.MessagingModels.PendingMessageRequestsPage;
 import com.sadafm.userservice.messaging.MessagingModels.ReportMessageRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendMessageRequest;
+import com.sadafm.userservice.messaging.MessagingModels.RoomInvitationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.SendPreflight;
 import com.sadafm.userservice.messaging.MessagingModels.StartConversationRequest;
 import com.sadafm.userservice.messaging.MessagingModels.UpdateConversationMuteRequest;
@@ -199,8 +200,20 @@ public class MessagingService {
 
     @Transactional
     public PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId, MessagePayload body) {
+        return prepareSend(senderId, conversationId, clientMessageId, body, null);
+    }
+
+    @Transactional
+    public PreparedSend prepareInvitation(RoomInvitationRequest request) {
+        return prepareSend(request.senderId(), request.conversationId(), request.clientMessageId(),
+                MessagePayload.roomInvitation(request.invitation()), request.targetUserId());
+    }
+
+    private PreparedSend prepareSend(UUID senderId, UUID conversationId, UUID clientMessageId,
+                                     MessagePayload body, @Nullable UUID expectedRecipient) {
         var preflight = access(conversationId, senderId, clientMessageId);
         UUID recipientId = preflight.recipientId();
+        if (expectedRecipient != null && !expectedRecipient.equals(recipientId)) throw conversationNotFound();
         requireSendAuthorization(preflight);
 
         ConversationStatus status = preflight.status();
@@ -224,7 +237,13 @@ public class MessagingService {
     @Transactional
     public ConversationMessageResponse send(UUID senderId, UUID conversationId, SendMessageRequest request) {
         return sendToMember(senderId, conversationId, request.clientMessageId(),
-                MessagePayload.text(request.text()).replyingTo(request.replyToMessageId()), null);
+                request.payload(), null, null);
+    }
+
+    @Transactional
+    public ConversationMessageResponse sendInvitation(RoomInvitationRequest request) {
+        return sendToMember(request.senderId(), request.conversationId(), request.clientMessageId(),
+                MessagePayload.roomInvitation(request.invitation()), null, request.targetUserId());
     }
 
     @Transactional
@@ -233,7 +252,7 @@ public class MessagingService {
         if (body.kind() == MessageKind.TEXT) {
             throw ProblemType.INVALID_INPUT.because("Unsupported media");
         }
-        return sendToMember(senderId, conversationId, clientMessageId, body, bytes);
+        return sendToMember(senderId, conversationId, clientMessageId, body, bytes, null);
     }
 
     @Transactional
@@ -245,10 +264,11 @@ public class MessagingService {
     }
 
     private ConversationMessageResponse sendToMember(UUID senderId, UUID conversationId, UUID clientMessageId,
-                                                      MessagePayload body, @Nullable byte[] bytes) {
+                                                      MessagePayload body, @Nullable byte[] bytes, @Nullable UUID expectedRecipient) {
         var before = access(conversationId, senderId, null);
         requireActive(before.senderActive());
         UUID recipientId = before.recipientId();
+        if (expectedRecipient != null && !expectedRecipient.equals(recipientId)) throw conversationNotFound();
         pairGuard.lockWithinTransaction(senderId, recipientId);
 
         var current = store.findSendPreflight(conversationId, senderId, clientMessageId)
@@ -278,7 +298,7 @@ public class MessagingService {
     }
 
     private static void requireMediaConversation(ConversationStatus status, MessagePayload body) {
-        if (body.kind() != MessageKind.TEXT && status != ConversationStatus.ACTIVE) {
+        if ((body.kind() != MessageKind.TEXT || body.correction() != null || body.invitation() != null) && status != ConversationStatus.ACTIVE) {
             throw ProblemType.MESSAGE_REQUEST_CLOSED.because("Media requires an active conversation");
         }
     }
@@ -677,6 +697,10 @@ public class MessagingService {
         MessageQuoteRow quote = body.replyToMessageId() == null ? null
                 : messages.findQuote(conversation.id(), senderId, body.replyToMessageId())
                         .orElseThrow(() -> ProblemType.CONVERSATION_NOT_FOUND.because("Message not found"));
+        if (body.correction() != null && (quote == null || senderId.equals(quote.senderId())
+                || !MessageKind.TEXT.name().equals(quote.kind()))) {
+            throw ProblemType.INVALID_INPUT.because("Correction requires a received text message");
+        }
         Instant createdAt = clock.instant();
         UUID recipientId = conversation.otherParticipant(senderId);
         var appended = writes.appendMessage(conversation.id(), senderId, recipientId,
@@ -897,7 +921,7 @@ public class MessagingService {
                         message.previewUrl(), message.altText(), message.gifWidth(), message.gifHeight(),
                         message.previewWidth(), message.previewHeight()),
                 message.durationMs() == null ? null : new ChatMessageResponse.Voice(message.durationMs(), message.mediaType(),
-                        waveformCodec.parse(message.waveformJson())), reply, reactions);
+                        waveformCodec.parse(message.waveformJson())), reply, reactions, message.correction(), message.invitation());
     }
 
     private static PendingMessageRequestResponse pendingRequestResponse(PendingMessageRequestRow request) {
@@ -977,7 +1001,7 @@ public class MessagingService {
     }
 
     private static boolean canEdit(MessageMutationTarget target, Instant now) {
-        return !target.deleted() && "TEXT".equals(target.kind())
+        return !target.deleted() && !target.structured() && "TEXT".equals(target.kind())
                 && now.isBefore(target.createdAt().plus(EDIT_WINDOW_MINUTES, ChronoUnit.MINUTES));
     }
 
@@ -1380,7 +1404,7 @@ final class MessageSendAdmission {
     }
 
     HttpResponse<ConversationMessageResponse> sendText(UUID userId, UUID conversationId, SendMessageRequest request) {
-        var body = MessagePayload.text(request.text()).replyingTo(request.replyToMessageId());
+        var body = request.payload();
         return send(userId, conversations.prepareSend(userId, conversationId, request.clientMessageId(), body), () -> true,
                 () -> HttpResponse.created(conversations.send(userId, conversationId, request)));
     }

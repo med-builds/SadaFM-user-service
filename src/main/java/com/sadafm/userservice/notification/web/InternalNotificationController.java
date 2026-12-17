@@ -1,6 +1,6 @@
 package com.sadafm.userservice.notification.web;
 
-import com.sadafm.userservice.notification.config.NotificationProperties;
+import com.sadafm.userservice.shared.security.InternalServiceAuthorization;
 import com.sadafm.userservice.notification.dto.DispatchNotificationResponse;
 import com.sadafm.userservice.notification.dto.InternalDispatchNotificationRequest;
 import com.sadafm.userservice.notification.service.NotificationService;
@@ -21,8 +21,6 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
 import java.util.UUID;
 
@@ -38,14 +36,14 @@ import java.util.UUID;
 class InternalNotificationController {
 
     private final NotificationService notifications;
-    private final NotificationProperties properties;
+    private final InternalServiceAuthorization authorization;
     private final PresencePreferences presencePreferences;
 
     @Post("/presence-visibility")
     HttpResponse<List<UUID>> visibleUsers(
             @Nullable @Header("X-Internal-Service-Secret") String providedSecret,
             @Body @Size(max = 500) List<@NotNull UUID> userIds) {
-        if (!isAuthorized(providedSecret)) {
+        if (!authorization.authorized(providedSecret)) {
             return HttpResponse.unauthorized();
         }
         return HttpResponse.ok(presencePreferences.visibleUsers(userIds));
@@ -55,26 +53,9 @@ class InternalNotificationController {
     HttpResponse<DispatchNotificationResponse> dispatch(
             @Nullable @Header("X-Internal-Service-Secret") String providedSecret,
             @Body @Valid InternalDispatchNotificationRequest request) {
-        if (!isAuthorized(providedSecret)) {
+        if (!authorization.authorized(providedSecret)) {
             return HttpResponse.unauthorized();
         }
         return HttpResponse.ok(notifications.dispatchInternal(request));
-    }
-
-    private boolean isAuthorized(@Nullable String providedSecret) {
-        if (providedSecret == null || providedSecret.isBlank()) {
-            return false;
-        }
-        return matchesSecret(providedSecret, properties.internalSecret())
-                || matchesSecret(providedSecret, properties.previousInternalSecret());
-    }
-
-    private static boolean matchesSecret(String provided, @Nullable String expected) {
-        if (expected == null || expected.isBlank()) {
-            return false;
-        }
-        return MessageDigest.isEqual(
-                provided.getBytes(StandardCharsets.UTF_8),
-                expected.getBytes(StandardCharsets.UTF_8));
     }
 }
