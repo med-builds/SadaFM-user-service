@@ -160,6 +160,71 @@ class DmApiTest extends ApiTestBase {
     }
 
     @Test
+    void linkedCorrectionDoesNotDiscloseTheOriginalAfterItIsHidden() throws Exception {
+        reset(true);
+        String thread = open(ALICE, BOB);
+        String original = "Private original wording";
+        String parent = (String) message(thread, UUID.randomUUID(), original).get("id");
+        accept(thread);
+        send(HttpRequest.DELETE(DM + "/messages/" + parent + "?scope=SELF"), BOB);
+
+        var bobEvents = new LinkedBlockingQueue<DmStreamEvent>();
+        var bob = streams.register(id(BOB));
+        var subscription = bob.asFlux().subscribe(frame -> {
+            if (frame.getData() instanceof DmStreamEvent event) bobEvents.add(event);
+        });
+        try {
+            var sent = post(messages(thread), ALICE, Map.of("kind", "CORRECTION", "clientMsgId", UUID.randomUUID(),
+                "body", original, "correctedBody", "Suggested wording", "replyToMessageId", parent));
+            String messageId = (String) sent.get("id");
+            assertNull(sent.get("body"));
+            assertEquals(original, ((Map<?, ?>) sent.get("reply")).get("snippet"));
+
+            var received = bobEvents.poll(1, TimeUnit.SECONDS);
+            assertNotNull(received);
+            assertNull(received.message().body());
+            assertEquals("Suggested wording", received.message().correctedBody());
+            assertTrue(received.message().reply().deleted());
+            assertNull(received.message().reply().snippet());
+
+            // Simulate a historic linked correction containing the removed duplicate.
+            transactions.executeWrite(tx -> {
+                try (var body = tx.getConnection().prepareStatement(
+                         "UPDATE dm_schema.dm_messages SET body = ? WHERE id = ?");
+                     var preview = tx.getConnection().prepareStatement(
+                         "UPDATE dm_schema.dm_conversations SET last_message_preview = ? WHERE id = ?")) {
+                    body.setString(1, original);
+                    body.setObject(2, UUID.fromString(messageId));
+                    body.executeUpdate();
+                    preview.setString(1, "Correction: " + original);
+                    preview.setObject(2, UUID.fromString(thread));
+                    preview.executeUpdate();
+                    return null;
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            var stored = items(get(messages(thread), BOB)).getFirst();
+            assertNull(stored.get("body"));
+            assertNull(((Map<?, ?>) stored.get("reply")).get("snippet"));
+            assertEquals("Correction", items(get(DM + "/conversations", BOB)).getFirst().get("lastMessagePreview"));
+
+            patch(DM + "/messages/" + messageId, ALICE, Map.of("correctedBody", "Edited wording"));
+            var edited = bobEvents.poll(1, TimeUnit.SECONDS);
+            assertNotNull(edited);
+            assertNull(edited.message().body());
+            assertEquals("Edited wording", edited.message().correctedBody());
+
+            var nested = post(messages(thread), BOB, Map.of("kind", "TEXT", "clientMsgId", UUID.randomUUID(),
+                "body", "Reply to suggestion", "replyToMessageId", messageId));
+            assertEquals("Correction", ((Map<?, ?>) nested.get("reply")).get("snippet"));
+        } finally {
+            subscription.dispose();
+            streams.unregister(id(BOB), bob);
+        }
+    }
+
+    @Test
     void liveChangesShareTheDurableSequenceAndProtectViewerSpecificReplyQuotes() throws Exception {
         reset(true);
         String thread = open(ALICE, BOB);

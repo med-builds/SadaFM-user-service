@@ -411,9 +411,10 @@ class DmServiceImpl implements DmService {
                 if (body == null) throw new HttpStatusException(HttpStatus.BAD_REQUEST, "Empty message");
             }
             case CORRECTION -> {
-                body = DmTextSanitizer.cleanText(req.body(), 300);
+                // The original of a linked correction is only its viewer-scoped reply.
+                if (req.replyToMessageId() == null) body = DmTextSanitizer.cleanText(req.body(), 300);
                 correctedBody = DmTextSanitizer.cleanText(req.correctedBody(), 300);
-                if (body == null || correctedBody == null) {
+                if (correctedBody == null || (req.replyToMessageId() == null && body == null)) {
                     throw new HttpStatusException(HttpStatus.BAD_REQUEST, "Correction requires original and corrected text");
                 }
             }
@@ -657,9 +658,14 @@ class DmServiceImpl implements DmService {
         if (msg.createdAt().plus(config.editWindow()).isBefore(Instant.now())) {
             throw new HttpStatusException(HttpStatus.CONFLICT, "Edit window expired");
         }
-        String body = DmTextSanitizer.cleanText(req.body(), "CORRECTION".equals(msg.kind()) ? 300 : 1000);
+        boolean linkedCorrection = linkedCorrection(msg);
+        String body = linkedCorrection ? null
+            : DmTextSanitizer.cleanText(req.body(), "CORRECTION".equals(msg.kind()) ? 300 : 1000);
         String corrected = req.correctedBody() == null ? msg.correctedBody() : DmTextSanitizer.cleanText(req.correctedBody(), 300);
-        if (body == null) throw new HttpStatusException(HttpStatus.BAD_REQUEST, "Empty message");
+        if (!linkedCorrection && body == null) throw new HttpStatusException(HttpStatus.BAD_REQUEST, "Empty message");
+        if (linkedCorrection && corrected == null) {
+            throw new HttpStatusException(HttpStatus.BAD_REQUEST, "Correction requires corrected text");
+        }
 
         Instant now = Instant.now();
         if (repo.updateMessageBody(messageId, userId, body, corrected, now) != 1) throw messageUnavailable();
@@ -838,7 +844,11 @@ class DmServiceImpl implements DmService {
     private static ReplyPreview quote(DmMessageEntity target) {
         MessageKind kind = MessageKind.valueOf(target.kind());
         return new ReplyPreview(target.id(), target.senderId(), kind,
-            DmTextSanitizer.preview(kind, target.body(), target.voiceDurationMs()), false);
+            DmTextSanitizer.preview(kind, linkedCorrection(target) ? null : target.body(), target.voiceDurationMs()), false);
+    }
+
+    private static boolean linkedCorrection(DmMessageEntity row) {
+        return "CORRECTION".equals(row.kind()) && (row.replyToMessageId() != null || row.body() == null);
     }
 
     private MessageResponse toResponse(DmMessageEntity e, @Nullable ReplyPreview reply, List<ReactionEntry> reactions) {
@@ -852,7 +862,7 @@ class DmServiceImpl implements DmService {
         return new MessageResponse(
             e.id(), e.conversationId(), e.senderId(), e.clientMsgId(),
             MessageKind.valueOf(e.kind()),
-            deleted ? null : e.body(),
+            deleted || linkedCorrection(e) ? null : e.body(),
             deleted ? null : e.correctedBody(),
             deleted ? null : e.mediaUrl(),
             e.mediaObjectKey() != null && !deleted,

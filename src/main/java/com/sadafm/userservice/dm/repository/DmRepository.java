@@ -115,7 +115,9 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
                CASE WHEN last_msg.deleted_at IS NULL AND NOT (:userId = ANY(last_msg.hidden_for_user_ids))
                  THEN c.last_message_kind END AS last_message_kind,
                CASE WHEN last_msg.deleted_at IS NULL AND NOT (:userId = ANY(last_msg.hidden_for_user_ids))
-                 THEN c.last_message_preview END AS last_message_preview,
+                 THEN CASE WHEN last_msg.kind = 'CORRECTION' AND (last_msg.reply_to_message_id IS NOT NULL OR last_msg.body IS NULL)
+                   THEN 'Correction' ELSE c.last_message_preview END
+               END AS last_message_preview,
                c.last_message_at,
                m.last_read_message_id, m.muted_until, m.archived_at,
                (
@@ -243,7 +245,9 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
     @Query("""
         SELECT id, sender_id,
                CASE WHEN deleted_at IS NULL AND NOT (:viewer = ANY(hidden_for_user_ids)) THEN kind END AS kind,
-               CASE WHEN deleted_at IS NULL AND NOT (:viewer = ANY(hidden_for_user_ids)) THEN body END AS body,
+               CASE WHEN deleted_at IS NULL AND NOT (:viewer = ANY(hidden_for_user_ids))
+                      AND NOT (kind = 'CORRECTION' AND reply_to_message_id IS NOT NULL)
+                 THEN body END AS body,
                CASE WHEN deleted_at IS NULL AND NOT (:viewer = ANY(hidden_for_user_ids))
                     THEN voice_duration_ms END AS voice_duration_ms
         FROM dm_schema.dm_messages WHERE conversation_id = :conversationId AND id IN (:messageIds)
@@ -284,7 +288,7 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         SET body = :body, corrected_body = :correctedBody, edited_at = :now
         WHERE id = :messageId AND sender_id = :senderId AND deleted_at IS NULL
         """)
-    int updateMessageBody(UUID messageId, UUID senderId, String body, @Nullable String correctedBody, Instant now);
+    int updateMessageBody(UUID messageId, UUID senderId, @Nullable String body, @Nullable String correctedBody, Instant now);
 
     @Query("""
         UPDATE dm_schema.dm_messages
