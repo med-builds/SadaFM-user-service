@@ -1,7 +1,6 @@
 package com.sadafm.userservice.shared.observability;
 
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.context.annotation.Value;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Context;
@@ -9,6 +8,7 @@ import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
 import io.opentelemetry.sdk.trace.samplers.SamplingDecision;
 import io.opentelemetry.sdk.trace.samplers.SamplingResult;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
 import java.util.List;
@@ -52,7 +52,12 @@ public class ErrorAwareTraceSampler implements Sampler {
 
     private final Sampler delegate;
 
-    public ErrorAwareTraceSampler(@Value("${otel.traces.sampler.arg:0.1}") double ratio) {
+    @Inject
+    public ErrorAwareTraceSampler(TraceSamplerProperties properties) {
+        this(properties.arg());
+    }
+
+    public ErrorAwareTraceSampler(double ratio) {
         double clamped = Math.max(0.0, Math.min(1.0, ratio));
         this.delegate = Sampler.parentBased(Sampler.traceIdRatioBased(clamped));
     }

@@ -99,12 +99,8 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
                   WHERE (b.blocker_id = :actorId AND b.blocked_id = candidate.id)
                      OR (b.blocker_id = candidate.id AND b.blocked_id = :actorId)
               )
-              AND NOT EXISTS (
-                  SELECT 1 FROM user_service.room_invitation_claim a
-                  WHERE a.recipient_id = candidate.id AND a.room_id = :roomId
-              )
             """, nativeQuery = true)
-    List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, String recipients, String flag);
+    List<UUID> roomInviteCandidates(UUID actorId, String recipients, String flag);
 
     @Query(value = """
             SELECT candidate.id

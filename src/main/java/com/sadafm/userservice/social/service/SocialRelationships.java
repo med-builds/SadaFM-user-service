@@ -10,4 +10,5 @@ public interface SocialRelationships {
     boolean followsBoth(UUID firstUserId, UUID secondUserId);
     boolean blockedBetween(UUID firstUserId, UUID secondUserId);
     List<UUID> findBlockedBetween(UUID userId, Collection<UUID> candidates);
+    List<UUID> findMutedLiveFollowers(UUID hostId, Collection<UUID> followerIds);
 }

@@ -53,12 +53,18 @@ public class ProfileStore {
     }
 
     public Map<UUID, Boolean> findActiveStatuses(Collection<UUID> ids) {
-        return users.findActiveStatuses(ids).stream()
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        return users.findActiveStatuses(uuidArray(ids)).stream()
                 .collect(java.util.stream.Collectors.toMap(row -> row.id(), row -> row.active()));
     }
 
     public List<User> findByIdIn(Collection<UUID> ids) {
-        return users.findByIdIn(ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return users.findByIds(uuidArray(ids));
     }
 
     public List<DiscoveredUser> searchByPrefix(UUID viewerId, String rangeStart, String rangeEnd, int limit) {
@@ -183,17 +189,35 @@ public class ProfileStore {
 
     public void replaceInterests(UUID userId, List<UserInterest> rows) {
         interests.deleteByUserId(userId);
-        rows.forEach(interests::save);
+        if (!rows.isEmpty()) {
+            String codes = rows.stream()
+                    .map(row -> row.interestCode().name())
+                    .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+            interests.insertAll(userId, codes);
+        }
     }
 
     public void replaceObjectives(UUID userId, List<UserLearningObjective> rows) {
         objectives.deleteByUserId(userId);
-        rows.forEach(objectives::save);
+        if (!rows.isEmpty()) {
+            String codes = rows.stream()
+                    .map(row -> row.objectiveCode().name())
+                    .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+            objectives.insertAll(userId, codes);
+        }
     }
 
     public void replaceAvailability(UUID userId, List<UserAvailability> rows) {
         availability.deleteByUserId(userId);
-        rows.forEach(availability::save);
+        if (!rows.isEmpty()) {
+            String days = rows.stream()
+                    .map(row -> Integer.toString(row.dayOfWeek()))
+                    .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+            String slots = rows.stream()
+                    .map(row -> row.slot().name())
+                    .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+            availability.insertAll(userId, days, slots);
+        }
     }
 
     /** The stored IANA timezone, read like the private gender: it is not part of the User entity. */
@@ -202,13 +226,20 @@ public class ProfileStore {
     }
 
     public Map<UUID, String> findTimezonesByIdIn(Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
         Map<UUID, String> result = new java.util.HashMap<>();
-        for (UserTimezone row : users.findTimezonesByIdIn(userIds)) {
+        for (UserTimezone row : users.findTimezonesByIds(uuidArray(userIds))) {
             if (row.timezone() != null) {
                 result.put(row.id(), row.timezone());
             }
         }
         return result;
+    }
+
+    private static String uuidArray(Collection<UUID> ids) {
+        return ids.stream().map(UUID::toString).collect(java.util.stream.Collectors.joining(",", "{", "}"));
     }
 
     public void updateTimezone(UUID userId, @io.micronaut.core.annotation.Nullable String timezone) {

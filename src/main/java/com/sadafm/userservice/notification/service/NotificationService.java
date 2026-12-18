@@ -44,6 +44,8 @@ public interface NotificationService {
 
     DispatchNotificationResponse dispatchInternal(@Valid @NotNull InternalDispatchNotificationRequest request);
 
+    List<UUID> roomInviteCandidates(@NotNull UUID actorId, @NotNull UUID roomId, @NotNull List<UUID> recipients);
+
     void notifyNewFollower(@NotNull UUID followerId, @NotNull UUID targetId);
 
     int pruneExpired();

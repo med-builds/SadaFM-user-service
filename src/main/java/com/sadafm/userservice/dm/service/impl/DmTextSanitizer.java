@@ -1,6 +1,7 @@
 package com.sadafm.userservice.dm.service.impl;
 
 import com.sadafm.userservice.dm.domain.MessageKind;
+import com.sadafm.userservice.shared.text.TextSanitizer;
 
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.exceptions.HttpStatusException;
@@ -12,10 +13,8 @@ final class DmTextSanitizer {
     private DmTextSanitizer() {}
 
     static String cleanText(String raw, int maxLen) {
-        if (raw == null) return null;
-        String stripped = raw.replaceAll("[\\p{Cntrl}\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "")
-                             .trim();
-        if (stripped.isEmpty()) return null;
+        String stripped = TextSanitizer.cleanSingleLine(raw);
+        if (stripped == null || stripped.isEmpty()) return null;
         return stripped.length() > maxLen ? stripped.substring(0, maxLen) : stripped;
     }
 

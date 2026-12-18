@@ -1,7 +1,6 @@
 package com.sadafm.userservice.shared.security;
 
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.context.annotation.Value;
 import jakarta.inject.Singleton;
 
 import java.nio.charset.StandardCharsets;
@@ -12,10 +11,9 @@ public class InternalServiceAuthorization {
     private final String current;
     private final String previous;
 
-    InternalServiceAuthorization(@Value("${notifications.internal-secret:}") String current,
-                                 @Value("${notifications.previous-internal-secret:}") String previous) {
-        this.current = current;
-        this.previous = previous;
+    InternalServiceAuthorization(InternalServiceAuthProperties properties) {
+        this.current = properties.internalSecret();
+        this.previous = properties.previousInternalSecret();
     }
 
     public boolean configured() {

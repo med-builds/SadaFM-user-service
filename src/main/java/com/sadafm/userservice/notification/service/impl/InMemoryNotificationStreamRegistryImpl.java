@@ -8,37 +8,57 @@ import io.micronaut.http.sse.Event;
 import jakarta.inject.Singleton;
 import reactor.core.publisher.Sinks;
 
-import java.util.Set;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Singleton
 class InMemoryNotificationStreamRegistryImpl implements NotificationStreamRegistry {
 
     private static final int SINK_BUFFER_SIZE = 64;
+    private static final int MAX_STREAMS_PER_USER = 5;
 
-    private final ConcurrentHashMap<UUID, Set<Sinks.Many<Event<?>>>> streams = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Deque<Sinks.Many<Event<?>>>> streams = new ConcurrentHashMap<>();
 
     @Override
     public Sinks.Many<Event<?>> register(UUID userId) {
         Sinks.Many<Event<?>> sink = Sinks.many().multicast().onBackpressureBuffer(SINK_BUFFER_SIZE, false);
-        streams.computeIfAbsent(userId, _ -> ConcurrentHashMap.newKeySet()).add(sink);
+        AtomicReference<Sinks.Many<Event<?>>> evicted = new AtomicReference<>();
+        streams.compute(userId, (_, existing) -> {
+            Deque<Sinks.Many<Event<?>>> deque = existing != null ? existing : new ArrayDeque<>(MAX_STREAMS_PER_USER + 1);
+            deque.addLast(sink);
+            if (deque.size() > MAX_STREAMS_PER_USER) {
+                evicted.set(deque.pollFirst());
+            }
+            return deque;
+        });
+        Sinks.Many<Event<?>> old = evicted.get();
+        if (old != null) {
+            old.tryEmitComplete();
+        }
         return sink;
     }
 
     @Override
     public void unregister(UUID userId, Sinks.Many<Event<?>> sink) {
-        streams.computeIfPresent(userId, (_, set) -> {
-            set.remove(sink);
-            return set.isEmpty() ? null : set;
+        streams.computeIfPresent(userId, (_, deque) -> {
+            deque.remove(sink);
+            return deque.isEmpty() ? null : deque;
         });
         sink.tryEmitComplete();
     }
 
     @Override
     public boolean isOnline(UUID userId) {
-        Set<Sinks.Many<Event<?>>> userSinks = streams.get(userId);
-        return userSinks != null && !userSinks.isEmpty();
+        boolean[] online = new boolean[1];
+        streams.computeIfPresent(userId, (_, deque) -> {
+            online[0] = !deque.isEmpty();
+            return deque;
+        });
+        return online[0];
     }
 
     @Override
@@ -59,15 +79,24 @@ class InMemoryNotificationStreamRegistryImpl implements NotificationStreamRegist
     }
 
     private void emitEvent(UUID userId, Event<?> event) {
-        Set<Sinks.Many<Event<?>>> userSinks = streams.get(userId);
-        if (userSinks == null || userSinks.isEmpty()) {
+        List<Sinks.Many<Event<?>>> snapshot = snapshotOf(userId);
+        if (snapshot.isEmpty()) {
             return;
         }
-        for (Sinks.Many<Event<?>> sink : userSinks) {
+        for (Sinks.Many<Event<?>> sink : snapshot) {
             Sinks.EmitResult result = sink.tryEmitNext(event);
             if (result.isFailure() && (result == Sinks.EmitResult.FAIL_TERMINATED || result == Sinks.EmitResult.FAIL_CANCELLED)) {
                 unregister(userId, sink);
             }
         }
+    }
+
+    private List<Sinks.Many<Event<?>>> snapshotOf(UUID userId) {
+        AtomicReference<List<Sinks.Many<Event<?>>>> copy = new AtomicReference<>(List.of());
+        streams.computeIfPresent(userId, (_, deque) -> {
+            copy.set(List.copyOf(deque));
+            return deque;
+        });
+        return copy.get();
     }
 }

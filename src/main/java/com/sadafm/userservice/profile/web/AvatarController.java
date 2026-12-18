@@ -24,7 +24,7 @@ import java.util.UUID;
 /** Uploaded profile pictures: the caller sets their own, and anyone may fetch one (an {@code <img>} cannot send a token). */
 @Controller("/api/v1/users")
 @Secured(SecurityRule.IS_AUTHENTICATED)
-@ExecuteOn(TaskExecutors.VIRTUAL)
+@ExecuteOn(TaskExecutors.BLOCKING)
 @RequiredArgsConstructor
 class AvatarController {
 

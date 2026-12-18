@@ -6,7 +6,6 @@ import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -17,7 +16,6 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @Singleton
-@Slf4j
 @RequiredArgsConstructor
 public class SocialGraphStore {
     private final FollowRepository follows;
@@ -78,16 +76,24 @@ public class SocialGraphStore {
         return follows.updateLiveNotificationsMuted(followerId, targetId, muted) > 0;
     }
 
+    public Optional<UUID> lockUser(UUID userId) {
+        return follows.lockUser(userId);
+    }
+
+    public boolean existsFollow(UUID followerId, UUID targetId) {
+        return follows.existsFollow(followerId, targetId);
+    }
+
+    public long countFollowing(UUID followerId) {
+        return follows.countFollowing(followerId);
+    }
+
+    public List<UUID> liveNotificationRecipientIds(UUID hostId) {
+        return follows.findLiveNotificationRecipientIds(hostId);
+    }
+
     public boolean follow(UUID followerId, UUID targetId) {
-        Instant now = Instant.now();
-        int inserted = follows.follow(followerId, targetId, now);
-        try {
-            graph.recordFollow(followerId, targetId, now);
-        } catch (RuntimeException e) {
-            log.warn("Follow {} -> {} saved, but Redis could not record it: dropping both users' cached graphs", followerId, targetId, e);
-            dropCachedGraphs(followerId, targetId);
-        }
-        return inserted > 0;
+        return follows.follow(followerId, targetId, Instant.now()) > 0;
     }
 
     public boolean unfollow(UUID followerId, UUID targetId) {
@@ -179,13 +185,5 @@ public class SocialGraphStore {
 
     private void recordCacheAccess(boolean loaded) {
         metrics.counter("sadafm.cache.accesses", "cache", "graph", "result", loaded ? "hit" : "miss").increment();
-    }
-
-    private void dropCachedGraphs(UUID a, UUID b) {
-        try {
-            graph.evict(Set.of(a, b));
-        } catch (RuntimeException e) {
-            log.warn("Could not drop the cached graphs of {} and {}; they stay until they expire", a, b, e);
-        }
     }
 }

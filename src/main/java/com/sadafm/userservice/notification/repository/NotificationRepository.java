@@ -61,12 +61,17 @@ interface NotificationRepository extends CrudRepository<Notification, UUID> {
             """, nativeQuery = true)
     List<Notification> findMissedAfter(UUID recipientId, Instant afterCreatedAt, UUID afterId, int limit);
 
-    @Query("""
+    @Query(value = """
             DELETE FROM notifications_schema.notifications
-            WHERE (is_read = TRUE AND created_at < :readBefore)
-               OR (is_read = FALSE AND created_at < :unreadBefore)
-            """)
-    int deleteExpired(Instant readBefore, Instant unreadBefore);
+            WHERE id IN (
+                SELECT id FROM notifications_schema.notifications
+                WHERE (is_read = TRUE AND created_at < :readBefore)
+                   OR (is_read = FALSE AND created_at < :unreadBefore)
+                ORDER BY created_at ASC
+                LIMIT :limit
+            )
+            """, nativeQuery = true)
+    int deleteExpiredBatch(Instant readBefore, Instant unreadBefore, int limit);
 
     int deleteByIdAndRecipientId(UUID id, UUID recipientId);
 
@@ -75,9 +80,18 @@ interface NotificationRepository extends CrudRepository<Notification, UUID> {
     int deleteByRecipientIdAndReadFalse(UUID recipientId);
 
     int deleteByRecipientIdAndTypeIn(UUID recipientId, Collection<NotificationType> types);
+
     @Query("DELETE FROM notifications_schema.dispatch_claims WHERE dedup_key = :key")
     void clearDispatchClaim(String key);
 
-    @Query("DELETE FROM notifications_schema.dispatch_claims WHERE expires_at <= :now")
-    void deleteExpiredDispatchClaims(Instant now);
+    @Query(value = """
+            DELETE FROM notifications_schema.dispatch_claims
+            WHERE dedup_key IN (
+                SELECT dedup_key FROM notifications_schema.dispatch_claims
+                WHERE expires_at <= :now
+                ORDER BY expires_at ASC
+                LIMIT :limit
+            )
+            """, nativeQuery = true)
+    int deleteExpiredDispatchClaimsBatch(Instant now, int limit);
 }

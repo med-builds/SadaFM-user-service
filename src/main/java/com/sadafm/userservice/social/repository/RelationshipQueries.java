@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Singleton
 @RequiredArgsConstructor
@@ -32,5 +33,13 @@ class RelationshipQueries implements SocialRelationships {
 
     public List<UUID> findBlockedBetween(UUID userId, Collection<UUID> candidates) {
         return blocks.findBlockedBetween(userId, candidates);
+    }
+
+    public List<UUID> findMutedLiveFollowers(UUID hostId, Collection<UUID> followerIds) {
+        if (followerIds == null || followerIds.isEmpty()) {
+            return List.of();
+        }
+        String pgArray = followerIds.stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}"));
+        return follows.findMutedFollowerIds(hostId, pgArray);
     }
 }

@@ -51,7 +51,7 @@ import java.util.UUID;
 /** Profiles, the language matrix and discovery. {@code me} is the caller, taken from the verified token. */
 @Controller("/api/v1/users")
 @Secured(SecurityRule.IS_AUTHENTICATED)
-@ExecuteOn(TaskExecutors.VIRTUAL)
+@ExecuteOn(TaskExecutors.BLOCKING)
 @Validated
 @RequiredArgsConstructor
 class UserProfileController {

@@ -2,6 +2,7 @@ package com.sadafm.userservice.dm.web;
 
 import com.sadafm.userservice.dm.dto.RoomInvitationRequest;
 import com.sadafm.userservice.dm.service.DmService;
+import com.sadafm.userservice.shared.config.ProblemType;
 import com.sadafm.userservice.shared.security.InternalServiceAuthorization;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpResponse;
@@ -32,7 +33,9 @@ class DmInvitationController {
     @Post
     HttpResponse<Void> invite(@Nullable @Header("X-Internal-Service-Secret") String secret,
                              @Valid @Body RoomInvitationRequest request) {
-        if (!authorization.authorized(secret)) return HttpResponse.unauthorized();
+        if (!authorization.authorized(secret)) {
+            throw ProblemType.UNAUTHORIZED.because("Missing or invalid internal service secret");
+        }
         dm.sendInvitation(request);
         return HttpResponse.noContent();
     }

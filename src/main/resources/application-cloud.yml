@@ -20,15 +20,28 @@ micronaut:
   server:
     port: ${PORT:8080}
 
+dpop:
+  enabled: ${DPOP_ENABLED:true}
+  require: ${DPOP_REQUIRE:true}
+  public-origins:
+    - https://sadafm.com
+    - https://www.sadafm.com
+    - https://jtalk-mocha.vercel.app
+    - https://sadafm-user-service.onrender.com
+
 datasources:
   default:
     url: ${DATASOURCES_DEFAULT_URL}
     username: ${DATASOURCES_DEFAULT_USERNAME}
     password: ${DATASOURCES_DEFAULT_PASSWORD}
+    maximum-pool-size: 3
+    minimum-idle: 1
 
 # Redis on Upstash: the same instance as the live communication service. This service only touches keys that start with "user:".
 redis:
   uri: ${REDIS_URI}
+  health:
+    enabled: false
 
 flyway:
   datasources:

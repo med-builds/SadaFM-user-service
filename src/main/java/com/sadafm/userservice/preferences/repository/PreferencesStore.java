@@ -60,7 +60,7 @@ public class PreferencesStore {
 
     public List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients) {
         return recipients.isEmpty() ? List.of()
-                : repository.roomInviteCandidates(actorId, roomId, uuidArray(recipients), "roomDirectInvite");
+                : repository.roomInviteCandidates(actorId, uuidArray(recipients), "roomDirectInvite");
     }
 
     public List<UUID> visibleUsers(List<UUID> userIds) {

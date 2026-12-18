@@ -16,16 +16,18 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 
 /** What a picture a user uploads must be, how oversized uploads are normalized, and where it is served from. */
 final class AvatarImages {
 
     private static final int MIN_SIDE = 64;
     private static final int MAX_STORED_SIDE = 1024;
-    private static final int MAX_DECODE_SIDE = 4096;
+    private static final int MAX_DECODE_SIDE = 2048;
     private static final int MAX_RAW_UPLOAD_BYTES = 5 * 1024 * 1024;
     private static final int TARGET_SIDE = 256;
     private static final float[] JPEG_QUALITIES = {0.88f, 0.78f, 0.65f, 0.50f};
+    private static final Semaphore DECODE_LIMITER = new Semaphore(2);
 
     record PreparedAvatar(String contentType, byte[] image) {
     }
@@ -104,41 +106,51 @@ final class AvatarImages {
     }
 
     private static PreparedAvatar resizeToSquareJpeg(byte[] image, int maxStoredBytes) {
-        BufferedImage decoded;
         try {
-            decoded = ImageIO.read(new ByteArrayInputStream(image));
-        } catch (IOException e) {
-            throw unreadable();
+            DECODE_LIMITER.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ProblemType.AVATAR_INVALID.because("Avatar processing was interrupted");
         }
-        if (decoded == null) {
-            throw unreadable();
-        }
-        int width = decoded.getWidth();
-        int height = decoded.getHeight();
-        int crop = Math.min(width, height);
-        int sx = (width - crop) / 2;
-        int sy = (height - crop) / 2;
-
-        BufferedImage square = new BufferedImage(TARGET_SIDE, TARGET_SIDE, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = square.createGraphics();
         try {
-            g.setColor(Color.WHITE);
-            g.fillRect(0, 0, TARGET_SIDE, TARGET_SIDE);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.drawImage(decoded, 0, 0, TARGET_SIDE, TARGET_SIDE, sx, sy, sx + crop, sy + crop, null);
-        } finally {
-            g.dispose();
-        }
-
-        for (float quality : JPEG_QUALITIES) {
-            byte[] encoded = encodeJpeg(square, quality);
-            if (encoded.length <= maxStoredBytes) {
-                return new PreparedAvatar("image/jpeg", encoded);
+            BufferedImage decoded;
+            try {
+                decoded = ImageIO.read(new ByteArrayInputStream(image));
+            } catch (IOException e) {
+                throw unreadable();
             }
+            if (decoded == null) {
+                throw unreadable();
+            }
+            int width = decoded.getWidth();
+            int height = decoded.getHeight();
+            int crop = Math.min(width, height);
+            int sx = (width - crop) / 2;
+            int sy = (height - crop) / 2;
+
+            BufferedImage square = new BufferedImage(TARGET_SIDE, TARGET_SIDE, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = square.createGraphics();
+            try {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, TARGET_SIDE, TARGET_SIDE);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.drawImage(decoded, 0, 0, TARGET_SIDE, TARGET_SIDE, sx, sy, sx + crop, sy + crop, null);
+            } finally {
+                g.dispose();
+            }
+
+            for (float quality : JPEG_QUALITIES) {
+                byte[] encoded = encodeJpeg(square, quality);
+                if (encoded.length <= maxStoredBytes) {
+                    return new PreparedAvatar("image/jpeg", encoded);
+                }
+            }
+            throw ProblemType.AVATAR_INVALID.because("The picture could not be compressed under " + maxStoredBytes / 1024 + " kB");
+        } finally {
+            DECODE_LIMITER.release();
         }
-        throw ProblemType.AVATAR_INVALID.because("The picture could not be compressed under " + maxStoredBytes / 1024 + " kB");
     }
 
     private static byte[] encodeJpeg(BufferedImage image, float quality) {

@@ -136,6 +136,8 @@ class NotificationServiceImpl implements NotificationService {
                 .toList();
     }
 
+    private static final int MAX_DEVICE_TOKENS_PER_USER = 10;
+
     @Override
     public void registerPushDeviceToken(UUID userId, PushDeviceTokenRequest request) {
         String token = validateDeviceToken(request.token());
@@ -145,6 +147,7 @@ class NotificationServiceImpl implements NotificationService {
                 token,
                 clamp(request.platform(), 24),
                 Instant.now());
+        store.pruneExcessDeviceTokens(userId, MAX_DEVICE_TOKENS_PER_USER);
     }
 
     /**
@@ -209,6 +212,19 @@ class NotificationServiceImpl implements NotificationService {
                 insertedIds, request.actorId(), actor, request.type(), request.referenceId(), title, body, now);
 
         return new DispatchNotificationResponse(insertedIds.size(), false);
+    }
+
+    @Override
+    public List<UUID> roomInviteCandidates(UUID actorId, UUID roomId, List<UUID> recipients) {
+        List<UUID> eligible = preferences.roomInviteCandidates(actorId, roomId, recipients);
+        if (eligible.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> claimed = store.findClaimedRoomInviteRecipients(roomId, eligible);
+        if (claimed.isEmpty()) {
+            return eligible;
+        }
+        return eligible.stream().filter(id -> !claimed.contains(id)).toList();
     }
 
     @Override

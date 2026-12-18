@@ -22,7 +22,6 @@ public class NotebookService {
 
     private final NotebookEntryRepository repository;
 
-    @Transactional
     public List<NotebookEntryResponse> list(UUID userId) {
         requireUser(userId);
         return repository.findByUserIdOrderBySavedAtDescIdAsc(userId).stream().map(NotebookService::response).toList();
@@ -49,7 +48,12 @@ public class NotebookService {
                 : timestampOrNull(request.reviewedAt());
         NotebookEntry entry = new NotebookEntry(existing == null ? id : existing.id(), userId, word, clue,
                 categoryLabel, personalNote, languageCode, savedAt, reviewedAt);
-        return response(existing == null ? repository.save(entry) : repository.update(entry));
+        if (existing == null) {
+            return response(repository.save(entry));
+        }
+        repository.updateEntry(userId, entry.id(), entry.word(), entry.clue(), entry.categoryLabel(),
+                entry.personalNote(), entry.languageCode(), entry.savedAt(), entry.reviewedAt());
+        return response(entry);
     }
 
     @Transactional
@@ -57,7 +61,10 @@ public class NotebookService {
         lockUser(userId);
         NotebookEntry entry = repository.findByUserIdAndId(userId, id)
                 .orElseThrow(() -> ProblemType.NOTEBOOK_ENTRY_NOT_FOUND.because("Notebook entry not found"));
-        return response(repository.update(entry.reviewedAt(Instant.now())));
+        NotebookEntry updated = entry.reviewedAt(Instant.now());
+        repository.updateEntry(userId, updated.id(), updated.word(), updated.clue(), updated.categoryLabel(),
+                updated.personalNote(), updated.languageCode(), updated.savedAt(), updated.reviewedAt());
+        return response(updated);
     }
 
     @Transactional

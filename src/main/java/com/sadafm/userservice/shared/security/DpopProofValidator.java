@@ -16,10 +16,6 @@ import com.nimbusds.jose.jwk.OctetKeyPair;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.util.Base64URL;
 import com.nimbusds.jose.util.JSONObjectUtils;
-import io.lettuce.core.LettuceFutures;
-import io.lettuce.core.RedisFuture;
-import io.lettuce.core.SetArgs;
-import io.lettuce.core.api.StatefulRedisConnection;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
@@ -101,9 +97,11 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
     /** Redis keys claimed by a proof. Both services share one Upstash instance, hence the {@code user:} prefix of this service. */
     static final String JTI_KEY_PREFIX = "user:dpop:jti:";
 
-    /** How long the Redis replay claim may take. Same bound as {@code RedisRepository.TIMEOUT}; duplicated, not referenced, because
-     * config classes may not depend on the repository package (see ArchitectureTest). A slow Redis fails the request, never the proof. */
-    private static final Duration REDIS_TIMEOUT = Duration.ofSeconds(2);
+    /** Request attribute carrying the verified {@code jti} to {@link DpopReplayFilter} for non-blocking Redis claiming. */
+    static final String DPOP_JTI_ATTRIBUTE = "sadafm.dpop.jti";
+
+    /** How long the Redis replay claim may take. A slow Redis fails the request, never the proof. */
+    static final Duration REDIS_TIMEOUT = Duration.ofSeconds(2);
 
     /** A {@code jti} longer than this is rejected outright, so a hostile proof cannot make Redis store an unbounded key. */
     private static final int MAX_JTI_LENGTH = 256;
@@ -112,7 +110,6 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
     private static final Set<String> SYMMETRIC_ALGORITHMS = Set.of("HS256", "HS384", "HS512");
 
     private final DpopProperties properties;
-    private final StatefulRedisConnection<String, String> redis;
     private final HttpHostResolver httpHostResolver;
     private final BusinessMetrics metrics;
 
@@ -124,8 +121,8 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         try {
             return validateProof(claims, request);
         } catch (Exception e) {
-            // Every failure mode is a rejection; the reason is logged, never any token or proof material.
-            return reject("other", "DPoP proof rejected: " + e);
+            // Every failure mode is a rejection; log only the exception class, never any token or proof material.
+            return reject("other", "DPoP proof rejected: " + e.getClass().getSimpleName());
         }
     }
 
@@ -217,8 +214,9 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
             return reject("other", "DPoP proof rejected: cnf.jkt is not the thumbprint of the proof's jwk");
         }
 
-        // 13. The proof has not been used before.
-        return claimJti(jti);
+        // 13. Hand off jti to the non-blocking DpopReplayFilter so Redis I/O never blocks Netty event-loop threads.
+        request.setAttribute(DPOP_JTI_ATTRIBUTE, jti);
+        return true;
     }
 
     /** Counts the rejection under a bounded reason tag, logs it, and rejects. */
@@ -291,21 +289,26 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         return false;
     }
 
-    /** Every URI this proof may legitimately name: allowlisted public origins + path, then forwarded-host expected. */
+    /**
+     * Every URI this proof may legitimately name: when {@code dpop.public-origins} is configured, only those allowlisted origins are
+     * accepted (preventing {@code X-Forwarded-Host} spoofing); when empty (local/test), falls back to host resolution.
+     */
     private List<String> expectedHtuCandidates(HttpRequest<?> request) {
         String rawPath = request.getUri().getRawPath();
         String path = rawPath != null ? rawPath : request.getPath();
-        List<String> candidates = new java.util.ArrayList<>();
         List<String> origins = properties.publicOrigins();
         if (origins != null) {
+            List<String> allowlisted = new java.util.ArrayList<>();
             for (String origin : origins) {
                 if (origin != null && !origin.isBlank()) {
-                    candidates.add(origin.trim().replaceAll("/+$", "") + path);
+                    allowlisted.add(origin.trim().replaceAll("/+$", "") + path);
                 }
             }
+            if (!allowlisted.isEmpty()) {
+                return allowlisted;
+            }
         }
-        candidates.add(expectedHtu(request));
-        return candidates;
+        return List.of(expectedHtu(request));
     }
 
     private static boolean hasCnfJkt(Claims claims) {
@@ -386,22 +389,6 @@ class DpopProofValidator implements GenericJwtClaimsValidator<HttpRequest<?>> {
         }
         String thumbprint = jwk.computeThumbprint().toString();
         return MessageDigest.isEqual(thumbprint.getBytes(StandardCharsets.UTF_8), jktString.getBytes(StandardCharsets.UTF_8));
-    }
-
-    /**
-     * Atomically claims this {@code jti} in Redis: {@code SET key 1 NX EX <ttl>}. The key already existing means the proof was
-     * replayed. A Redis that does not answer within the timeout fails the request rather than the check.
-     */
-    private boolean claimJti(String jti) {
-        RedisFuture<String> claimed = redis.async()
-                .set(JTI_KEY_PREFIX + jti, "1", SetArgs.Builder.nx().ex(properties.jtiTtl().getSeconds()));
-        if (!LettuceFutures.awaitAll(REDIS_TIMEOUT, claimed)) {
-            return reject("jti", "DPoP proof rejected: replay-store timeout");
-        }
-        if (!"OK".equals(claimed.toCompletableFuture().getNow(null))) {
-            return reject("jti", "DPoP proof rejected: jti was already claimed");
-        }
-        return true;
     }
 
     private static String stringClaim(Map<String, Object> claims, String name) {

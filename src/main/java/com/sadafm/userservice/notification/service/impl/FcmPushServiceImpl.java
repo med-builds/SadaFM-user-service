@@ -1,17 +1,19 @@
 package com.sadafm.userservice.notification.service.impl;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.sadafm.userservice.notification.config.FcmProperties;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
 import com.sadafm.userservice.notification.repository.NotificationStore;
 import com.sadafm.userservice.notification.service.PushService;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
-import io.micronaut.context.annotation.Value;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.serde.ObjectMapper;
+import io.micronaut.serde.annotation.Serdeable;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
@@ -26,6 +28,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,9 +43,9 @@ import java.util.concurrent.Semaphore;
  * Firebase Cloud Messaging (HTTP v1) push sender running on Micronaut's Virtual Thread
  * executor, bounded by a {@link Semaphore} (default 16) so 500-follower bursts never exhaust memory on 512MB RAM.
  *
- * <p>Credentials come from the {@code FIREBASE_SERVICE_ACCOUNT_JSON} environment variable (the service-account
- * JSON content, set in the Render dashboard — never committed). The project id is read from the same JSON.
- * Without it, push is silently disabled: notifications still persist and stream over SSE.
+ * <p>Credentials come from the {@code FIREBASE_SERVICE_ACCOUNT_JSON} environment variable (bound via
+ * {@link FcmProperties}). The project id is read from the same JSON. Without it, push is silently disabled:
+ * notifications still persist and stream over SSE.
  */
 @Singleton
 @Slf4j
@@ -83,10 +86,11 @@ class FcmPushServiceImpl implements PushService {
             NotificationProperties properties,
             ObjectMapper objectMapper,
             @Named(TaskExecutors.BLOCKING) ExecutorService blockingExecutor,
-            @Value("${FIREBASE_SERVICE_ACCOUNT_JSON:}") @Nullable String serviceAccountJson,
+            FcmProperties fcmProperties,
             BusinessMetrics metrics) {
-        this(store, properties, objectMapper, blockingExecutor, defaultTransport(), metrics,
-                parseProjectId(serviceAccountJson, objectMapper), tokenProviderFor(serviceAccountJson));
+        this(store, properties, objectMapper, blockingExecutor, defaultTransport(objectMapper), metrics,
+                parseProjectId(fcmProperties.serviceAccountJson(), objectMapper),
+                tokenProviderFor(fcmProperties.serviceAccountJson()));
     }
 
     FcmPushServiceImpl(
@@ -123,13 +127,18 @@ class FcmPushServiceImpl implements PushService {
     void sendDirectMessage(UUID recipientId, UUID conversationId, boolean request, @Nullable String preview) {
         // Data only. The worker checks the current account before showing a generic notice.
         sendPayloads(Map.of(recipientId, new PushPayload(UUID.randomUUID(), "MESSAGING_NOTICE",
-            conversationId, null, null, null, "/chats", recipientId, request ? "REQUEST" : "MESSAGE")));
+                conversationId, null, null, null, "/chats", recipientId, request ? "REQUEST" : "MESSAGE")));
     }
 
     private void sendPayloads(Map<UUID, PushPayload> notificationsByRecipient) {
         if (notificationsByRecipient.isEmpty() || projectId == null || tokenProvider == null) {
             return;
         }
+        Map<UUID, PushPayload> snapshot = Map.copyOf(notificationsByRecipient);
+        blockingExecutor.execute(() -> dispatchAsync(snapshot));
+    }
+
+    private void dispatchAsync(Map<UUID, PushPayload> notificationsByRecipient) {
         final String accessToken;
         try {
             accessToken = tokenProvider.accessToken();
@@ -145,19 +154,33 @@ class FcmPushServiceImpl implements PushService {
         if (targets.isEmpty()) {
             return;
         }
-        blockingExecutor.execute(() -> deliverAll(targets, notificationsByRecipient, accessToken));
+        deliverAll(targets, notificationsByRecipient, accessToken);
     }
 
     private void deliverAll(List<PushDeviceToken> targets, Map<UUID, PushPayload> notificationsByRecipient,
                             String accessToken) {
         Set<String> staleTokens = ConcurrentHashMap.newKeySet();
-        CompletableFuture<?>[] futures = targets.stream()
-                .map(deviceToken -> CompletableFuture.runAsync(
-                         () -> deliverSingle(deviceToken, notificationsByRecipient, staleTokens, accessToken),
-                        blockingExecutor))
-                .toArray(CompletableFuture[]::new);
-        if (futures.length > 0) {
-            CompletableFuture.allOf(futures).join();
+        List<CompletableFuture<Void>> futures = new ArrayList<>(targets.size());
+        for (PushDeviceToken deviceToken : targets) {
+            try {
+                concurrencyLimiter.acquire();
+            } catch (InterruptedException e) {
+                metrics.fcmFailure("transport");
+                Thread.currentThread().interrupt();
+                break;
+            }
+            try {
+                futures.add(CompletableFuture.runAsync(
+                        () -> deliverWithPermit(deviceToken, notificationsByRecipient, staleTokens, accessToken),
+                        blockingExecutor));
+            } catch (RuntimeException e) {
+                concurrencyLimiter.release();
+                metrics.fcmFailure("transport");
+                log.debug("Could not schedule FCM delivery: {}", e.toString());
+            }
+        }
+        if (!futures.isEmpty()) {
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
         }
         if (!staleTokens.isEmpty()) {
             try {
@@ -169,13 +192,9 @@ class FcmPushServiceImpl implements PushService {
         }
     }
 
-    private void deliverSingle(PushDeviceToken deviceToken, Map<UUID, PushPayload> notificationsByRecipient,
-                               Set<String> staleTokens, String accessToken) {
-        boolean acquired = false;
+    private void deliverWithPermit(PushDeviceToken deviceToken, Map<UUID, PushPayload> notificationsByRecipient,
+                                   Set<String> staleTokens, String accessToken) {
         try {
-            concurrencyLimiter.acquire();
-            acquired = true;
-
             var notification = notificationsByRecipient.get(deviceToken.userId());
             if (notification == null) return;
             byte[] body = buildFcmMessage(deviceToken.token(), notification);
@@ -197,9 +216,7 @@ class FcmPushServiceImpl implements PushService {
             metrics.fcmFailure("transport");
             log.debug("FCM delivery failed: {}", e.toString());
         } finally {
-            if (acquired) {
-                concurrencyLimiter.release();
-            }
+            concurrencyLimiter.release();
         }
     }
 
@@ -208,25 +225,21 @@ class FcmPushServiceImpl implements PushService {
     }
 
     private byte[] buildFcmMessage(String token, PushPayload notification) throws IOException {
-        String deepLink = notification.deepLink();
-
-        Map<String, Object> message = new LinkedHashMap<>();
-        message.put("token", token);
         if (notification.accountId() != null && notification.referenceId() != null) {
-            message.put("data", Map.of(
-                "type", notification.type(),
-                "accountId", notification.accountId().toString(),
-                "eventId", notification.id().toString(),
-                "conversationId", notification.referenceId().toString(),
-                "kind", notification.kind()
-            ));
-            return objectMapper.writeValueAsBytes(Map.of("message", message));
+            Map<String, String> dmData = Map.of(
+                    "type", notification.type(),
+                    "accountId", notification.accountId().toString(),
+                    "eventId", notification.id().toString(),
+                    "conversationId", notification.referenceId().toString(),
+                    "kind", notification.kind()
+            );
+            return objectMapper.writeValueAsBytes(new FcmEnvelope(new FcmMessage(token, null, dmData, null)));
         }
 
-        Map<String, Object> notificationBody = new LinkedHashMap<>();
-        notificationBody.put("title", notification.title() != null ? notification.title() : "SadaFM");
-        notificationBody.put("body", notification.body() != null ? notification.body() : "");
-        message.put("notification", notificationBody);
+        String deepLink = notification.deepLink();
+        FcmNotification fcmNotification = new FcmNotification(
+                notification.title() != null ? notification.title() : "SadaFM",
+                notification.body() != null ? notification.body() : "");
 
         // FCM data values must be strings; only non-null values are sent.
         Map<String, String> data = new LinkedHashMap<>();
@@ -239,11 +252,45 @@ class FcmPushServiceImpl implements PushService {
             data.put("actorName", notification.actorName());
         }
         data.put("url", deepLink);
-        message.put("data", data);
 
-        message.put("webpush", Map.of("fcm_options", Map.of("link", deepLink)));
+        FcmMessage message = new FcmMessage(
+                token,
+                fcmNotification,
+                data,
+                new FcmWebpush(new FcmOptions(deepLink)));
+        return objectMapper.writeValueAsBytes(new FcmEnvelope(message));
+    }
 
-        return objectMapper.writeValueAsBytes(Map.of("message", message));
+    @Serdeable.Serializable
+    record FcmEnvelope(FcmMessage message) {
+    }
+
+    @Serdeable.Serializable
+    record FcmMessage(
+            String token,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmNotification notification,
+            Map<String, String> data,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmWebpush webpush) {
+    }
+
+    @Serdeable.Serializable
+    record FcmNotification(String title, String body) {
+    }
+
+    @Serdeable.Serializable
+    record FcmWebpush(FcmOptions fcm_options) {
+    }
+
+    @Serdeable.Serializable
+    record FcmOptions(String link) {
+    }
+
+    @Serdeable.Deserializable
+    record FcmErrorEnvelope(@Nullable FcmErrorDetail error) {
+    }
+
+    @Serdeable.Deserializable
+    record FcmErrorDetail(@Nullable String status) {
     }
 
     private record PushPayload(UUID id, String type, @Nullable UUID referenceId, @Nullable String actorName,
@@ -251,7 +298,7 @@ class FcmPushServiceImpl implements PushService {
                                @Nullable UUID accountId, @Nullable String kind) {
         static PushPayload from(NotificationResponse notification) {
             return new PushPayload(notification.id(), notification.type().name(), notification.referenceId(),
-                notification.actorName(), notification.title(), notification.body(), deepLinkFor(notification), null, null);
+                    notification.actorName(), notification.title(), notification.body(), deepLinkFor(notification), null, null);
         }
     }
 
@@ -273,7 +320,6 @@ class FcmPushServiceImpl implements PushService {
             return null;
         }
         try {
-            // Micronaut Serde's ObjectMapper has no readTree(); decode to a Map instead.
             Object decoded = objectMapper.readValue(serviceAccountJson, Map.class);
             Object projectId = decoded instanceof Map<?, ?> map ? map.get("project_id") : null;
             String value = projectId instanceof String s ? s : null;
@@ -307,7 +353,7 @@ class FcmPushServiceImpl implements PushService {
         }
     }
 
-    private static FcmHttpTransport defaultTransport() {
+    private static FcmHttpTransport defaultTransport(ObjectMapper objectMapper) {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .build();
@@ -320,22 +366,24 @@ class FcmPushServiceImpl implements PushService {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                     .build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            return new SendResult(response.statusCode(), parseErrorStatus(response.body()));
+            return new SendResult(response.statusCode(), parseErrorStatus(response.body(), objectMapper));
         };
     }
 
     /** Extracts the FCM error {@code status} (e.g. {@code NOT_FOUND}, {@code UNREGISTERED}) from an error body. */
     @Nullable
     static String parseErrorStatus(@Nullable String responseBody) {
+        return parseErrorStatus(responseBody, ObjectMapper.getDefault());
+    }
+
+    @Nullable
+    private static String parseErrorStatus(@Nullable String responseBody, ObjectMapper mapper) {
         if (responseBody == null || responseBody.isBlank()) {
             return null;
         }
         try {
-            // Micronaut Serde's ObjectMapper has no readTree(); decode to a Map instead.
-            Object decoded = ObjectMapper.getDefault().readValue(responseBody, Map.class);
-            Object error = decoded instanceof Map<?, ?> map ? map.get("error") : null;
-            Object status = error instanceof Map<?, ?> errorMap ? errorMap.get("status") : null;
-            String value = status instanceof String s ? s : null;
+            FcmErrorEnvelope decoded = mapper.readValue(responseBody, FcmErrorEnvelope.class);
+            String value = decoded != null && decoded.error() != null ? decoded.error().status() : null;
             return value == null || value.isBlank() ? null : value;
         } catch (IOException e) {
             return null;

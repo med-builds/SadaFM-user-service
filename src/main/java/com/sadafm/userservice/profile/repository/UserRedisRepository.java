@@ -11,8 +11,11 @@ import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micronaut.serde.ObjectMapper;
 import jakarta.inject.Singleton;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -59,14 +62,17 @@ class UserRedisRepository extends RedisRepository {
             """;
 
     private final long ttlSeconds;
+    private final ObjectMapper objectMapper;
     private final Counter cacheHits;
     private final Counter cacheMisses;
     /** SHA-1 Redis gave the script when it was loaded; null until first needed, and again after Redis forgets it. */
     private volatile String putDigest;
 
-    public UserRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties, MeterRegistry metrics) {
+    public UserRedisRepository(StatefulRedisConnection<String, String> connection, UserProperties properties,
+                               MeterRegistry metrics, ObjectMapper objectMapper) {
         super(connection, metrics, "profile");
         this.ttlSeconds = properties.profileCacheTtl().toSeconds();
+        this.objectMapper = objectMapper;
         this.cacheHits = cacheCounter(metrics, "hit");
         this.cacheMisses = cacheCounter(metrics, "miss");
     }
@@ -160,9 +166,14 @@ class UserRedisRepository extends RedisRepository {
 
     /** Tells every subscriber that this user's profile changed. */
     public void announceUpdated(User user) {
-        String avatarField = user.avatarUrl() != null ? String.format(",\"avatar\":\"%s\"", user.avatarUrl()) : "";
-        redisRun(() -> connection.sync().publish(CHANNEL,
-                "{\"type\":\"USER_PROFILE_UPDATED\",\"userId\":\"%s\",\"version\":%d%s}".formatted(user.id(), version(user), avatarField)));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "USER_PROFILE_UPDATED");
+        payload.put("userId", user.id().toString());
+        payload.put("version", version(user));
+        if (user.avatarUrl() != null) {
+            payload.put("avatar", user.avatarUrl());
+        }
+        redisRun(() -> connection.sync().publish(CHANNEL, writeJson(payload)));
     }
 
     /** Drops the cached profile of a user whose account was deleted. */
@@ -172,7 +183,18 @@ class UserRedisRepository extends RedisRepository {
 
     /** Tells every subscriber that this user is gone, so they drop what they cached about them. */
     public void announceDeleted(UUID userId) {
-        redisRun(() -> connection.sync().publish(CHANNEL, "{\"type\":\"USER_DELETED\",\"userId\":\"%s\"}".formatted(userId)));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "USER_DELETED");
+        payload.put("userId", userId.toString());
+        redisRun(() -> connection.sync().publish(CHANNEL, writeJson(payload)));
+    }
+
+    private String writeJson(Map<String, Object> payload) {
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to serialize user event", e);
+        }
     }
 
     static String key(UUID userId) {

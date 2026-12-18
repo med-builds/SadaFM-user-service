@@ -21,7 +21,7 @@ public final class UserConstants {
      * it can never point elsewhere), or empty (which clears the avatar). Nothing else, so a profile can never carry a {@code javascript:}
      * link, an {@code http:} one or a protocol-relative {@code //host} one.
      */
-    public static final String AVATAR_PATTERN = "^(https://\\S+|/(?![/])(?!.*\\.\\.)[A-Za-z0-9._/-]+)?$";
+    public static final String AVATAR_PATTERN = "^(https://[^\\s\"'\\\\<>`{}]+|/(?![/])(?!.*\\.\\.)[A-Za-z0-9._/-]+)?$";
     /** At least one visible character. */
     public static final String NOT_BLANK_PATTERN = ".*\\S.*";
 

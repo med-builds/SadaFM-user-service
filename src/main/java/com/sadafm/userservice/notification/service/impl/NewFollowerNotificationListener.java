@@ -22,7 +22,7 @@ import lombok.extern.slf4j.Slf4j;
 @Singleton
 @Slf4j
 @RequiredArgsConstructor
-class NewFollowerNotificationListenerImpl {
+class NewFollowerNotificationListener {
 
     private final NotificationService notifications;
     private final SocialRelationships follows;

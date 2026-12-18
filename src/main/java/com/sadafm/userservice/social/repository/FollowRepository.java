@@ -24,6 +24,26 @@ interface FollowRepository extends GenericRepository<FollowRow, UUID> {
     @Query("UPDATE user_service.follows SET live_notifications_muted = :muted WHERE follower_id = :followerId AND following_id = :targetId")
     int updateLiveNotificationsMuted(UUID followerId, UUID targetId, boolean muted);
 
+    @Query(value = "SELECT id FROM user_service.users WHERE id = :userId FOR UPDATE", nativeQuery = true)
+    Optional<UUID> lockUser(UUID userId);
+
+    @Query(value = "SELECT COUNT(*) FROM user_service.follows WHERE follower_id = :followerId", nativeQuery = true)
+    long countFollowing(UUID followerId);
+
+    @Query(value = """
+            SELECT follower_id FROM user_service.social_follow_pairs
+            WHERE following_id = :hostId AND live_notifications_muted = FALSE
+            """, nativeQuery = true)
+    List<UUID> findLiveNotificationRecipientIds(UUID hostId);
+
+    @Query(value = """
+            SELECT follower_id FROM user_service.social_follow_pairs
+            WHERE following_id = :hostId
+              AND follower_id = ANY(CAST(:followerIds AS uuid[]))
+              AND live_notifications_muted = TRUE
+            """, nativeQuery = true)
+    List<UUID> findMutedFollowerIds(UUID hostId, String followerIds);
+
     /** @return 1 if the follow was made, 0 if it already existed */
     @Query(value = """
             INSERT INTO user_service.follows (follower_id, following_id, created_at)

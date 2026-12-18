@@ -16,11 +16,16 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+
+import java.util.stream.Collectors;
 
 @Singleton
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 public class NotificationStore {
+    private static final int DELETE_BATCH_SIZE = 1000;
+
     private final NotificationRepository notifications;
     private final PushDeviceTokenRepository deviceTokens;
     private final NotificationBulkRepository bulkNotifications;
@@ -30,7 +35,13 @@ public class NotificationStore {
     }
 
     public int deleteExpired(Instant readBefore, Instant unreadBefore) {
-        return notifications.deleteExpired(readBefore, unreadBefore);
+        int total = 0;
+        int deleted;
+        do {
+            deleted = notifications.deleteExpiredBatch(readBefore, unreadBefore, DELETE_BATCH_SIZE);
+            total += deleted;
+        } while (deleted == DELETE_BATCH_SIZE);
+        return total;
     }
 
     public Optional<Notification> findByIdAndRecipientId(UUID id, UUID recipientId) {
@@ -78,6 +89,10 @@ public class NotificationStore {
         deviceTokens.upsert(id, userId, token, platform, createdAt);
     }
 
+    public int pruneExcessDeviceTokens(UUID userId, int maxTokens) {
+        return deviceTokens.pruneExcessTokens(userId, maxTokens);
+    }
+
     public int deleteByUserIdAndToken(UUID userId, String token) {
         return deviceTokens.deleteByUserIdAndToken(userId, token);
     }
@@ -87,7 +102,11 @@ public class NotificationStore {
     }
 
     public List<PushDeviceToken> findDeviceTokens(Collection<UUID> userIds) {
-        return deviceTokens.findByUserIdIn(userIds);
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        String pgArray = userIds.stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}"));
+        return deviceTokens.findByUserIds(pgArray);
     }
 
     public int deleteTokens(Collection<String> tokens) {
@@ -110,11 +129,18 @@ public class NotificationStore {
         return bulkNotifications.insertBatch(recipientIds, actorId, actorName, actorAvatar, type, referenceId, title, body, createdAt, dedupTtl);
     }
 
+    public Set<UUID> findClaimedRoomInviteRecipients(UUID roomId, Collection<UUID> recipients) {
+        return bulkNotifications.findClaimedRoomInviteRecipients(roomId, recipients);
+    }
+
     public void clearDedup(String key) {
         notifications.clearDispatchClaim(key);
     }
 
     public void deleteExpiredDedup(Instant now) {
-        notifications.deleteExpiredDispatchClaims(now);
+        int deleted;
+        do {
+            deleted = notifications.deleteExpiredDispatchClaimsBatch(now, DELETE_BATCH_SIZE);
+        } while (deleted == DELETE_BATCH_SIZE);
     }
 }

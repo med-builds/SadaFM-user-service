@@ -29,11 +29,29 @@ interface PushDeviceTokenRepository extends CrudRepository<PushDeviceToken, UUID
     void upsert(UUID id, UUID userId, String token,
                 @Nullable String platform, Instant createdAt);
 
+    @Query(value = """
+            DELETE FROM notifications_schema.push_device_tokens
+            WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY updated_at DESC, id DESC) AS rn
+                    FROM notifications_schema.push_device_tokens
+                    WHERE user_id = :userId
+                ) ranked
+                WHERE ranked.rn > :maxTokens
+            )
+            """, nativeQuery = true)
+    int pruneExcessTokens(UUID userId, int maxTokens);
+
     int deleteByUserIdAndToken(UUID userId, String token);
 
     int deleteByTokenIn(Collection<String> tokens);
 
     int deleteByUserId(UUID userId);
 
-    List<PushDeviceToken> findByUserIdIn(Collection<UUID> userIds);
+    @Query(value = """
+            SELECT id, user_id, token, platform, created_at, updated_at
+            FROM notifications_schema.push_device_tokens
+            WHERE user_id = ANY(CAST(:userIds AS uuid[]))
+            """, nativeQuery = true)
+    List<PushDeviceToken> findByUserIds(String userIds);
 }

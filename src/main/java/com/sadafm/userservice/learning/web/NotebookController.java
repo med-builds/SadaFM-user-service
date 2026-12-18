@@ -30,7 +30,7 @@ import java.util.UUID;
 
 @Controller("/api/v1/users/me/notebook")
 @Secured(SecurityRule.IS_AUTHENTICATED)
-@ExecuteOn(TaskExecutors.VIRTUAL)
+@ExecuteOn(TaskExecutors.BLOCKING)
 @Validated
 @RequiredArgsConstructor
 class NotebookController {

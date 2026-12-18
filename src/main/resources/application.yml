@@ -1,8 +1,4 @@
 micronaut:
-  caches:
-    klipy-gifs:
-      maximum-size: 256
-      expire-after-write: 5m
   metrics:
     enabled: true
     binders:
@@ -53,6 +49,7 @@ micronaut:
           issuer: https://${AUTH0_DOMAIN}/
           audience: ${AUTH0_AUDIENCE}
   server:
+    max-request-size: 5242880
     # A browser app on another origin (the frontend) may call this API. Origins are matched as a regular expression: any origin until
     # CORS_ALLOWED_ORIGINS narrows it to your frontend, e.g. CORS_ALLOWED_ORIGINS='https://app\.example\.com|http://localhost:4200'.
     # Callers authenticate with a header, not a cookie, so an open list exposes no one's session.
@@ -111,16 +108,13 @@ sadafm:
 # DPoP (RFC 9449) proof verification, bound from DpopProperties. No nonce flow: this service never sends a DPoP-Nonce challenge, so no
 # nonce claim is expected. A proof older than max-proof-age, or more than future-leeway in the future, is rejected.
 dpop:
-  enabled: ${DPOP_ENABLED:false}
-  require: ${DPOP_REQUIRE:false}
-  public-origins:
-    - https://sadafm.com
-    - https://www.sadafm.com
-    - https://jtalk-mocha.vercel.app
-    - https://sadafm-user-service.onrender.com
-  max-proof-age: PT60S
-  future-leeway: PT30S
-  jti-ttl: PT300S
+  enabled: ${DPOP_ENABLED:true}
+  require: ${DPOP_REQUIRE:true}
+  # Populated in application-cloud.yml (and application-dev.yml); empty here so local tests resolve their random localhost port.
+  public-origins: []
+  max-proof-age: PT15S
+  future-leeway: PT15S
+  jti-ttl: PT60S
   allowed-algorithms: [ES256]
 
 # PostgreSQL and Redis connections are intentionally NOT configured here:
@@ -132,8 +126,15 @@ datasources:
     db-type: postgres
     dialect: POSTGRES
     driver-class-name: org.postgresql.Driver
+    maximum-pool-size: 3
+    minimum-idle: 1
     # Fail fast when the database is down: Hikari's default is 30 s, which keeps probes and callers hanging.
     connection-timeout: 3000
+    idle-timeout: 60000
+
+redis:
+  health:
+    enabled: false
 
 flyway:
   datasources:
@@ -166,7 +167,7 @@ auth0:
 
 notifications:
   internal-secret: ${NOTIFICATIONS_INTERNAL_SECRET:}
-  vapid-public-key: ${VAPID_PUBLIC_KEY:}
-  vapid-private-key: ${VAPID_PRIVATE_KEY:}
-  vapid-subject: ${VAPID_SUBJECT:mailto:notifications@sadafm.app}
+  previous-internal-secret: ${NOTIFICATIONS_PREVIOUS_INTERNAL_SECRET:}
 
+firebase:
+  service-account-json: ${FIREBASE_SERVICE_ACCOUNT_JSON:}

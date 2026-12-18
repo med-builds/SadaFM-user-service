@@ -30,6 +30,7 @@ public interface DmService {
         String allowDirectMessages(UUID userId); // EVERYONE | FOLLOWING | MUTUAL | NOBODY
         boolean shareReadReceipts(UUID viewer, UUID peer);
         PushDelivery pushDelivery(UUID userId, boolean request);
+        boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences);
     }
 
     public enum PushDelivery { OFF, GENERIC, PREVIEW }

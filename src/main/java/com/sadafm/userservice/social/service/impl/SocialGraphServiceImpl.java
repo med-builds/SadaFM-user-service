@@ -17,10 +17,12 @@ import com.sadafm.userservice.social.repository.SocialGraphStore;
 import com.sadafm.userservice.social.service.SocialGraphService;
 import com.sadafm.userservice.social.service.SocialPairGuard;
 import io.micronaut.context.event.ApplicationEventPublisher;
+import io.micronaut.transaction.TransactionOperations;
 import io.micronaut.transaction.annotation.Transactional;
 import jakarta.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 
+import java.sql.Connection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +39,7 @@ class SocialGraphServiceImpl implements SocialGraphService {
     private final ProfileDirectory userService;
     private final SocialGraphStore graph;
     private final SocialPairGuard pairGuard;
+    private final TransactionOperations<Connection> transactions;
     private final ApplicationEventPublisher<FollowRemovedEvent> removedFollows;
     private final ApplicationEventPublisher<FollowGraphInvalidated> invalidated;
     private final ApplicationEventPublisher<NewFollowerEvent> newFollowers;
@@ -61,36 +64,40 @@ class SocialGraphServiceImpl implements SocialGraphService {
         if (followerId.equals(targetId)) {
             throw ProblemType.CANNOT_FOLLOW_SELF.because("You cannot follow yourself");
         }
-        // The common repeat (a double tap, a retry) is this one read and nothing else. A block removes the follow, so a set that holds it
-        // proves no block exists, and the follow could not have been made without both users.
+        // Fast path for repeat taps when Redis already holds the follow set.
         SocialGraphStore.Membership following = graph.followingMembership(followerId, targetId);
         if (following.member()) {
             return;
         }
+        // Profile existence check runs outside the DB transaction so Redis reads never hold a Hikari connection.
         boolean active = requireBoth(followerId, targetId);
         if (!active) {
             throw ProblemType.USER_NOT_FOUND.because("User " + targetId + " does not exist");
         }
-        if (graph.blockedBetween(followerId, targetId)) {
-            throw ProblemType.FOLLOW_NOT_ALLOWED.because("You cannot follow this user");
-        }
 
-        if (!following.loaded()) {
-            graph.ensureLoaded(followerId, GraphDirection.FOLLOWING);
-            following = graph.followingMembership(followerId, targetId);
-            if (following.member()) {
-                return;   // the set was cold, so only now can it say the follow already exists
+        boolean created = Boolean.TRUE.equals(transactions.executeWrite(status -> {
+            graph.lockUser(followerId)
+                    .orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("You have no profile yet: create it first"));
+            pairGuard.lockWithinTransaction(followerId, targetId);
+            if (graph.blockedBetween(followerId, targetId)) {
+                throw ProblemType.FOLLOW_NOT_ALLOWED.because("You cannot follow this user");
             }
-        }
-        if (following.size() >= properties.maxFollowing()) {
-            throw ProblemType.FOLLOW_LIMIT_REACHED.because("You can follow at most " + properties.maxFollowing() + " accounts");
-        }
-
-        boolean created = graph.follow(followerId, targetId);
+            if (graph.existsFollow(followerId, targetId)) {
+                return false;
+            }
+            if (graph.countFollowing(followerId) >= properties.maxFollowing()) {
+                throw ProblemType.FOLLOW_LIMIT_REACHED.because("You can follow at most " + properties.maxFollowing() + " accounts");
+            }
+            boolean inserted = graph.follow(followerId, targetId);
+            if (inserted) {
+                invalidated.publishEvent(new FollowGraphInvalidated(Set.of(followerId, targetId)));
+                newFollowers.publishEvent(new NewFollowerEvent(followerId, targetId));
+            }
+            return inserted;
+        }));
 
         if (created) {
             metrics.follow();
-            newFollowers.publishEvent(new NewFollowerEvent(followerId, targetId));
         }
     }
 
@@ -130,17 +137,20 @@ class SocialGraphServiceImpl implements SocialGraphService {
     }
 
     @Override
-    @Transactional
     public void block(UUID blockerId, UUID targetId) {
         if (blockerId.equals(targetId)) {
             throw ProblemType.CANNOT_BLOCK_SELF.because("You cannot block yourself");
         }
+        // Run Redis-backed profile verification before acquiring a PostgreSQL transaction connection.
         requireBoth(blockerId, targetId);
-        pairGuard.lockWithinTransaction(blockerId, targetId);
-        graph.block(blockerId, targetId);
-        removedFollows.publishEvent(new FollowRemovedEvent(blockerId, targetId));
-        removedFollows.publishEvent(new FollowRemovedEvent(targetId, blockerId));
-        invalidated.publishEvent(new FollowGraphInvalidated(Set.of(blockerId, targetId)));
+        transactions.executeWrite(status -> {
+            pairGuard.lockWithinTransaction(blockerId, targetId);
+            graph.block(blockerId, targetId);
+            removedFollows.publishEvent(new FollowRemovedEvent(blockerId, targetId));
+            removedFollows.publishEvent(new FollowRemovedEvent(targetId, blockerId));
+            invalidated.publishEvent(new FollowGraphInvalidated(Set.of(blockerId, targetId)));
+            return null;
+        });
     }
 
     @Override
@@ -155,6 +165,9 @@ class SocialGraphServiceImpl implements SocialGraphService {
     }
 
     private FollowListResponse list(UUID viewerId, UUID userId, GraphDirection direction, int page, int size) {
+        if (!viewerId.equals(userId) && graph.blockedBetween(viewerId, userId)) {
+            throw ProblemType.FOLLOW_NOT_ALLOWED.because("You cannot view this user's connections");
+        }
         SocialGraphStore.Page found = graph.page(userId, direction, (long) page * size, size);
         if (!found.loaded()) {
             userService.requireProfile(userId);

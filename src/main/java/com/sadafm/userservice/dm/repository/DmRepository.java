@@ -71,8 +71,8 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         """)
     int reopenRequest(UUID conversationId, UUID actorId, String state, @Nullable Instant expiresAt, Instant now);
 
-    @Query("UPDATE dm_schema.dm_conversation_members SET archived_at = NULL WHERE conversation_id = :conversationId")
-    void unarchiveMembers(UUID conversationId);
+    @Query("UPDATE dm_schema.dm_conversation_members SET archived_at = NULL, sort_at = :now, unread_count = 0 WHERE conversation_id = :conversationId")
+    void unarchiveMembers(UUID conversationId, Instant now);
 
     @Query("""
         UPDATE dm_schema.dm_conversations SET pending_message_count = pending_message_count + 1
@@ -81,9 +81,36 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         """)
     int reservePendingMessage(UUID conversationId, int maxCount);
 
-
-    @Query("INSERT INTO dm_schema.dm_conversation_members (conversation_id, user_id) VALUES (:conversationId, :userId) ON CONFLICT DO NOTHING")
+    @Query("""
+        INSERT INTO dm_schema.dm_conversation_members (conversation_id, user_id, sort_at)
+        SELECT c.id, :userId, c.last_message_at
+        FROM dm_schema.dm_conversations c
+        WHERE c.id = :conversationId
+        ON CONFLICT DO NOTHING
+        """)
     void ensureMember(UUID conversationId, UUID userId);
+
+    @Query("""
+        UPDATE dm_schema.dm_conversation_members
+        SET sort_at = GREATEST(sort_at, :createdAt),
+            unread_count = CASE WHEN user_id <> :senderId THEN unread_count + 1 ELSE unread_count END
+        WHERE conversation_id = :conversationId
+        """)
+    void recordMemberMessageSent(UUID conversationId, UUID senderId, Instant createdAt);
+
+    @Query("""
+        UPDATE dm_schema.dm_conversation_members member
+        SET unread_count = (
+            SELECT COUNT(*)::integer FROM dm_schema.dm_messages msg
+            WHERE msg.conversation_id = member.conversation_id
+              AND msg.sender_id <> member.user_id
+              AND msg.deleted_at IS NULL
+              AND NOT (member.user_id = ANY(msg.hidden_for_user_ids))
+              AND (member.last_read_at IS NULL OR (msg.created_at, msg.id) > (member.last_read_at, member.last_read_message_id))
+        )
+        WHERE member.conversation_id = :conversationId AND member.user_id = :userId
+        """)
+    void recomputeMemberUnread(UUID conversationId, UUID userId);
 
     @Query("UPDATE dm_schema.dm_conversation_members SET muted_until = :mutedUntil WHERE conversation_id = :conversationId AND user_id = :userId")
     int updateMute(UUID conversationId, UUID userId, @Nullable Instant mutedUntil);
@@ -93,7 +120,16 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
 
     @Query("""
         UPDATE dm_schema.dm_conversation_members member
-        SET last_read_message_id = target.id, last_read_at = target.created_at
+        SET last_read_message_id = target.id,
+            last_read_at = target.created_at,
+            unread_count = (
+                SELECT COUNT(*)::integer FROM dm_schema.dm_messages msg
+                WHERE msg.conversation_id = member.conversation_id
+                  AND msg.sender_id <> :userId
+                  AND msg.deleted_at IS NULL
+                  AND NOT (:userId = ANY(msg.hidden_for_user_ids))
+                  AND (msg.created_at, msg.id) > (target.created_at, target.id)
+            )
         FROM dm_schema.dm_messages target
         WHERE member.conversation_id = :conversationId AND member.user_id = :userId
           AND target.conversation_id = member.conversation_id AND target.id = :messageId
@@ -120,23 +156,16 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
                END AS last_message_preview,
                c.last_message_at,
                m.last_read_message_id, m.muted_until, m.archived_at,
-               (
-                 SELECT COUNT(*) FROM dm_schema.dm_messages msg
-                 WHERE msg.conversation_id = c.id
-                   AND msg.sender_id <> :userId
-                   AND msg.deleted_at IS NULL
-                   AND NOT (:userId = ANY(msg.hidden_for_user_ids))
-                   AND (m.last_read_at IS NULL OR (msg.created_at, msg.id) > (m.last_read_at, m.last_read_message_id))
-               ) AS unread_count, c.request_expires_at
-        FROM dm_schema.dm_conversations c
-        JOIN dm_schema.dm_conversation_members m
-          ON m.conversation_id = c.id AND m.user_id = :userId
+               m.unread_count, c.request_expires_at
+        FROM dm_schema.dm_conversation_members m
+        JOIN dm_schema.dm_conversations c
+          ON c.id = m.conversation_id
         LEFT JOIN dm_schema.dm_messages last_msg
           ON last_msg.id = c.last_message_id AND last_msg.conversation_id = c.id
         """;
 
     @Query(INBOX_PROJECTION + """
-        WHERE (c.user_low_id = :userId OR c.user_high_id = :userId)
+        WHERE m.user_id = :userId
           AND (c.state = 'ACTIVE' OR (c.state = 'PENDING_REQUEST' AND c.request_expires_at > NOW())
             OR (:tab = 'ARCHIVED' AND c.state = 'EXPIRED'))
           AND (c.requested_by_id = :userId OR c.state IN ('ACTIVE', 'EXPIRED') OR c.last_message_id IS NOT NULL)
@@ -145,15 +174,14 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
             OR (:tab = 'REQUESTS' AND m.archived_at IS NULL AND c.state = 'PENDING_REQUEST' AND c.requested_by_id <> :userId)
             OR (:tab = 'PRIMARY'  AND m.archived_at IS NULL AND (c.state = 'ACTIVE' OR c.requested_by_id = :userId))
           )
-          AND (CAST(:cursorAt AS timestamptz) IS NULL OR (c.last_message_at, c.id) < (:cursorAt, :cursorId))
-        ORDER BY c.last_message_at DESC, c.id DESC
+          AND (CAST(:cursorAt AS timestamptz) IS NULL OR (m.sort_at, m.conversation_id) < (:cursorAt, :cursorId))
+        ORDER BY m.sort_at DESC, m.conversation_id DESC
         LIMIT :limitPlusOne
         """)
     List<InboxRow> findInboxSlice(UUID userId, String tab, @Nullable Instant cursorAt, @Nullable UUID cursorId, int limitPlusOne);
 
     @Query(INBOX_PROJECTION + """
-        WHERE c.id = :conversationId
-          AND (c.user_low_id = :userId OR c.user_high_id = :userId)
+        WHERE m.conversation_id = :conversationId AND m.user_id = :userId
           AND (c.state IN ('ACTIVE', 'EXPIRED') OR
                (c.state = 'PENDING_REQUEST' AND c.request_expires_at > NOW()
                  AND (c.requested_by_id = :userId OR c.last_message_id IS NOT NULL)))
@@ -164,16 +192,8 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         SELECT COUNT(*)
         FROM dm_schema.dm_conversation_members m
         JOIN dm_schema.dm_conversations c ON c.id = m.conversation_id
-        WHERE m.user_id = :userId AND m.archived_at IS NULL
+        WHERE m.user_id = :userId AND m.archived_at IS NULL AND m.unread_count > 0
           AND (c.state = 'ACTIVE' OR (c.state = 'PENDING_REQUEST' AND c.request_expires_at > NOW()))
-          AND EXISTS (
-            SELECT 1 FROM dm_schema.dm_messages msg
-            WHERE msg.conversation_id = m.conversation_id
-              AND msg.sender_id <> :userId
-              AND msg.deleted_at IS NULL
-              AND NOT (:userId = ANY(msg.hidden_for_user_ids))
-              AND (m.last_read_at IS NULL OR (msg.created_at, msg.id) > (m.last_read_at, m.last_read_message_id))
-          )
         """)
     long countUnreadConversations(UUID userId);
 
@@ -191,7 +211,7 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
                       @Nullable String voiceCodec, @Nullable String waveformJson, Instant createdAt, @Nullable UUID replyToMessageId, @Nullable String roomInvitationJson, @Nullable String clientPayloadHash);
 
     @Query("""
-        INSERT INTO user_service.room_invitation_claim (recipient_id, room_id)
+        INSERT INTO dm_schema.dm_room_invitation_claims (recipient_id, room_id)
         VALUES (:recipientId, :roomId) ON CONFLICT DO NOTHING
         """)
     int claimRoomInvitation(UUID recipientId, UUID roomId);
@@ -316,6 +336,16 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         """)
     void updateConversationPreview(UUID conversationId, UUID messageId, String kind, String preview, Instant createdAt);
 
+    @Query("""
+        UPDATE dm_schema.dm_conversations
+        SET last_message_preview = :preview
+        WHERE id = :conversationId AND last_message_id = :messageId
+        """)
+    int updateLatestPreview(UUID conversationId, UUID messageId, String preview);
+
+    @Query("SELECT EXISTS (SELECT 1 FROM dm_schema.dm_messages WHERE media_object_key = :mediaObjectKey)")
+    boolean existsByMediaObjectKey(String mediaObjectKey);
+
     @Query("SELECT EXISTS (SELECT 1 FROM dm_schema.dm_message_reports WHERE message_id = :messageId)")
     boolean isMessageReported(UUID messageId);
 
@@ -374,17 +404,69 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
         """)
     int pruneChanges(Instant cutoff, int limit);
 
-    @Query("SELECT object_key FROM dm_schema.dm_media_cleanup_queue ORDER BY created_at ASC LIMIT :limit")
+    @Query("""
+        SELECT q.object_key FROM dm_schema.dm_media_cleanup_queue q
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dm_schema.dm_messages m
+            JOIN dm_schema.dm_message_reports r ON r.message_id = m.id
+            WHERE m.media_object_key = q.object_key
+        )
+        ORDER BY q.created_at ASC
+        LIMIT :limit
+        """)
     List<String> claimCleanupBatch(int limit);
 
-    @Query("DELETE FROM dm_schema.dm_media_cleanup_queue WHERE object_key = :objectKey")
-    void deleteCleanupEntry(String objectKey);
+    @Query("DELETE FROM dm_schema.dm_media_cleanup_queue WHERE object_key IN (:objectKeys)")
+    int deleteCleanupEntries(List<String> objectKeys);
 
     @Query("""
         DELETE FROM dm_schema.dm_messages
-        WHERE deleted_at IS NOT NULL
-          AND deleted_at < :cutoff
-          AND id NOT IN (SELECT message_id FROM dm_schema.dm_message_reports)
+        WHERE id IN (
+            SELECT m.id FROM dm_schema.dm_messages m
+            WHERE m.deleted_at IS NOT NULL
+              AND m.deleted_at < :cutoff
+              AND NOT EXISTS (SELECT 1 FROM dm_schema.dm_message_reports r WHERE r.message_id = m.id)
+            ORDER BY m.deleted_at ASC
+            LIMIT :limit
+        )
         """)
-    int purgeOldTombstones(Instant cutoff);
+    int purgeOldTombstones(Instant cutoff, int limit);
+
+    @Query("""
+        INSERT INTO dm_schema.dm_media_cleanup_queue (object_key, reason)
+        SELECT DISTINCT m.media_object_key, 'ACCOUNT_DELETED'
+        FROM dm_schema.dm_messages m
+        WHERE m.sender_id = :userId
+          AND m.media_object_key IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM dm_schema.dm_message_reports r WHERE r.message_id = m.id)
+        ON CONFLICT DO NOTHING
+        """)
+    int enqueueVoiceNotesForDeletedUser(UUID userId);
+
+    @Query("""
+        UPDATE dm_schema.dm_messages
+        SET deleted_at = :now, body = NULL, corrected_body = NULL, media_url = NULL,
+            media_object_key = NULL, reaction_low = NULL, reaction_high = NULL
+        WHERE sender_id = :userId AND deleted_at IS NULL
+        """)
+    int tombstoneMessagesByDeletedUser(UUID userId, Instant now);
+
+    @Query("""
+        UPDATE dm_schema.dm_conversation_members member
+        SET unread_count = (
+            SELECT COUNT(*)::integer FROM dm_schema.dm_messages msg
+            WHERE msg.conversation_id = member.conversation_id
+              AND msg.sender_id <> member.user_id
+              AND msg.deleted_at IS NULL
+              AND NOT (member.user_id = ANY(msg.hidden_for_user_ids))
+              AND (member.last_read_at IS NULL OR (msg.created_at, msg.id) > (member.last_read_at, member.last_read_message_id))
+        )
+        WHERE member.conversation_id IN (
+            SELECT conversation_id FROM dm_schema.dm_conversation_members WHERE user_id = :senderId
+        ) AND member.user_id <> :senderId
+        """)
+    int recomputeUnreadForDeletedSender(UUID senderId);
+
+    @Query("DELETE FROM dm_schema.dm_conversation_members WHERE user_id = :userId")
+    int deleteMembershipsForDeletedUser(UUID userId);
 }

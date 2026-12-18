@@ -4,6 +4,7 @@ import com.sadafm.userservice.dm.service.DmService.PushDelivery;
 import com.sadafm.userservice.dm.service.DmService.UserPreferencesQueryPort;
 import com.sadafm.userservice.preferences.dto.UserPreferences.QuietHours;
 import com.sadafm.userservice.preferences.repository.PreferencesStore;
+import com.sadafm.userservice.preferences.service.NotificationPreferences;
 import com.sadafm.userservice.preferences.service.UserPreferencesService;
 import jakarta.inject.Singleton;
 
@@ -14,11 +15,15 @@ import java.util.UUID;
 @Singleton
 class DmPreferencesAdapter implements UserPreferencesQueryPort {
     private final UserPreferencesService preferences;
-
+    private final NotificationPreferences notificationPreferences;
     private final PreferencesStore store;
 
-    DmPreferencesAdapter(UserPreferencesService preferences, PreferencesStore store) {
+    DmPreferencesAdapter(
+            UserPreferencesService preferences,
+            NotificationPreferences notificationPreferences,
+            PreferencesStore store) {
         this.preferences = preferences;
+        this.notificationPreferences = notificationPreferences;
         this.store = store;
     }
 
@@ -43,6 +48,11 @@ class DmPreferencesAdapter implements UserPreferencesQueryPort {
             return PushDelivery.OFF;
         }
         return settings.messagePreviews() ? PushDelivery.PREVIEW : PushDelivery.GENERIC;
+    }
+
+    @Override
+    public boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences) {
+        return notificationPreferences.allowsRoomInvitation(recipientId, actorId, lockPreferences);
     }
 
     private static boolean inQuietHours(QuietHours quiet) {

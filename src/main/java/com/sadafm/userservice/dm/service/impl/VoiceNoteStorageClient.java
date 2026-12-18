@@ -8,9 +8,12 @@ import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
 import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
@@ -22,6 +25,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 
 @Singleton
 class VoiceNoteStorageClient {
+    private static final Logger LOG = LoggerFactory.getLogger(VoiceNoteStorageClient.class);
     private static final Set<String> ALLOWED_TYPES = Set.of("audio/ogg", "audio/mp4", "audio/aac");
 
     private final DmConfig config;
@@ -70,11 +74,12 @@ class VoiceNoteStorageClient {
         return "dm-voice/" + conversationId + "/" + senderId + "/" + UUID.randomUUID() + "." + ext;
     }
 
-    String presignUpload(String objectKey, String contentType) {
+    String presignUpload(String objectKey, String contentType, long sizeBytes) {
         PutObjectRequest putReq = PutObjectRequest.builder()
             .bucket(config.s3Bucket())
             .key(objectKey)
             .contentType(contentType)
+            .contentLength(sizeBytes)
             .build();
         PutObjectPresignRequest signReq = PutObjectPresignRequest.builder()
             .signatureDuration(config.uploadUrlTtl())
@@ -97,14 +102,21 @@ class VoiceNoteStorageClient {
         return presigner.presignGetObject(signReq).url().toString();
     }
 
-    void deleteObjects(List<String> keys) {
+    List<String> deleteObjects(List<String> keys) {
         requireConfigured();
+        List<String> deleted = new ArrayList<>(keys.size());
         for (String key : keys) {
-            s3Client.deleteObject(DeleteObjectRequest.builder()
-                .bucket(config.s3Bucket())
-                .key(key)
-                .build());
+            try {
+                s3Client.deleteObject(DeleteObjectRequest.builder()
+                    .bucket(config.s3Bucket())
+                    .key(key)
+                    .build());
+                deleted.add(key);
+            } catch (RuntimeException ex) {
+                LOG.warn("Failed to delete voice note object from S3: {}", ex.getClass().getSimpleName());
+            }
         }
+        return deleted;
     }
 
     Instant uploadExpiry() { return Instant.now().plus(config.uploadUrlTtl()); }

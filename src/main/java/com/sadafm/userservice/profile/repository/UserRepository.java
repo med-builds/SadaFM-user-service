@@ -31,8 +31,8 @@ interface UserRepository extends CrudRepository<User, UUID> {
     @Query("SELECT timezone FROM user_service.users WHERE id = :userId")
     Optional<String> findTimezone(UUID userId);
 
-    @Query(value = "SELECT id, timezone FROM user_service.users WHERE id IN (:userIds)", nativeQuery = true)
-    List<UserTimezone> findTimezonesByIdIn(Collection<UUID> userIds);
+    @Query(value = "SELECT id, timezone FROM user_service.users WHERE id = ANY(CAST(:userIds AS uuid[]))", nativeQuery = true)
+    List<UserTimezone> findTimezonesByIds(String userIds);
 
     @Query("UPDATE user_service.users SET timezone = :timezone WHERE id = :userId")
     void updateTimezone(UUID userId, @Nullable String timezone);
@@ -44,10 +44,15 @@ interface UserRepository extends CrudRepository<User, UUID> {
     @Query("UPDATE user_service.users SET username_changed_at = NOW() WHERE id = :userId")
     void markUsernameChanged(UUID userId);
 
-    List<User> findByIdIn(Collection<UUID> ids);
+    @Query(value = """
+            SELECT id, username, display_name, bio, avatar_url, country_code, native_language, status, created_at, updated_at
+            FROM user_service.users
+            WHERE id = ANY(CAST(:ids AS uuid[]))
+            """, nativeQuery = true)
+    List<User> findByIds(String ids);
 
-    @Query(value = "SELECT id, status = 'ACTIVE' AS active FROM user_service.users WHERE id IN (:ids)", nativeQuery = true)
-    List<UserActiveStatus> findActiveStatuses(Collection<UUID> ids);
+    @Query(value = "SELECT id, status = 'ACTIVE' AS active FROM user_service.users WHERE id = ANY(CAST(:ids AS uuid[]))", nativeQuery = true)
+    List<UserActiveStatus> findActiveStatuses(String ids);
 
     /** Neither side may have blocked the other: a block hides both users from each other everywhere they are discovered. */
     String NOT_BLOCKED = """

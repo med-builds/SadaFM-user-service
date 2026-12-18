@@ -33,7 +33,7 @@ import java.util.UUID;
 /** Follows and blocks. Both are idempotent: asking for what is already true succeeds. */
 @Controller("/api/v1/users")
 @Secured(SecurityRule.IS_AUTHENTICATED)
-@ExecuteOn(TaskExecutors.VIRTUAL)
+@ExecuteOn(TaskExecutors.BLOCKING)
 @Validated
 @RequiredArgsConstructor
 class SocialGraphController {

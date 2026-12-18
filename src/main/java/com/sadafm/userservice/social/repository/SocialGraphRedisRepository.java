@@ -9,15 +9,12 @@ import com.sadafm.userservice.social.repository.SocialGraphStore.Page;
 import com.sadafm.userservice.social.repository.SocialGraphStore.Membership;
 import com.sadafm.userservice.social.repository.SocialGraphStore.Relationships;
 import io.lettuce.core.RedisFuture;
-import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Singleton;
 
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -47,18 +44,6 @@ class SocialGraphRedisRepository extends RedisRepository {
     private static final int BUILD_TTL_SECONDS = 300;
     /** A rebuild streams chunks without waiting for each; after this many commands it waits, so a huge graph cannot queue unboundedly. */
     private static final int MAX_COMMANDS_IN_FLIGHT = 32;
-
-    /**
-     * Adds a member to a set only if that set is in Redis. A set that is not there is rebuilt from PostgreSQL the next time it is read, and
-     * that rebuild already includes this follow, so adding to a missing key would only create a set that looks complete but holds one member.
-     * NX keeps an existing member's original timestamp. KEYS[1] the set; ARGV[1] score (epoch millis); ARGV[2] member.
-     */
-    private static final String ADD_IF_LOADED = """
-            if redis.call('EXISTS', KEYS[1]) == 1 then
-                return redis.call('ZADD', KEYS[1], 'NX', ARGV[1], ARGV[2])
-            end
-            return 0
-            """;
 
     private final long ttlSeconds;
 
@@ -165,31 +150,17 @@ class SocialGraphRedisRepository extends RedisRepository {
         return new Membership(cardinality > 0, score.toCompletableFuture().join() != null, Math.max(0, cardinality - 1));
     }
 
-    /** Records a follow in both users' sets (each only if loaded) in one round trip. */
-    public void recordFollow(UUID followerId, UUID targetId, Instant createdAt) {
-        RedisAsyncCommands<String, String> redis = connection.async();
-        String score = String.valueOf(createdAt.toEpochMilli());
-        await(redis.eval(ADD_IF_LOADED, ScriptOutputType.INTEGER, new String[]{key(followerId, GraphDirection.FOLLOWING)},
-                        score, targetId.toString()),
-                redis.eval(ADD_IF_LOADED, ScriptOutputType.INTEGER, new String[]{key(targetId, GraphDirection.FOLLOWERS)},
-                        score, followerId.toString()));
-    }
-
-    /** Removes a follow from both users' sets in one round trip. */
-    public void recordUnfollow(UUID followerId, UUID targetId) {
-        RedisAsyncCommands<String, String> redis = connection.async();
-        await(redis.zrem(key(followerId, GraphDirection.FOLLOWING), targetId.toString()),
-                redis.zrem(key(targetId, GraphDirection.FOLLOWERS), followerId.toString()));
-    }
-
-    /** Drops both of each user's sets; they are rebuilt on demand. */
+    /** Drops both of each user's sets; they are rebuilt on demand. Pipelines per user slot to stay Redis Cluster safe. */
     public void evict(Collection<UUID> userIds) {
-        String[] keys = userIds.stream()
-                .flatMap(id -> Arrays.stream(GraphDirection.values()).map(direction -> key(id, direction)))
-                .toArray(String[]::new);
-        if (keys.length > 0) {
-            redisCall(() -> connection.sync().del(keys));
+        if (userIds.isEmpty()) {
+            return;
         }
+        RedisAsyncCommands<String, String> redis = connection.async();
+        RedisFuture<?>[] deletes = userIds.stream()
+                .distinct()
+                .map(id -> redis.del(key(id, GraphDirection.FOLLOWING), key(id, GraphDirection.FOLLOWERS)))
+                .toArray(RedisFuture<?>[]::new);
+        await(deletes);
     }
 
     static String key(UUID ownerId, GraphDirection direction) {
