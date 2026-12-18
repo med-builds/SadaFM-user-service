@@ -28,7 +28,7 @@ import java.util.UUID;
 public interface DmService {
     public interface UserPreferencesQueryPort {
         String allowDirectMessages(UUID userId); // EVERYONE | FOLLOWING | MUTUAL | NOBODY
-        boolean showReadReceipts(UUID userId);
+        boolean shareReadReceipts(UUID viewer, UUID peer);
         PushDelivery pushDelivery(UUID userId, boolean request);
     }
 

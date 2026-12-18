@@ -20,6 +20,10 @@ public class PreferencesStore {
         return repository.findById(userId).map(PreferencesRow::preferences).orElse(UserPreferences.DEFAULT);
     }
 
+    public boolean shareReadReceipts(UUID viewer, UUID peer) {
+        return repository.shareReadReceipts(viewer, peer);
+    }
+
     public UserPreferences change(UUID userId, UnaryOperator<UserPreferences> patch) {
         lockOwner(userId);
         var existing = repository.findById(userId);

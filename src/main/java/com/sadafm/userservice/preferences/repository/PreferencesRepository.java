@@ -22,6 +22,18 @@ interface PreferencesRepository extends CrudRepository<PreferencesRow, UUID> {
             """, nativeQuery = true)
     List<UUID> visibleUsers(String users);
 
+    @Query(value = """
+            SELECT COUNT(*) = 2 AND NOT EXISTS (
+                SELECT 1 FROM user_service.social_block_pairs b
+                WHERE (b.blocker_id = :viewer AND b.blocked_id = :peer)
+                   OR (b.blocker_id = :peer AND b.blocked_id = :viewer)
+            )
+            FROM user_service.user_preferences
+            WHERE user_id IN (:viewer, :peer)
+              AND preferences -> 'privacy' -> 'showReadReceipts' = 'true'::jsonb
+            """, nativeQuery = true)
+    boolean shareReadReceipts(UUID viewer, UUID peer);
+
     String ROOM_INVITE_ACCESS = """
               AND CASE p.preferences->'privacy'->>'allowRoomInvites'
                   WHEN 'NOBODY' THEN FALSE

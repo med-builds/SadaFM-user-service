@@ -3,6 +3,7 @@ package com.sadafm.userservice.preferences.service.impl;
 import com.sadafm.userservice.dm.service.DmService.PushDelivery;
 import com.sadafm.userservice.dm.service.DmService.UserPreferencesQueryPort;
 import com.sadafm.userservice.preferences.dto.UserPreferences.QuietHours;
+import com.sadafm.userservice.preferences.repository.PreferencesStore;
 import com.sadafm.userservice.preferences.service.UserPreferencesService;
 import jakarta.inject.Singleton;
 
@@ -14,8 +15,11 @@ import java.util.UUID;
 class DmPreferencesAdapter implements UserPreferencesQueryPort {
     private final UserPreferencesService preferences;
 
-    DmPreferencesAdapter(UserPreferencesService preferences) {
+    private final PreferencesStore store;
+
+    DmPreferencesAdapter(UserPreferencesService preferences, PreferencesStore store) {
         this.preferences = preferences;
+        this.store = store;
     }
 
     @Override
@@ -28,9 +32,8 @@ class DmPreferencesAdapter implements UserPreferencesQueryPort {
     }
 
     @Override
-    public boolean showReadReceipts(UUID userId) {
-        // The existing settings do not expose consent to share DM read receipts.
-        return false;
+    public boolean shareReadReceipts(UUID viewer, UUID peer) {
+        return store.shareReadReceipts(viewer, peer);
     }
 
     @Override

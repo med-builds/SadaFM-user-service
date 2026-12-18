@@ -722,12 +722,13 @@ class DmServiceImpl implements DmService {
     @Override
     public void markRead(UUID userId, UUID conversationId, ReadReceiptRequest req) {
         DmConversationRow conv = requireParticipant(conversationId, userId);
-        Instant now = Instant.now();
         if (repo.advanceReadCursor(conversationId, userId, req.lastReadMessageId()) == 0) return;
+        if (!Boolean.TRUE.equals(req.shareReceipt()) || requestState(conv) != ConversationState.ACTIVE) return;
 
         UUID peerId = conv.peerOf(userId);
-        if (requestState(conv) == ConversationState.ACTIVE
-            && preferences.showReadReceipts(userId) && preferences.showReadReceipts(peerId)) {
+        if (preferences.shareReadReceipts(userId, peerId)
+            && repo.findById(req.lastReadMessageId()).filter(target -> peerId.equals(target.senderId())).isPresent()) {
+            Instant now = Instant.now();
             emitAfterCommit(peerId, "DM_READ",
                 new DmStreamEvent("DM_READ", conversationId, userId, null, req.lastReadMessageId(), req.lastReadMessageId(), now));
         }
