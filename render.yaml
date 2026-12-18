@@ -75,6 +75,3 @@ services:
       # Already set (2026-12-06); declaring sync: false keeps Render from overwriting it.
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
-      # Dashboard-managed Klipy credential for authenticated private GIF publishing.
-      - key: SADAFM_MESSAGING_KLIPY_KEY
-        sync: false

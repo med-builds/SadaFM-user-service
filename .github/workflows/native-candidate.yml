@@ -51,7 +51,7 @@ jobs:
       - name: Verify executable and collect image metadata
         run: |
           docker image inspect sadafm-user-native:ci --format '{{json .Config.Entrypoint}} {{.Size}}' | tee native-image-info.txt
-          docker run --rm --entrypoint /bin/sh sadafm-user-native:ci -ec 'test -x /home/app/application; if command -v java; then exit 1; fi; ldd /home/app/application; ffmpeg -version; ffprobe -version' >> native-image-info.txt
+          docker run --rm --entrypoint /bin/sh sadafm-user-native:ci -ec 'test -x /home/app/application; if command -v java; then exit 1; fi; ldd /home/app/application' >> native-image-info.txt
       - name: Start isolated backing services
         run: |
           docker network create native-ci
@@ -71,8 +71,7 @@ jobs:
             -e DATASOURCES_DEFAULT_USERNAME=sadafm -e DATASOURCES_DEFAULT_PASSWORD=ci-only \
             -e FLYWAY_DATASOURCES_DEFAULT_URL=jdbc:postgresql://native-db:5432/sadafm \
             -e FLYWAY_DATASOURCES_DEFAULT_USER=sadafm -e FLYWAY_DATASOURCES_DEFAULT_PASSWORD=ci-only \
-            -e REDIS_URI=redis://native-redis:6379 -e SADAFM_MESSAGING_ENABLED=true \
-            -e SADAFM_MESSAGING_VOICE_ENABLED=true sadafm-user-native:ci
+            -e REDIS_URI=redis://native-redis:6379 sadafm-user-native:ci
           for attempt in $(seq 1 150); do
             if curl --fail --silent --max-time 5 http://127.0.0.1:18080/health > native-health.json && grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"' native-health.json; then
               echo "Startup to readiness (ms): $(($(date +%s%3N)-started))" | tee native-smoke.txt

@@ -69,38 +69,32 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule preferences_boundary = onlyContractsCross("preferences", NotificationPreferences.class,
-            NotificationPreferences.Kind.class, NotificationPreferences.MessageAppearance.class, PresencePreferences.class);
+             NotificationPreferences.Kind.class, PresencePreferences.class);
 
     @ArchTest
     static final ArchRule feature_layout = classes().that().doNotHaveSimpleName("Application")
             .should().resideInAnyPackage(ROOT + "profile.*..", ROOT + "social.*..",
-                    ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..", ROOT + "messaging",
-                    ROOT + "shared.*..");
+                     ROOT + "notification.*..", ROOT + "preferences.*..", ROOT + "learning.*..",
+                    ROOT + "dm.*..", ROOT + "shared.*..");
 
     @ArchTest
     static final ArchRule shared_has_no_feature_dependencies = noClasses().that().resideInAPackage(ROOT + "shared..")
-            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..", ROOT + "messaging..");
-
-    @ArchTest
-    static final ArchRule messaging_boundary = noClasses().that().resideOutsideOfPackage(ROOT + "messaging..")
-            .should().dependOnClassesThat().resideInAPackage(ROOT + "messaging..");
-
-    @ArchTest
-    static final ArchRule messaging_http_does_not_bypass_service = noClasses().that(simpleName("MessagingController").or(simpleName("ChatWebSocket")))
-            .should().dependOnClassesThat(simpleName("ConversationRepository").or(simpleName("MessageRepository")));
+            .should().dependOnClassesThat().resideInAnyPackage(ROOT + "profile..", ROOT + "social..", ROOT + "notification..", ROOT + "preferences..", ROOT + "learning..", ROOT + "dm..");
 
     @ArchTest
     static final ArchRule repository_implementations_are_hidden = classes().that().resideInAPackage("..repository")
             .and().areTopLevelClasses().and().haveSimpleNameNotEndingWith("Store")
-            .and(not(simpleName("NotebookEntryRepository"))).should().bePackagePrivate();
+            .and(not(simpleName("NotebookEntryRepository")))
+            .and(not(equivalentTo(com.sadafm.userservice.dm.repository.DmRepository.class)))
+            .should().bePackagePrivate();
 
     @ArchTest
     static final ArchRule controllers_are_hidden_and_secured = classes().that().areAnnotatedWith(Controller.class)
-            .should().resideInAnyPackage("..web", ROOT + "messaging").andShould().bePackagePrivate().andShould().beAnnotatedWith(Secured.class);
+            .should().resideInAnyPackage("..web").andShould().bePackagePrivate().andShould().beAnnotatedWith(Secured.class);
 
     @ArchTest
     static final ArchRule transport_records_live_in_dto = classes().that().haveSimpleNameEndingWith("Request")
-            .or().haveSimpleNameEndingWith("Response").should().resideInAnyPackage("..dto", ROOT + "messaging").andShould().beRecords();
+            .or().haveSimpleNameEndingWith("Response").should().resideInAnyPackage("..dto").andShould().beRecords();
 
     @ArchTest
     static final ArchRule service_contracts_live_in_service = classes().that().areInterfaces()

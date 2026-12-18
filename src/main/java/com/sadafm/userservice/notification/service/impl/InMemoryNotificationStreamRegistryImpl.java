@@ -53,6 +53,11 @@ class InMemoryNotificationStreamRegistryImpl implements NotificationStreamRegist
         emitEvent(userId, Event.of(change).name("relationship"));
     }
 
+    @Override
+    public void emitTransient(UUID userId, String eventType, Object payload) {
+        emitEvent(userId, Event.of(payload).name(eventType));
+    }
+
     private void emitEvent(UUID userId, Event<?> event) {
         Set<Sinks.Many<Event<?>>> userSinks = streams.get(userId);
         if (userSinks == null || userSinks.isEmpty()) {

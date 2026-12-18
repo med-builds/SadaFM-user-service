@@ -7,8 +7,6 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
 import java.util.List;
-import java.util.Optional;
-import com.sadafm.userservice.preferences.service.NotificationPreferences.MessageAppearance;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -45,10 +43,6 @@ public class PreferencesStore {
 
     public List<UUID> allowedRecipients(List<UUID> recipients, String flag, boolean invite, UUID actorId) {
         return repository.allowedRecipients(uuidArray(recipients), flag, invite, actorId);
-    }
-
-    public Optional<MessageAppearance> allowedMessageAppearance(UUID recipient, String flag) {
-        return repository.allowedMessageAppearance(recipient, flag);
     }
 
     public List<UUID> hostLiveRecipients(UUID actorId) {

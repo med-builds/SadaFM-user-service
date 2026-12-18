@@ -1,0 +1,53 @@
+package com.sadafm.userservice.preferences.service.impl;
+
+import com.sadafm.userservice.dm.service.DmService.PushDelivery;
+import com.sadafm.userservice.dm.service.DmService.UserPreferencesQueryPort;
+import com.sadafm.userservice.preferences.dto.UserPreferences.QuietHours;
+import com.sadafm.userservice.preferences.service.UserPreferencesService;
+import jakarta.inject.Singleton;
+
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.UUID;
+
+@Singleton
+class DmPreferencesAdapter implements UserPreferencesQueryPort {
+    private final UserPreferencesService preferences;
+
+    DmPreferencesAdapter(UserPreferencesService preferences) {
+        this.preferences = preferences;
+    }
+
+    @Override
+    public String allowDirectMessages(UUID userId) {
+        return switch (preferences.get(userId).privacy().messagingContactPolicy()) {
+            case OFF -> "NOBODY";
+            case MUTUALS -> "MUTUAL";
+            case ALLOW_REQUESTS -> "EVERYONE";
+        };
+    }
+
+    @Override
+    public boolean showReadReceipts(UUID userId) {
+        // The existing settings do not expose consent to share DM read receipts.
+        return false;
+    }
+
+    @Override
+    public PushDelivery pushDelivery(UUID userId, boolean request) {
+        var settings = preferences.get(userId).notifications();
+        if (!(request ? settings.messageRequests() : settings.privateMessages()) || inQuietHours(settings.quietHours())) {
+            return PushDelivery.OFF;
+        }
+        return settings.messagePreviews() ? PushDelivery.PREVIEW : PushDelivery.GENERIC;
+    }
+
+    private static boolean inQuietHours(QuietHours quiet) {
+        if (quiet == null || quiet.start() == null || quiet.end() == null || quiet.timezone() == null) return false;
+        LocalTime now = LocalTime.now(ZoneId.of(quiet.timezone()));
+        if (quiet.start().equals(quiet.end())) return false;
+        return quiet.start().isBefore(quiet.end())
+            ? !now.isBefore(quiet.start()) && now.isBefore(quiet.end())
+            : !now.isBefore(quiet.start()) || now.isBefore(quiet.end());
+    }
+}
