@@ -227,9 +227,10 @@ class DmServiceImpl implements DmService {
         Instant now = Instant.now();
         if (repo.resolveRequest(conversationId, userId, state.name(), declining ? now.plus(config.declineCooldown()) : null) == 1) {
             if (declining) repo.updateArchive(conversationId, userId, now);
-            repo.recordChange(conversationId, eventType, null, declining ? userId : null);
-            emitAfterCommit(declining ? userId : peer, eventType,
-                new DmStreamEvent(eventType, conversationId, userId, null, null, null, null));
+            long sequence = repo.recordChange(conversationId, eventType, null, declining ? userId : null);
+            var event = DmStreamEvent.change(eventType, conversationId, userId, null, null, null, sequence);
+            emitAfterCommit(userId, eventType, event);
+            if (!declining) emitAfterCommit(peer, eventType, event);
             return;
         }
         if (requestState(requireParticipant(conversationId, userId)) != state) {
@@ -254,7 +255,9 @@ class DmServiceImpl implements DmService {
         List<DmMessageEntity> slice = hasMore ? rows.subList(0, clamped) : rows;
         List<MessageResponse> items = responses(slice, userId, conv);
         String nextCursor = hasMore ? encodeCursor(slice.getLast().createdAt(), slice.getLast().id()) : null;
-        return new CursorSlice<>(items, hasMore, nextCursor);
+        // Read the watermark before the latest page: racing writes remain eligible for live/catch-up.
+        return new CursorSlice<>(items, hasMore, nextCursor,
+            direction == PageDirection.OLDER && pair.createdAt() == null ? conv.lastChangeSequence() : null);
     }
 
     @Override
@@ -336,8 +339,8 @@ class DmServiceImpl implements DmService {
         List<ReactionEntry> reactions = reactions(conv, low ? next : target.reactionLow(), low ? target.reactionHigh() : next);
         if (repo.updateReaction(messageId, low, next) == 1) {
             String type = "DM_REACTION_UPDATED";
-            repo.recordChange(conversationId, type, messageId, null);
-            var event = new DmStreamEvent(type, conversationId, userId, null, messageId, null, null, reactions);
+            long sequence = repo.recordChange(conversationId, type, messageId, null);
+            var event = DmStreamEvent.change(type, conversationId, userId, null, messageId, reactions, sequence);
             if (!hiddenFor(target, peer)) emitAfterCommit(peer, type, event);
             emitAfterCommit(userId, type, event);
         }
@@ -445,12 +448,12 @@ class DmServiceImpl implements DmService {
             if (requestState(current) == ConversationState.PENDING_REQUEST && current.lastMessageId() != null) {
                 var retry = repo.findBySenderAndClientMsgId(senderId, req.clientMsgId());
                 if (retry.isPresent()) {
-                    return new CommittedSend(replay(retry.get(), conversationId, req, payloadHash), null, false, false);
+                    return new CommittedSend(replay(retry.get(), conversationId, req, payloadHash), null, 0, false, false);
                 }
             }
             checkSendState(current, senderId, req);
-            ReplyPreview quote = req.replyToMessageId() == null ? null : repo.lockVisibleMessage(conversationId, senderId,
-                req.replyToMessageId()).map(DmServiceImpl::quote)
+            DmMessageEntity parent = req.replyToMessageId() == null ? null : repo.lockVisibleMessage(conversationId,
+                senderId, req.replyToMessageId())
                 .orElseThrow(() -> new HttpStatusException(HttpStatus.BAD_REQUEST, "Invalid reply target"));
             Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
             int inserted = repo.insertMessage(prepared.id(), conversationId, senderId, req.clientMsgId(),
@@ -458,7 +461,7 @@ class DmServiceImpl implements DmService {
                 prepared.voiceDurationMs(), prepared.voiceCodec(), prepared.voiceWaveformJson(), now, prepared.replyToMessageId(), null, payloadHash);
             if (inserted == 0) {
                 var existingMessage = repo.findBySenderAndClientMsgId(senderId, req.clientMsgId()).orElseThrow();
-                return new CommittedSend(replay(existingMessage, conversationId, req, payloadHash), null, false, false);
+                return new CommittedSend(replay(existingMessage, conversationId, req, payloadHash), null, 0, false, false);
             }
             if (requestState(current) == ConversationState.PENDING_REQUEST
                 && repo.reservePendingMessage(conversationId, config.maxPendingRequestMessages()) != 1) {
@@ -469,18 +472,23 @@ class DmServiceImpl implements DmService {
                 prepared.voiceDurationMs(), prepared.voiceCodec(), prepared.voiceWaveformJson(), prepared.hiddenForUserIds(),
                 null, null, now, prepared.replyToMessageId(), null, payloadHash, null, null);
             repo.updateConversationPreview(conversationId, persisted.id(), prepared.kind(), preview, now);
-            repo.recordChange(conversationId, "DM_MESSAGE_CREATED", persisted.id(), null);
+            long sequence = repo.recordChange(conversationId, "DM_MESSAGE_CREATED", persisted.id(), null);
             boolean request = "PENDING_REQUEST".equals(current.state()) && current.requestedById().equals(senderId);
-            return new CommittedSend(toResponse(persisted, quote, List.of()), persisted, request, repo.isMuted(conversationId, recipientId));
+            ReplyPreview senderQuote = parent == null ? null : quote(parent);
+            ReplyPreview recipientQuote = parent == null || !hiddenFor(parent, recipientId)
+                ? senderQuote : new ReplyPreview(parent.id(), parent.senderId(), null, null, true);
+            var response = toResponse(persisted, senderQuote, List.of());
+            var recipientResponse = recipientQuote == senderQuote ? response : toResponse(persisted, recipientQuote, List.of());
+            return new CommittedSend(response, recipientResponse, sequence, request, repo.isMuted(conversationId, recipientId));
         });
-        if (committed.inserted() != null) {
-            publishCreated(recipientId, senderId, conversationId, committed.inserted(), preview,
-                committed.request(), committed.muted());
+        if (committed.recipientResponse() != null) {
+            publishCreated(recipientId, senderId, conversationId, committed, preview);
         }
         return committed.response();
     }
 
-    private record CommittedSend(MessageResponse response, @Nullable DmMessageEntity inserted, boolean request, boolean muted) {}
+    private record CommittedSend(MessageResponse response, @Nullable MessageResponse recipientResponse,
+                                     long sequence, boolean request, boolean muted) {}
 
     private String hashPayload(SendMessageRequest req) {
         try {
@@ -508,17 +516,21 @@ class DmServiceImpl implements DmService {
             requireParticipant(conversationId, existing.senderId())).getFirst();
     }
 
-    private void publishCreated(UUID recipientId, UUID senderId, UUID conversationId, DmMessageEntity stored,
-                                String preview, boolean request, boolean muted) {
+    private void publishCreated(UUID recipientId, UUID senderId, UUID conversationId, CommittedSend committed,
+                                String preview) {
+        final String type = "DM_MESSAGE_CREATED";
+        MessageResponse own = committed.response();
+        sendLive(senderId, type,
+            DmStreamEvent.change(type, conversationId, senderId, own, own.id(), null, committed.sequence()));
+        MessageResponse response = Objects.requireNonNull(committed.recipientResponse());
+        sendLive(recipientId, type,
+            new DmStreamEvent(type, conversationId, senderId, response, response.id(), null, null,
+                null, committed.request(), committed.muted(), committed.sequence()));
         try {
-            ReplyPreview quote = null;
-            MessageResponse response = toResponse(stored, quote, List.of());
-            fanout.emitStream(recipientId, "DM_MESSAGE_CREATED",
-                new DmStreamEvent("DM_MESSAGE_CREATED", conversationId, senderId, response, response.id(), null, null, null, request, muted));
-            if (!muted && !fanout.isOnline(recipientId)) {
-                PushDelivery delivery = preferences.pushDelivery(recipientId, request);
+            if (!committed.muted() && !fanout.isOnline(recipientId)) {
+                PushDelivery delivery = preferences.pushDelivery(recipientId, committed.request());
                 if (delivery != PushDelivery.OFF && redis.tryAcquirePushCooldown(senderId, recipientId)) {
-                    fanout.sendCoalescedPush(recipientId, conversationId, request,
+                    fanout.sendCoalescedPush(recipientId, conversationId, committed.request(),
                         delivery == PushDelivery.PREVIEW ? preview : null);
                 }
             }
@@ -601,10 +613,11 @@ class DmServiceImpl implements DmService {
             var persisted = new DmMessageEntity(id, conversationId, sender, request.clientMessageId(), MessageKind.ROOM_INVITE.name(),
                 preview, null, null, null, null, null, null, new UUID[0], null, null, now, null, json, null, null, null);
             repo.updateConversationPreview(conversationId, id, persisted.kind(), preview, now);
-            repo.recordChange(conversationId, "DM_MESSAGE_CREATED", id, null);
-            return new CommittedSend(toResponse(persisted, null, List.of()), persisted, false, repo.isMuted(conversationId, recipient));
+            long sequence = repo.recordChange(conversationId, "DM_MESSAGE_CREATED", id, null);
+            var response = toResponse(persisted, null, List.of());
+            return new CommittedSend(response, response, sequence, false, repo.isMuted(conversationId, recipient));
         });
-        if (committed != null) publishCreated(recipient, sender, conversationId, committed.inserted(), preview, false, committed.muted());
+        if (committed != null) publishCreated(recipient, sender, conversationId, committed, preview);
     }
 
     private void validateInvitationThread(DmConversationRow thread, UUID sender, UUID recipient) {
@@ -650,15 +663,18 @@ class DmServiceImpl implements DmService {
 
         Instant now = Instant.now();
         if (repo.updateMessageBody(messageId, userId, body, corrected, now) != 1) throw messageUnavailable();
-        repo.recordChange(msg.conversationId(), "DM_MESSAGE_UPDATED", messageId, null);
+        String type = "DM_MESSAGE_UPDATED";
+        long sequence = repo.recordChange(msg.conversationId(), type, messageId, null);
         DmMessageEntity updated = repo.findById(messageId).orElseThrow();
         DmConversationRow conv = requireParticipant(msg.conversationId(), userId);
         MessageResponse response = responses(List.of(updated), userId, conv).getFirst();
 
+        emitAfterCommit(userId, type,
+            DmStreamEvent.change(type, msg.conversationId(), userId, response, messageId, null, sequence));
         UUID peer = conv.peerOf(userId);
         if (!hiddenFor(updated, peer)) {
-            emitAfterCommit(peer, "DM_MESSAGE_UPDATED", new DmStreamEvent("DM_MESSAGE_UPDATED", msg.conversationId(),
-                userId, responses(List.of(updated), peer, conv).getFirst(), messageId, null, null));
+            emitAfterCommit(peer, type, DmStreamEvent.change(type, msg.conversationId(), userId,
+                responses(List.of(updated), peer, conv).getFirst(), messageId, null, sequence));
         }
         return response;
     }
@@ -672,9 +688,10 @@ class DmServiceImpl implements DmService {
 
         if (scope == DeleteScope.SELF) {
             if (repo.hideForUser(messageId, userId) == 1) {
-                repo.recordChange(msg.conversationId(), "DM_MESSAGE_HIDDEN", messageId, userId);
-                emitAfterCommit(userId, "DM_MESSAGE_HIDDEN",
-                    new DmStreamEvent("DM_MESSAGE_HIDDEN", msg.conversationId(), userId, null, messageId, null, null));
+                String type = "DM_MESSAGE_HIDDEN";
+                long sequence = repo.recordChange(msg.conversationId(), type, messageId, userId);
+                emitAfterCommit(userId, type,
+                    DmStreamEvent.change(type, msg.conversationId(), userId, null, messageId, null, sequence));
             }
             return;
         }
@@ -685,9 +702,11 @@ class DmServiceImpl implements DmService {
         if (msg.mediaObjectKey() != null && !repo.isMessageReported(messageId)) {
             repo.enqueueMediaCleanup(msg.mediaObjectKey(), "DELETED_BY_SENDER");
         }
-        repo.recordChange(msg.conversationId(), "DM_MESSAGE_DELETED", messageId, null);
-        emitAfterCommit(conv.peerOf(userId), "DM_MESSAGE_DELETED",
-            new DmStreamEvent("DM_MESSAGE_DELETED", msg.conversationId(), userId, null, messageId, null, now));
+        String type = "DM_MESSAGE_DELETED";
+        long sequence = repo.recordChange(msg.conversationId(), type, messageId, null);
+        var event = DmStreamEvent.change(type, msg.conversationId(), userId, null, messageId, null, sequence);
+        emitAfterCommit(userId, type, event);
+        emitAfterCommit(conv.peerOf(userId), type, event);
     }
 
     @Transactional
@@ -745,13 +764,17 @@ class DmServiceImpl implements DmService {
         transactions.findTransactionStatus().orElseThrow().registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                try {
-                    fanout.emitStream(recipient, type, event);
-                } catch (RuntimeException ex) {
-                    LOG.warn("Could not deliver direct message event {}", type, ex);
-                }
+                sendLive(recipient, type, event);
             }
         });
+    }
+
+    private void sendLive(UUID recipient, String type, DmStreamEvent event) {
+        try {
+            fanout.emitStream(recipient, type, event);
+        } catch (RuntimeException ex) {
+            LOG.warn("Could not deliver direct message event {}", type, ex);
+        }
     }
 
     private void assertCanMessage(UUID senderId, UUID recipientId) {

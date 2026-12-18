@@ -9,5 +9,10 @@ import java.util.List;
 public record CursorSlice<T>(
     @JsonInclude(JsonInclude.Include.ALWAYS) List<T> items,
     boolean hasMore,
-    @Nullable String nextCursor
-) {}
+    @Nullable String nextCursor,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Long sequence
+) {
+    public CursorSlice(List<T> items, boolean hasMore, @Nullable String nextCursor) {
+        this(items, hasMore, nextCursor, null);
+    }
+}

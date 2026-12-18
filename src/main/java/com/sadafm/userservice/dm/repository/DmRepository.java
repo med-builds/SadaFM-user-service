@@ -325,15 +325,18 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
     @Query("INSERT INTO dm_schema.dm_media_cleanup_queue (object_key, reason) VALUES (:objectKey, :reason) ON CONFLICT DO NOTHING")
     void enqueueMediaCleanup(String objectKey, String reason);
 
-    @Query(value = """
+    @Query("""
         WITH next_change AS (
             UPDATE dm_schema.dm_conversations SET last_change_sequence = last_change_sequence + 1
             WHERE id = :conversationId RETURNING last_change_sequence
+        ), recorded AS (
+            INSERT INTO dm_schema.dm_thread_changes (conversation_id, sequence, kind, message_id, audience_user_id)
+            SELECT :conversationId, last_change_sequence, :kind, :messageId, :audienceUserId FROM next_change
+            RETURNING sequence
         )
-        INSERT INTO dm_schema.dm_thread_changes (conversation_id, sequence, kind, message_id, audience_user_id)
-        SELECT :conversationId, last_change_sequence, :kind, :messageId, :audienceUserId FROM next_change
-        """, readOnly = false)
-    void recordChange(UUID conversationId, String kind, @Nullable UUID messageId, @Nullable UUID audienceUserId);
+        SELECT sequence FROM recorded
+        """)
+    long recordChange(UUID conversationId, String kind, @Nullable UUID messageId, @Nullable UUID audienceUserId);
 
     @Query("""
         SELECT * FROM dm_schema.dm_messages

@@ -160,6 +160,84 @@ class DmApiTest extends ApiTestBase {
     }
 
     @Test
+    void liveChangesShareTheDurableSequenceAndProtectViewerSpecificReplyQuotes() throws Exception {
+        reset(true);
+        String thread = open(ALICE, BOB);
+        String parent = (String) message(thread, UUID.randomUUID(), "Never leak this hidden original").get("id");
+        accept(thread);
+        assertEquals(HttpStatus.NO_CONTENT, send(HttpRequest.DELETE(DM + "/messages/" + parent + "?scope=SELF"), BOB).getStatus());
+        long baseline = ((Number) get(messages(thread), ALICE).get("sequence")).longValue();
+        var aliceEvents = new LinkedBlockingQueue<DmStreamEvent>();
+        var bobEvents = new LinkedBlockingQueue<DmStreamEvent>();
+        var carolEvents = new LinkedBlockingQueue<DmStreamEvent>();
+        var alice = streams.register(id(ALICE));
+        var bob = streams.register(id(BOB));
+        var carol = streams.register(id(CAROL));
+        var aliceSub = alice.asFlux().subscribe(frame -> {
+            if (frame.getData() instanceof DmStreamEvent event) aliceEvents.add(event);
+        });
+        var bobSub = bob.asFlux().subscribe(frame -> {
+            if (frame.getData() instanceof DmStreamEvent event) bobEvents.add(event);
+        });
+        var carolSub = carol.asFlux().subscribe(frame -> {
+            if (frame.getData() instanceof DmStreamEvent event) carolEvents.add(event);
+        });
+        try {
+            var reply = post(messages(thread), ALICE, Map.of("kind", "TEXT", "clientMsgId", UUID.randomUUID(),
+                "body", "Fresh reply", "replyToMessageId", parent));
+            UUID replyId = UUID.fromString((String) reply.get("id"));
+            var sent = aliceEvents.poll(1, TimeUnit.SECONDS);
+            var received = bobEvents.poll(1, TimeUnit.SECONDS);
+            assertNotNull(sent);
+            assertNotNull(received);
+            assertEquals("DM_MESSAGE_CREATED", received.type());
+            assertEquals(baseline + 1, sent.sequence());
+            assertEquals(sent.sequence(), received.sequence());
+            assertEquals(replyId, sent.message().id());
+            assertEquals(replyId, received.message().id());
+            assertEquals("Never leak this hidden original", sent.message().reply().snippet());
+            assertTrue(received.message().reply().deleted());
+            assertNull(received.message().reply().snippet());
+            assertEquals(UUID.fromString(parent), received.message().reply().messageId());
+
+            patch(DM + "/messages/" + replyId, ALICE, Map.of("body", "Updated reply"));
+            var ownEdit = aliceEvents.poll(1, TimeUnit.SECONDS);
+            var peerEdit = bobEvents.poll(1, TimeUnit.SECONDS);
+            assertNotNull(ownEdit);
+            assertNotNull(peerEdit);
+            assertEquals("DM_MESSAGE_UPDATED", ownEdit.type());
+            assertEquals(baseline + 2, ownEdit.sequence());
+            assertEquals(ownEdit.sequence(), peerEdit.sequence());
+            assertEquals("Updated reply", ownEdit.message().body());
+            assertNull(peerEdit.message().reply().snippet());
+
+            assertEquals(HttpStatus.NO_CONTENT,
+                send(HttpRequest.DELETE(DM + "/messages/" + replyId + "?scope=EVERYONE"), ALICE).getStatus());
+            var ownDelete = aliceEvents.poll(1, TimeUnit.SECONDS);
+            var peerDelete = bobEvents.poll(1, TimeUnit.SECONDS);
+            assertNotNull(ownDelete);
+            assertNotNull(peerDelete);
+            assertEquals("DM_MESSAGE_DELETED", ownDelete.type());
+            assertEquals(baseline + 3, ownDelete.sequence());
+            assertEquals(ownDelete.sequence(), peerDelete.sequence());
+            assertEquals(replyId, ownDelete.targetMessageId());
+            String feed = DM + "/conversations/" + thread + "/changes?afterSequence=" + baseline;
+            var changes = get(feed, BOB);
+            assertEquals(ownDelete.sequence().longValue(), ((Number) changes.get("nextSequence")).longValue());
+            assertEquals(List.of("DM_MESSAGE_CREATED", "DM_MESSAGE_UPDATED", "DM_MESSAGE_DELETED"),
+                items(changes).stream().map(row -> row.get("kind")).toList());
+            assertTrue(carolEvents.isEmpty(), "Unrelated accounts must not receive any private frame");
+        } finally {
+            aliceSub.dispose();
+            bobSub.dispose();
+            carolSub.dispose();
+            streams.unregister(id(ALICE), alice);
+            streams.unregister(id(BOB), bob);
+            streams.unregister(id(CAROL), carol);
+        }
+    }
+
+    @Test
     void directLinkLoadsOnlyAVisibleConversationAndUsesRealPickerGif() {
         reset(true);
         String conversation = open(ALICE, BOB);
