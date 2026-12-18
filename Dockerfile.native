@@ -35,7 +35,7 @@ FROM ubuntu:24.04
 WORKDIR /home/app
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates libstdc++6 zlib1g ffmpeg \
+    ca-certificates libstdc++6 zlib1g \
     libfontconfig1 libfreetype6 libx11-6 libxext6 libxi6 libxrender1 libxtst6 libasound2t64 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 app && \
@@ -48,9 +48,7 @@ RUN set -eu; \
         cat /tmp/native-libs; \
         if grep -q 'not found' /tmp/native-libs; then exit 1; fi; \
     done; \
-    rm -f /tmp/native-libs; \
-    /usr/bin/ffprobe -version > /dev/null; \
-    /usr/bin/ffmpeg -version > /dev/null
+    rm -f /tmp/native-libs
 USER 10001:10001
 ENV LD_LIBRARY_PATH=/home/app \
     MICRONAUT_ENVIRONMENTS=cloud,native \

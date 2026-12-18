@@ -93,7 +93,6 @@ public record UserPreferences(
         public Privacy {
             allowRoomInvites = allowRoomInvites == null ? RoomInvites.EVERYONE : allowRoomInvites;
             showOnlineStatus = showOnlineStatus == null || showOnlineStatus;
-            // Stored account preference only; no messaging authorization consumes this value.
             messagingContactPolicy = messagingContactPolicy == null
                     ? MessagingContactPolicy.ALLOW_REQUESTS : messagingContactPolicy;
         }

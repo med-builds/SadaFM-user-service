@@ -20,6 +20,8 @@ public interface NotificationStreamRegistry {
 
     boolean isOnline(UUID userId);
 
+    void emitTransient(UUID userId, String eventType, Object payload);
+
     void emit(UUID userId, NotificationResponse notification);
 
     /** Realtime follow-state sync to every session of the user. */

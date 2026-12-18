@@ -5,8 +5,6 @@ import com.google.auth.oauth2.GoogleCredentials;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
 import com.sadafm.userservice.notification.dto.NotificationResponse;
-import com.sadafm.userservice.shared.realtime.MessagingPushNotice;
-import java.util.function.BooleanSupplier;
 import com.sadafm.userservice.notification.repository.NotificationStore;
 import com.sadafm.userservice.notification.service.PushService;
 import com.sadafm.userservice.shared.observability.BusinessMetrics;
@@ -116,6 +114,19 @@ class FcmPushServiceImpl implements PushService {
 
     @Override
     public void sendBatch(Map<UUID, NotificationResponse> notificationsByRecipient) {
+        if (notificationsByRecipient.isEmpty() || projectId == null || tokenProvider == null) return;
+        Map<UUID, PushPayload> payloads = new LinkedHashMap<>();
+        notificationsByRecipient.forEach((id, notification) -> payloads.put(id, PushPayload.from(notification)));
+        sendPayloads(payloads);
+    }
+
+    void sendDirectMessage(UUID recipientId, UUID conversationId, boolean request, @Nullable String preview) {
+        // Data only. The worker checks the current account before showing a generic notice.
+        sendPayloads(Map.of(recipientId, new PushPayload(UUID.randomUUID(), "MESSAGING_NOTICE",
+            conversationId, null, null, null, "/chats", recipientId, request ? "REQUEST" : "MESSAGE")));
+    }
+
+    private void sendPayloads(Map<UUID, PushPayload> notificationsByRecipient) {
         if (notificationsByRecipient.isEmpty() || projectId == null || tokenProvider == null) {
             return;
         }
@@ -137,42 +148,12 @@ class FcmPushServiceImpl implements PushService {
         blockingExecutor.execute(() -> deliverAll(targets, notificationsByRecipient, accessToken));
     }
 
-    private void deliverAll(List<PushDeviceToken> targets, Map<UUID, NotificationResponse> notificationsByRecipient,
+    private void deliverAll(List<PushDeviceToken> targets, Map<UUID, PushPayload> notificationsByRecipient,
                             String accessToken) {
-        deliverAll(targets.stream().filter(target -> notificationsByRecipient.containsKey(target.userId())).toList(),
-                accessToken, target -> buildFcmMessage(target.token(), notificationsByRecipient.get(target.userId())),
-                () -> true);
-    }
-
-    @Override
-    public void sendMessagingNotice(MessagingPushNotice notice, BooleanSupplier stillEligible) {
-        if (projectId == null || tokenProvider == null) return;
-        final String accessToken;
-        try {
-            accessToken = tokenProvider.accessToken();
-        } catch (IOException failure) {
-            metrics.fcmFailure("auth");
-            return;
-        }
-        if (accessToken == null || accessToken.isBlank()) return;
-        var targets = store.findDeviceTokens(Set.of(notice.accountId())).stream()
-                .filter(target -> notice.accountId().equals(target.userId())).toList();
-        if (targets.isEmpty()) return;
-        blockingExecutor.execute(() -> deliverAll(targets, accessToken,
-                target -> buildMessagingFcmMessage(target.token(), notice), stillEligible));
-    }
-
-    @FunctionalInterface
-    private interface BodyFactory {
-        byte[] create(PushDeviceToken device) throws IOException;
-    }
-
-    private void deliverAll(List<PushDeviceToken> targets, String accessToken, BodyFactory body,
-                            BooleanSupplier stillEligible) {
         Set<String> staleTokens = ConcurrentHashMap.newKeySet();
         CompletableFuture<?>[] futures = targets.stream()
                 .map(deviceToken -> CompletableFuture.runAsync(
-                        () -> deliverSingle(deviceToken, body, stillEligible, staleTokens, accessToken),
+                         () -> deliverSingle(deviceToken, notificationsByRecipient, staleTokens, accessToken),
                         blockingExecutor))
                 .toArray(CompletableFuture[]::new);
         if (futures.length > 0) {
@@ -188,15 +169,16 @@ class FcmPushServiceImpl implements PushService {
         }
     }
 
-    private void deliverSingle(PushDeviceToken deviceToken, BodyFactory payload, BooleanSupplier stillEligible,
+    private void deliverSingle(PushDeviceToken deviceToken, Map<UUID, PushPayload> notificationsByRecipient,
                                Set<String> staleTokens, String accessToken) {
         boolean acquired = false;
         try {
             concurrencyLimiter.acquire();
             acquired = true;
 
-            if (!stillEligible.getAsBoolean()) return;
-            byte[] body = payload.create(deviceToken);
+            var notification = notificationsByRecipient.get(deviceToken.userId());
+            if (notification == null) return;
+            byte[] body = buildFcmMessage(deviceToken.token(), notification);
             SendResult result = transport.send(projectId, accessToken, deviceToken.token(), body);
             if (result.status() == 404 || "UNREGISTERED".equals(result.errorStatus())) {
                 metrics.fcmFailure("unregistered");
@@ -222,10 +204,24 @@ class FcmPushServiceImpl implements PushService {
     }
 
     byte[] buildFcmMessage(String token, NotificationResponse notification) throws IOException {
-        String deepLink = deepLinkFor(notification);
+        return buildFcmMessage(token, PushPayload.from(notification));
+    }
+
+    private byte[] buildFcmMessage(String token, PushPayload notification) throws IOException {
+        String deepLink = notification.deepLink();
 
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("token", token);
+        if (notification.accountId() != null && notification.referenceId() != null) {
+            message.put("data", Map.of(
+                "type", notification.type(),
+                "accountId", notification.accountId().toString(),
+                "eventId", notification.id().toString(),
+                "conversationId", notification.referenceId().toString(),
+                "kind", notification.kind()
+            ));
+            return objectMapper.writeValueAsBytes(Map.of("message", message));
+        }
 
         Map<String, Object> notificationBody = new LinkedHashMap<>();
         notificationBody.put("title", notification.title() != null ? notification.title() : "SadaFM");
@@ -235,7 +231,7 @@ class FcmPushServiceImpl implements PushService {
         // FCM data values must be strings; only non-null values are sent.
         Map<String, String> data = new LinkedHashMap<>();
         data.put("notificationId", notification.id().toString());
-        data.put("type", notification.type().name());
+        data.put("type", notification.type());
         if (notification.referenceId() != null) {
             data.put("referenceId", notification.referenceId().toString());
         }
@@ -250,14 +246,13 @@ class FcmPushServiceImpl implements PushService {
         return objectMapper.writeValueAsBytes(Map.of("message", message));
     }
 
-    byte[] buildMessagingFcmMessage(String token, MessagingPushNotice notice) throws IOException {
-        var data = Map.of("type", "MESSAGING_NOTICE", "eventId", notice.eventId().toString(),
-                "accountId", notice.accountId().toString(), "conversationId", notice.conversationId().toString(),
-                "kind", notice.kind().name());
-        // Data-only: the account-aware worker validates its local session before displaying a generic cue.
-        return objectMapper.writeValueAsBytes(Map.of("message", Map.of(
-                "token", token, "data", data, "webpush", Map.of("headers", Map.of("TTL", "60")),
-                "android", Map.of("ttl", "60s"))));
+    private record PushPayload(UUID id, String type, @Nullable UUID referenceId, @Nullable String actorName,
+                               @Nullable String title, @Nullable String body, String deepLink,
+                               @Nullable UUID accountId, @Nullable String kind) {
+        static PushPayload from(NotificationResponse notification) {
+            return new PushPayload(notification.id(), notification.type().name(), notification.referenceId(),
+                notification.actorName(), notification.title(), notification.body(), deepLinkFor(notification), null, null);
+        }
     }
 
     private static String deepLinkFor(NotificationResponse notification) {
