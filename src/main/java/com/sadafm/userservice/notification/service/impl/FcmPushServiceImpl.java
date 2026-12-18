@@ -3,6 +3,8 @@ package com.sadafm.userservice.notification.service.impl;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.sadafm.userservice.dm.service.DmService.DmPush;
+import com.sadafm.userservice.dm.service.DmService.DmPushKind;
 import com.sadafm.userservice.notification.config.FcmProperties;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
@@ -26,9 +28,11 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,10 +128,12 @@ class FcmPushServiceImpl implements PushService {
         sendPayloads(payloads);
     }
 
-    void sendDirectMessage(UUID recipientId, UUID conversationId, boolean request, @Nullable String preview) {
-        // Data only. The worker checks the current account before showing a generic notice.
-        sendPayloads(Map.of(recipientId, new PushPayload(UUID.randomUUID(), "MESSAGING_NOTICE",
-                conversationId, null, null, null, "/chats", recipientId, request ? "REQUEST" : "MESSAGE")));
+    void sendDirectMessage(DmPush notice) {
+        // Data only: the worker checks the local account before presenting an opted-in preview.
+        var preview = notice.preview();
+        sendPayloads(Map.of(notice.recipientId(), new PushPayload(UUID.randomUUID(), "MESSAGING_NOTICE",
+                notice.conversationId(), preview == null ? null : preview.senderName(), null,
+                preview == null ? null : preview.text(), "/chats", notice.recipientId(), notice.kind())));
     }
 
     private void sendPayloads(Map<UUID, PushPayload> notificationsByRecipient) {
@@ -199,7 +205,7 @@ class FcmPushServiceImpl implements PushService {
             if (notification == null) return;
             byte[] body = buildFcmMessage(deviceToken.token(), notification);
             SendResult result = transport.send(projectId, accessToken, deviceToken.token(), body);
-            if (result.status() == 404 || "UNREGISTERED".equals(result.errorStatus())) {
+            if (result.status() == 404 || result.status() == 410 || "UNREGISTERED".equals(result.errorStatus())) {
                 metrics.fcmFailure("unregistered");
                 staleTokens.add(deviceToken.token());
             } else if (result.status() >= 500) {
@@ -226,14 +232,20 @@ class FcmPushServiceImpl implements PushService {
 
     private byte[] buildFcmMessage(String token, PushPayload notification) throws IOException {
         if (notification.accountId() != null && notification.referenceId() != null) {
-            Map<String, String> dmData = Map.of(
+            boolean request = notification.dmKind() == DmPushKind.REQUEST;
+            Map<String, String> dmData = new LinkedHashMap<>(Map.of(
                     "type", notification.type(),
                     "accountId", notification.accountId().toString(),
                     "eventId", notification.id().toString(),
                     "conversationId", notification.referenceId().toString(),
-                    "kind", notification.kind()
-            );
-            return objectMapper.writeValueAsBytes(new FcmEnvelope(new FcmMessage(token, null, dmData, null)));
+                    "kind", request ? "REQUEST" : "MESSAGE"
+            ));
+            if (!request && notification.actorName() != null && notification.body() != null) {
+                dmData.put("senderName", notification.actorName());
+                dmData.put("preview", notification.body());
+            }
+            return objectMapper.writeValueAsBytes(new FcmEnvelope(new FcmMessage(token, null, dmData,
+                    new FcmWebpush(null, dmWebPushHeaders(notification.referenceId(), notification.dmKind())))));
         }
 
         String deepLink = notification.deepLink();
@@ -257,7 +269,7 @@ class FcmPushServiceImpl implements PushService {
                 token,
                 fcmNotification,
                 data,
-                new FcmWebpush(new FcmOptions(deepLink)));
+                new FcmWebpush(new FcmOptions(deepLink), null));
         return objectMapper.writeValueAsBytes(new FcmEnvelope(message));
     }
 
@@ -278,7 +290,21 @@ class FcmPushServiceImpl implements PushService {
     }
 
     @Serdeable.Serializable
-    record FcmWebpush(FcmOptions fcm_options) {
+    record FcmWebpush(
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmOptions fcm_options,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable Map<String, String> headers) {
+    }
+
+    static Map<String, String> dmWebPushHeaders(UUID conversationId, DmPushKind kind) {
+        byte[] uuid = ByteBuffer.allocate(16).putLong(conversationId.getMostSignificantBits())
+                .putLong(conversationId.getLeastSignificantBits()).array();
+        String topic = "dm_" + Base64.getUrlEncoder().withoutPadding().encodeToString(uuid);
+        return Map.of("Topic", topic, "TTL", kind == DmPushKind.ROOM_INVITE ? "1800" : "86400",
+                "Urgency", switch (kind) {
+                    case REQUEST -> "low";
+                    case MESSAGE -> "normal";
+                    case ROOM_INVITE -> "high";
+                });
     }
 
     @Serdeable.Serializable
@@ -295,7 +321,7 @@ class FcmPushServiceImpl implements PushService {
 
     private record PushPayload(UUID id, String type, @Nullable UUID referenceId, @Nullable String actorName,
                                @Nullable String title, @Nullable String body, String deepLink,
-                               @Nullable UUID accountId, @Nullable String kind) {
+                               @Nullable UUID accountId, @Nullable DmPushKind dmKind) {
         static PushPayload from(NotificationResponse notification) {
             return new PushPayload(notification.id(), notification.type().name(), notification.referenceId(),
                     notification.actorName(), notification.title(), notification.body(), deepLinkFor(notification), null, null);

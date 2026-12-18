@@ -137,7 +137,7 @@ class NotificationBulkRepository {
             Array ids = connection.createArrayOf("uuid", recipients.toArray(UUID[]::new));
             try (PreparedStatement ps = connection.prepareStatement("""
                     SELECT recipient_id
-                    FROM notifications_schema.room_invitation_claims
+                    FROM room_invitation_schema.claims
                     WHERE room_id = ? AND recipient_id = ANY(?::uuid[])
                     """)) {
                 ps.setObject(1, roomId);
@@ -159,7 +159,7 @@ class NotificationBulkRepository {
             throws SQLException {
         Array ids = connection.createArrayOf("uuid", recipients.toArray(UUID[]::new));
         try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO notifications_schema.room_invitation_claims (recipient_id, room_id)
+                INSERT INTO room_invitation_schema.claims (recipient_id, room_id)
                 SELECT t.id, ? FROM unnest(?::uuid[]) AS t(id)
                 ORDER BY t.id
                 ON CONFLICT DO NOTHING

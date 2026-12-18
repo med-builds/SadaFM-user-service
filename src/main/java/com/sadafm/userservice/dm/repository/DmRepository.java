@@ -6,6 +6,7 @@ import com.sadafm.userservice.dm.domain.InboxRow;
 import com.sadafm.userservice.dm.domain.ReplyTargetRow;
 import com.sadafm.userservice.dm.dto.ThreadChange;
 
+import io.micronaut.core.annotation.Introspected;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.data.annotation.Query;
 import io.micronaut.data.jdbc.annotation.JdbcRepository;
@@ -91,12 +92,23 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
     void ensureMember(UUID conversationId, UUID userId);
 
     @Query("""
-        UPDATE dm_schema.dm_conversation_members
-        SET sort_at = GREATEST(sort_at, :createdAt),
-            unread_count = CASE WHEN user_id <> :senderId THEN unread_count + 1 ELSE unread_count END
-        WHERE conversation_id = :conversationId
+        WITH updated AS (
+            UPDATE dm_schema.dm_conversation_members
+            SET sort_at = GREATEST(sort_at, :createdAt),
+                unread_count = CASE WHEN user_id <> :senderId THEN unread_count + 1 ELSE unread_count END,
+                archived_at = CASE
+                    WHEN :active AND user_id <> :senderId AND (muted_until IS NULL OR muted_until <= :createdAt)
+                    THEN NULL ELSE archived_at END
+            WHERE conversation_id = :conversationId
+            RETURNING user_id, archived_at, muted_until
+        )
+        SELECT COALESCE(muted_until > :createdAt, FALSE) AS muted, archived_at IS NOT NULL AS archived
+        FROM updated WHERE user_id <> :senderId
         """)
-    void recordMemberMessageSent(UUID conversationId, UUID senderId, Instant createdAt);
+    MemberDelivery recordMemberMessageSent(UUID conversationId, UUID senderId, Instant createdAt, boolean active);
+
+    @Introspected
+    record MemberDelivery(boolean muted, boolean archived) {}
 
     @Query("""
         UPDATE dm_schema.dm_conversation_members member
@@ -138,12 +150,6 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
                OR (member.last_read_at, member.last_read_message_id) < (target.created_at, target.id))
         """)
     int advanceReadCursor(UUID conversationId, UUID userId, UUID messageId);
-
-    @Query("""
-        SELECT EXISTS (SELECT 1 FROM dm_schema.dm_conversation_members
-            WHERE conversation_id = :conversationId AND user_id = :userId AND muted_until > NOW())
-        """)
-    boolean isMuted(UUID conversationId, UUID userId);
 
     String INBOX_PROJECTION = """
         SELECT c.id, c.user_low_id, c.user_high_id, c.state, c.requested_by_id,
@@ -211,7 +217,7 @@ public interface DmRepository extends CrudRepository<DmMessageEntity, UUID> {
                       @Nullable String voiceCodec, @Nullable String waveformJson, Instant createdAt, @Nullable UUID replyToMessageId, @Nullable String roomInvitationJson, @Nullable String clientPayloadHash);
 
     @Query("""
-        INSERT INTO dm_schema.dm_room_invitation_claims (recipient_id, room_id)
+        INSERT INTO room_invitation_schema.claims (recipient_id, room_id)
         VALUES (:recipientId, :roomId) ON CONFLICT DO NOTHING
         """)
     int claimRoomInvitation(UUID recipientId, UUID roomId);

@@ -47,6 +47,11 @@ class SecurityApiTest extends ApiTestBase {
     }
 
     @Test
+    void publicHealthProbeDoesNotRequireADpopProof() {
+        assertEquals(HttpStatus.OK, http.exchange(HttpRequest.GET("/health")).status());
+    }
+
+    @Test
     void anAuth0TokenIsAcceptedAndNamesTheCallerByItsUserIdClaimNotBySub() {
         register(SOMEONE);
         register("bob");

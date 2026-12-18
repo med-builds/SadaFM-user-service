@@ -29,16 +29,30 @@ public interface DmService {
     public interface UserPreferencesQueryPort {
         String allowDirectMessages(UUID userId); // EVERYONE | FOLLOWING | MUTUAL | NOBODY
         boolean shareReadReceipts(UUID viewer, UUID peer);
-        PushDelivery pushDelivery(UUID userId, boolean request);
+        PushDelivery pushDelivery(UUID userId, DmPushKind kind);
         boolean allowsRoomInvitation(UUID recipientId, UUID actorId, boolean lockPreferences);
     }
 
+    public enum DmPushKind { MESSAGE, REQUEST, ROOM_INVITE }
+
     public enum PushDelivery { OFF, GENERIC, PREVIEW }
+
+    public record DmPushPreview(String senderName, String text) {}
+
+    public record DmPush(UUID recipientId, UUID conversationId, DmPushKind kind, @Nullable DmPushPreview preview) {
+        public DmPush {
+            if (kind == DmPushKind.REQUEST) preview = null;
+        }
+
+        public DmPush(UUID recipientId, UUID conversationId, DmPushKind kind) {
+            this(recipientId, conversationId, kind, null);
+        }
+    }
 
     public interface NotificationFanoutPort {
         void emitStream(UUID userId, String eventType, DmStreamEvent payload);
         boolean isOnline(UUID userId);
-        void sendCoalescedPush(UUID recipientId, UUID conversationId, boolean request, String body);
+        void sendPush(DmPush push);
     }
 
     ConversationSummary getConversation(UUID actorId, UUID conversationId);

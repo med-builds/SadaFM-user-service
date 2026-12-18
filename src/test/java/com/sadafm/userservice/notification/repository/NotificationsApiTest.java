@@ -224,18 +224,18 @@ class NotificationsApiTest extends ApiTestBase {
         send(HttpRequest.POST("/api/v1/notifications/push-subscriptions", Map.of(
                 "token", token,
                 "platform", "web")), "alice");
-        assertEquals(1, pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice"))).size());
+        assertEquals(1, pushDeviceTokenRepository.findByUserIds("{" + id("alice") + "}").size());
 
         // Upsert with a new platform overwrites the existing token row
         send(HttpRequest.POST("/api/v1/notifications/push-subscriptions", Map.of(
                 "token", token,
                 "platform", "ios-pwa")), "alice");
-        var tokens = pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice")));
+        var tokens = pushDeviceTokenRepository.findByUserIds("{" + id("alice") + "}");
         assertEquals(1, tokens.size());
         assertEquals("ios-pwa", tokens.getFirst().platform());
 
         send(HttpRequest.DELETE("/api/v1/notifications/push-subscriptions", Map.of("token", token)), "alice");
-        assertTrue(pushDeviceTokenRepository.findByUserIdIn(List.of(id("alice"))).isEmpty());
+        assertTrue(pushDeviceTokenRepository.findByUserIds("{" + id("alice") + "}").isEmpty());
     }
 
     @Test

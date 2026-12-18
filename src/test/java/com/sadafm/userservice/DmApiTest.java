@@ -466,12 +466,64 @@ class DmApiTest extends ApiTestBase {
             .header("X-Internal-Service-Secret", "dm-test-internal-only")).getStatus());
         var duplicateRoom = new LinkedHashMap<String, Object>(request);
         duplicateRoom.put("clientMessageId", UUID.randomUUID());
-        assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(path, duplicateRoom)
+        assertDuplicateInvitation(duplicateRoom);
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange(HttpRequest.POST(path, request)
             .header("X-Internal-Service-Secret", "dm-test-internal-only")).getStatus());
+        var conflictingReplay = new LinkedHashMap<String, Object>(request);
+        conflictingReplay.put("invitation", Map.of("roomId", room.get("roomId"), "title", "Different title", "targetLanguage", "en"));
+        assertStatus(HttpStatus.CONFLICT, () -> http.exchange(HttpRequest.POST(path, conflictingReplay)
+            .header("X-Internal-Service-Secret", "dm-test-internal-only")));
         var messages = items(get(messages(conversation), BOB));
         assertEquals(2, messages.size());
         assertEquals("ROOM_INVITE", messages.getFirst().get("kind"));
         assertEquals("Practice English", ((Map<?, ?>) messages.getFirst().get("invitation")).get("title"));
+    }
+
+    @Test
+    void anAlertAndChatShareOneClaimInEitherOrder() throws Exception {
+        reset(true);
+        String conversation = open(ALICE, BOB);
+        message(conversation, UUID.randomUUID(), "hello");
+        accept(conversation);
+        patch("/api/v1/users/me/preferences", BOB, Map.of("privacy", Map.of("allowRoomInvites", "EVERYONE")));
+
+        UUID alertFirst = UUID.randomUUID();
+        assertEquals(1, dispatchRoomAlert(alertFirst).get("delivered"));
+        assertDuplicateInvitation(chatInvitation(conversation, alertFirst));
+
+        UUID chatFirst = UUID.randomUUID();
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange(
+                trustedInvitation("/api/v1/notifications/internal/chat-invitations",
+                        chatInvitation(conversation, chatFirst))).getStatus());
+        assertEquals(Map.of("delivered", 0, "deduplicated", true), dispatchRoomAlert(chatFirst));
+
+        var thread = items(get(messages(conversation), BOB));
+        assertEquals(2, thread.size());
+        assertEquals(chatFirst.toString(), ((Map<?, ?>) thread.getFirst().get("invitation")).get("roomId"));
+    }
+
+    private void assertDuplicateInvitation(Map<String, ?> body) {
+        var failure = assertThrows(HttpClientResponseException.class, () ->
+                http.exchange(trustedInvitation("/api/v1/notifications/internal/chat-invitations", body), MAP, MAP));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, failure.getStatus());
+        assertEquals("urn:SadaFM:user:problem:room-invitation-already-sent",
+                failure.getResponse().getBody(MAP).orElseThrow().get("type"));
+    }
+
+    private Map<String, Object> dispatchRoomAlert(UUID roomId) {
+        var body = Map.of("type", "ROOM_DIRECT_INVITE", "actorId", id(ALICE),
+                "referenceId", roomId, "title", "Room invitation", "recipientIds", List.of(id(BOB)));
+        return http.retrieve(trustedInvitation("/api/v1/notifications/internal/dispatch", body), MAP);
+    }
+
+    private Map<String, Object> chatInvitation(String conversation, UUID roomId) {
+        return Map.of("senderId", id(ALICE), "targetUserId", id(BOB), "conversationId", conversation,
+                "clientMessageId", UUID.randomUUID(),
+                "invitation", Map.of("roomId", roomId, "title", "Practice English", "targetLanguage", "en"));
+    }
+
+    private static HttpRequest<?> trustedInvitation(String path, Map<String, ?> body) {
+        return HttpRequest.POST(path, body).header("X-Internal-Service-Secret", "dm-test-internal-only");
     }
 
     @Test
@@ -574,3 +626,4 @@ class DmApiTest extends ApiTestBase {
     }
 
 }
+

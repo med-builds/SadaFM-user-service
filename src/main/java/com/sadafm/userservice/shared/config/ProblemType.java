@@ -33,6 +33,7 @@ public enum ProblemType {
     TOO_MANY_LEARNING_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many learning languages"),
     TOO_MANY_LANGUAGES(HttpStatus.UNPROCESSABLE_ENTITY, "Too many languages"),
     NO_LEARNING_LANGUAGE(HttpStatus.UNPROCESSABLE_ENTITY, "No learning language to match on"),
+    ROOM_INVITATION_ALREADY_SENT(HttpStatus.TOO_MANY_REQUESTS, "Already invited to this room"),
     ROOM_INVITATION_UNAVAILABLE(HttpStatus.FORBIDDEN, "Can't invite this person"),
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "Unauthorized"),
     INVALID_INPUT(HttpStatus.BAD_REQUEST, "Invalid input");

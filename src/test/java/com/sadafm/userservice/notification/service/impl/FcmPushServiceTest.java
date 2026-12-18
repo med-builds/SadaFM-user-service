@@ -1,5 +1,7 @@
 package com.sadafm.userservice.notification.service.impl;
 
+import com.sadafm.userservice.dm.service.DmService.DmPush;
+import com.sadafm.userservice.dm.service.DmService.DmPushKind;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.NotificationType;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
@@ -27,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -163,7 +166,7 @@ class FcmPushServiceTest {
                     return new FcmPushServiceImpl.SendResult(200, null);
                 },
                 new BusinessMetrics(new SimpleMeterRegistry()), "sadafm-push", () -> "token");
-            service.sendDirectMessage(userId, conversationId, true, "private preview");
+            service.sendDirectMessage(new DmPush(userId, conversationId, DmPushKind.REQUEST));
             var message = payload.get(5, java.util.concurrent.TimeUnit.SECONDS);
             assertFalse(message.containsKey("notification"));
             var data = child(message, "data");
@@ -171,8 +174,26 @@ class FcmPushServiceTest {
             assertEquals(userId.toString(), data.get("accountId"));
             assertEquals(conversationId.toString(), data.get("conversationId"));
             assertEquals("REQUEST", data.get("kind"));
-            assertFalse(message.toString().contains("private preview"));
+            assertEquals(Set.of("accountId", "conversationId", "eventId", "kind", "type"), data.keySet());
+            var headers = child(child(message, "webpush"), "headers");
+            assertEquals("86400", headers.get("TTL"));
+            assertEquals("low", headers.get("Urgency"));
+            assertTrue(headers.get("Topic").toString().matches("dm_[A-Za-z0-9_-]{22}"));
         }
+    }
+
+    @Test
+    void activeAndInvitePushesUseTheSamePerThreadTopicButDifferentLifetimes() {
+        UUID thread = UUID.randomUUID();
+        var normal = FcmPushServiceImpl.dmWebPushHeaders(thread, DmPushKind.MESSAGE);
+        var invite = FcmPushServiceImpl.dmWebPushHeaders(thread, DmPushKind.ROOM_INVITE);
+        assertEquals("86400", normal.get("TTL"));
+        assertEquals("normal", normal.get("Urgency"));
+        assertEquals("1800", invite.get("TTL"));
+        assertEquals("high", invite.get("Urgency"));
+        assertEquals(normal.get("Topic"), invite.get("Topic"));
+        assertNotEquals(normal.get("Topic"),
+                FcmPushServiceImpl.dmWebPushHeaders(UUID.randomUUID(), DmPushKind.MESSAGE).get("Topic"));
     }
 
     @Test

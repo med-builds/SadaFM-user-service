@@ -1,5 +1,6 @@
 package com.sadafm.userservice.preferences.service.impl;
 
+import com.sadafm.userservice.dm.service.DmService.DmPushKind;
 import com.sadafm.userservice.dm.service.DmService.PushDelivery;
 import com.sadafm.userservice.dm.service.DmService.UserPreferencesQueryPort;
 import com.sadafm.userservice.preferences.dto.UserPreferences.QuietHours;
@@ -42,12 +43,16 @@ class DmPreferencesAdapter implements UserPreferencesQueryPort {
     }
 
     @Override
-    public PushDelivery pushDelivery(UUID userId, boolean request) {
+    public PushDelivery pushDelivery(UUID userId, DmPushKind kind) {
         var settings = preferences.get(userId).notifications();
-        if (!(request ? settings.messageRequests() : settings.privateMessages()) || inQuietHours(settings.quietHours())) {
-            return PushDelivery.OFF;
-        }
-        return settings.messagePreviews() ? PushDelivery.PREVIEW : PushDelivery.GENERIC;
+        if (!settings.privateMessages()) return PushDelivery.OFF;
+        boolean enabled = switch (kind) {
+            case REQUEST -> settings.messageRequests();
+            case ROOM_INVITE -> settings.roomDirectInvite();
+            case MESSAGE -> true;
+        };
+        if (!enabled || inQuietHours(settings.quietHours())) return PushDelivery.OFF;
+        return kind == DmPushKind.MESSAGE && settings.messagePreviews() ? PushDelivery.PREVIEW : PushDelivery.GENERIC;
     }
 
     @Override

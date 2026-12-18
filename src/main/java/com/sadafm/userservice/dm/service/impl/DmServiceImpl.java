@@ -431,7 +431,7 @@ class DmServiceImpl implements DmService {
             if (requestState(current) == ConversationState.PENDING_REQUEST && current.lastMessageId() != null) {
                 var retry = repo.findBySenderAndClientMsgId(senderId, req.clientMsgId());
                 if (retry.isPresent()) {
-                    return new CommittedSend(replay(retry.get(), conversationId, req, payloadHash), null, 0, false, false);
+                    return new CommittedSend(replay(retry.get(), conversationId, req, payloadHash), null, 0, null, null);
                 }
             }
             checkSendState(current, senderId, req);
@@ -444,10 +444,10 @@ class DmServiceImpl implements DmService {
                 prepared.voiceDurationMs(), prepared.voiceCodec(), prepared.voiceWaveformJson(), now, prepared.replyToMessageId(), null, payloadHash);
             if (inserted == 0) {
                 var existingMessage = repo.findBySenderAndClientMsgId(senderId, req.clientMsgId()).orElseThrow();
-                return new CommittedSend(replay(existingMessage, conversationId, req, payloadHash), null, 0, false, false);
+                return new CommittedSend(replay(existingMessage, conversationId, req, payloadHash), null, 0, null, null);
             }
-            if (requestState(current) == ConversationState.PENDING_REQUEST
-                && repo.reservePendingMessage(conversationId, config.maxPendingRequestMessages()) != 1) {
+            boolean pending = ConversationState.PENDING_REQUEST.name().equals(current.state());
+            if (pending && repo.reservePendingMessage(conversationId, config.maxPendingRequestMessages()) != 1) {
                 throw pendingLimit();
             }
             var persisted = new DmMessageEntity(prepared.id(), conversationId, senderId, prepared.clientMsgId(),
@@ -455,15 +455,19 @@ class DmServiceImpl implements DmService {
                 prepared.voiceDurationMs(), prepared.voiceCodec(), prepared.voiceWaveformJson(), prepared.hiddenForUserIds(),
                 null, null, now, prepared.replyToMessageId(), null, payloadHash, null, null);
             repo.updateConversationPreview(conversationId, persisted.id(), prepared.kind(), preview, now);
-            repo.recordMemberMessageSent(conversationId, senderId, now);
+            var delivery = repo.recordMemberMessageSent(conversationId, senderId, now, !pending);
             long sequence = repo.recordChange(conversationId, "DM_MESSAGE_CREATED", persisted.id(), null);
-            boolean request = "PENDING_REQUEST".equals(current.state()) && current.requestedById().equals(senderId);
+            // Ordinal zero was read under the pair lock. Only the first committed request
+            // message is eligible, even if it was seen online or suppressed by preferences.
+            DmPushKind pushKind = pending
+                ? (current.pendingMessageCount() == 0 ? DmPushKind.REQUEST : null)
+                : DmPushKind.MESSAGE;
             ReplyPreview senderQuote = parent == null ? null : presenter.quote(parent);
             ReplyPreview recipientQuote = parent == null || !hiddenFor(parent, recipientId)
                 ? senderQuote : new ReplyPreview(parent.id(), parent.senderId(), null, null, true);
             var response = presenter.toResponse(persisted, senderQuote, List.of());
             var recipientResponse = recipientQuote == senderQuote ? response : presenter.toResponse(persisted, recipientQuote, List.of());
-            return new CommittedSend(response, recipientResponse, sequence, request, repo.isMuted(conversationId, recipientId));
+            return new CommittedSend(response, recipientResponse, sequence, delivery, pushKind);
         });
         if (committed.recipientResponse() != null) {
             publishCreated(recipientId, senderId, conversationId, committed, preview);
@@ -472,7 +476,8 @@ class DmServiceImpl implements DmService {
     }
 
     private record CommittedSend(MessageResponse response, @Nullable MessageResponse recipientResponse,
-                                     long sequence, boolean request, boolean muted) {}
+                                     long sequence, @Nullable DmRepository.MemberDelivery delivery,
+                                     @Nullable DmPushKind pushKind) {}
 
     private MessageResponse replay(DmMessageEntity existing, UUID conversationId, SendMessageRequest req, String payloadHash) {
         if (!existing.conversationId().equals(conversationId)
@@ -488,23 +493,33 @@ class DmServiceImpl implements DmService {
     }
 
     private void publishCreated(UUID recipientId, UUID senderId, UUID conversationId, CommittedSend committed,
-                                String preview) {
+                                String previewText) {
         final String type = "DM_MESSAGE_CREATED";
         MessageResponse own = committed.response();
         sendLive(senderId, type,
             DmStreamEvent.change(type, conversationId, senderId, own, own.id(), null, committed.sequence()));
         MessageResponse response = Objects.requireNonNull(committed.recipientResponse());
+        var delivery = Objects.requireNonNull(committed.delivery());
+        var kind = committed.pushKind();
         sendLive(recipientId, type,
             new DmStreamEvent(type, conversationId, senderId, response, response.id(), null, null,
-                null, committed.request(), committed.muted(), committed.sequence()));
+                null, kind == null || kind == DmPushKind.REQUEST, delivery.muted(), delivery.archived(), committed.sequence()));
         try {
-            if (!committed.muted() && !fanout.isOnline(recipientId)) {
-                PushDelivery delivery = preferences.pushDelivery(recipientId, committed.request());
-                if (delivery != PushDelivery.OFF && redis.tryAcquirePushCooldown(senderId, recipientId)) {
-                    fanout.sendCoalescedPush(recipientId, conversationId, committed.request(),
-                        delivery == PushDelivery.PREVIEW ? preview : null);
+            if (kind == null || fanout.isOnline(recipientId) || delivery.muted()) return;
+            var preference = preferences.pushDelivery(recipientId, kind);
+            if (preference == PushDelivery.OFF
+                || (kind != DmPushKind.REQUEST && !redis.tryAcquirePushCooldown(senderId, recipientId))) return;
+
+            DmPushPreview preview = null;
+            if (preference == PushDelivery.PREVIEW) {
+                var senders = profiles.getSummaries(List.of(senderId));
+                if (!senders.isEmpty()) {
+                    String name = DmTextSanitizer.cleanText(senders.getFirst().displayName(), 80);
+                    String body = DmTextSanitizer.cleanText(previewText, 120);
+                    if (name != null && body != null) preview = new DmPushPreview(name, body);
                 }
             }
+            fanout.sendPush(new DmPush(recipientId, conversationId, kind, preview));
         } catch (RuntimeException ex) {
             // The message is committed even if a best-effort delivery channel fails.
             LOG.warn("Could not deliver direct message notification", ex);
@@ -573,7 +588,9 @@ class DmServiceImpl implements DmService {
                 checkInvitationReplay(existing.get(), conversationId, json);
                 return null;
             }
-            if (repo.claimRoomInvitation(recipient, invite.roomId()) == 0) return null;
+            if (repo.claimRoomInvitation(recipient, invite.roomId()) == 0) {
+                throw ProblemType.ROOM_INVITATION_ALREADY_SENT.because("An invitation already exists for this room");
+            }
             UUID id = UUID.randomUUID();
             Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
             if (repo.insertMessage(id, conversationId, sender, request.clientMessageId(), MessageKind.ROOM_INVITE.name(),
@@ -584,10 +601,10 @@ class DmServiceImpl implements DmService {
             var persisted = new DmMessageEntity(id, conversationId, sender, request.clientMessageId(), MessageKind.ROOM_INVITE.name(),
                 preview, null, null, null, null, null, null, new UUID[0], null, null, now, null, json, null, null, null);
             repo.updateConversationPreview(conversationId, id, persisted.kind(), preview, now);
-            repo.recordMemberMessageSent(conversationId, sender, now);
+            var delivery = repo.recordMemberMessageSent(conversationId, sender, now, true);
             long sequence = repo.recordChange(conversationId, "DM_MESSAGE_CREATED", id, null);
             var response = presenter.toResponse(persisted, null, List.of());
-            return new CommittedSend(response, response, sequence, false, repo.isMuted(conversationId, recipient));
+            return new CommittedSend(response, response, sequence, delivery, DmPushKind.ROOM_INVITE);
         });
         if (committed != null) publishCreated(recipient, sender, conversationId, committed, preview);
     }

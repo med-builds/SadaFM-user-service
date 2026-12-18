@@ -4,6 +4,7 @@ import com.sadafm.userservice.shared.observability.BusinessMetrics;
 import io.lettuce.core.SetArgs;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.order.Ordered;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
@@ -15,9 +16,10 @@ import io.micronaut.http.filter.ServerFilterPhase;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.publisher.Mono;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Non-blocking DPoP {@code jti} replay protection filter executed right after {@code SecurityFilter}.
@@ -42,24 +44,27 @@ class DpopReplayFilter implements Ordered {
     }
 
     @RequestFilter
-    Mono<HttpResponse<?>> claimJti(HttpRequest<?> request) {
+    CompletableFuture<@Nullable HttpResponse<?>> claimJti(HttpRequest<?> request) {
         String jti = request.getAttribute(DpopProofValidator.DPOP_JTI_ATTRIBUTE, String.class).orElse(null);
         if (jti == null) {
-            return Mono.empty();
+            return CompletableFuture.completedFuture(null);
         }
         request.getAttributes().remove(DpopProofValidator.DPOP_JTI_ATTRIBUTE);
 
         long ttlSeconds = Math.max(1L, properties.jtiTtl().getSeconds());
-        return Mono.fromCompletionStage(() -> redis.async()
-                        .set(DpopProofValidator.JTI_KEY_PREFIX + jti, "1", SetArgs.Builder.nx().ex(ttlSeconds))
-                        .toCompletableFuture())
-                .timeout(DpopProofValidator.REDIS_TIMEOUT)
-                .map("OK"::equals)
-                .defaultIfEmpty(false)
-                .flatMap(claimed -> claimed
-                        ? Mono.<HttpResponse<?>>empty()
-                        : Mono.just(reject("jti", "DPoP proof rejected: jti was already claimed")))
-                .onErrorResume(ex -> Mono.just(reject("jti", "DPoP proof rejected: replay-store timeout")));
+        try {
+            return redis.async().set(DpopProofValidator.JTI_KEY_PREFIX + jti, "1",
+                            SetArgs.Builder.nx().ex(ttlSeconds))
+                    .toCompletableFuture()
+                    .orTimeout(DpopProofValidator.REDIS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                    .handle((result, error) -> {
+                        if (error != null) return reject("jti", "DPoP proof rejected: replay-store failure");
+                        // Micronaut continues on a completed nullable result, not an empty Publisher.
+                        return "OK".equals(result) ? null : reject("jti", "DPoP proof rejected: jti was already claimed");
+                    });
+        } catch (RuntimeException ex) {
+            return CompletableFuture.completedFuture(reject("jti", "DPoP proof rejected: replay-store failure"));
+        }
     }
 
     private HttpResponse<?> reject(String reason, String message) {
