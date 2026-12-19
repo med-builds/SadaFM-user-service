@@ -2,6 +2,7 @@ package com.sadafm.userservice.notification.service.impl;
 
 import com.sadafm.userservice.dm.service.DmService.DmPush;
 import com.sadafm.userservice.dm.service.DmService.DmPushKind;
+import com.sadafm.userservice.dm.service.DmService.DmPushPreview;
 import com.sadafm.userservice.notification.config.NotificationProperties;
 import com.sadafm.userservice.notification.domain.NotificationType;
 import com.sadafm.userservice.notification.domain.PushDeviceToken;
@@ -169,6 +170,8 @@ class FcmPushServiceTest {
             service.sendDirectMessage(new DmPush(userId, conversationId, DmPushKind.REQUEST));
             var message = payload.get(5, java.util.concurrent.TimeUnit.SECONDS);
             assertFalse(message.containsKey("notification"));
+            assertFalse(message.containsKey("android"));
+            assertFalse(message.containsKey("apns"));
             var data = child(message, "data");
             assertEquals("MESSAGING_NOTICE", data.get("type"));
             assertEquals(userId.toString(), data.get("accountId"));
@@ -179,6 +182,75 @@ class FcmPushServiceTest {
             assertEquals("86400", headers.get("TTL"));
             assertEquals("low", headers.get("Urgency"));
             assertTrue(headers.get("Topic").toString().matches("dm_[A-Za-z0-9_-]{22}"));
+        }
+    }
+
+    @Test
+    void nativeDmAlertsKeepPrivateContentOffTheLockScreenAndPreserveWebDelivery() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        var platforms = List.of("web", "android", "ios");
+        TestNotificationStore repo = new TestNotificationStore() {
+            @Override
+            public List<PushDeviceToken> findDeviceTokens(Collection<UUID> userIds) {
+                assertEquals(Set.of(userId), Set.copyOf(userIds));
+                return platforms.stream().map(platform -> new PushDeviceToken(
+                        UUID.randomUUID(), userId, platform, platform, Instant.now(), Instant.now())).toList();
+            }
+        };
+        var props = new NotificationProperties("sec", null, 16, Duration.ofMinutes(30),
+                Duration.ofMinutes(5), Duration.ofHours(24), Duration.ofMinutes(10),
+                Duration.ofSeconds(25), 14, 30);
+        for (var kind : DmPushKind.values()) {
+            var payloads = new java.util.concurrent.ConcurrentHashMap<String, Map<String, Object>>();
+            var done = new java.util.concurrent.CountDownLatch(platforms.size());
+            long before = Instant.now().getEpochSecond();
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var service = new FcmPushServiceImpl(repo, props, ObjectMapper.getDefault(), executor,
+                        (project, accessToken, token, bytes) -> {
+                            payloads.put(token, child(readJson(bytes), "message"));
+                            done.countDown();
+                            return new FcmPushServiceImpl.SendResult(200, null);
+                        }, new BusinessMetrics(new SimpleMeterRegistry()), "sadafm-push", () -> "token");
+                service.sendDirectMessage(new DmPush(userId, conversationId, kind,
+                        new DmPushPreview("Private sender", "Private text")));
+                assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            var web = payloads.get("web");
+            assertFalse(web.containsKey("notification"));
+            assertFalse(web.containsKey("android"));
+            assertFalse(web.containsKey("apns"));
+            var webData = child(web, "data");
+            if (kind == DmPushKind.REQUEST) {
+                assertFalse(webData.containsKey("preview"));
+            } else {
+                assertEquals("Private sender", webData.get("senderName"));
+                assertEquals("Private text", webData.get("preview"));
+            }
+            int ttl = kind == DmPushKind.ROOM_INVITE ? 1800 : 86400;
+            assertEquals(Integer.toString(ttl), child(child(web, "webpush"), "headers").get("TTL"));
+            for (String platform : List.of("android", "ios")) {
+                var nativeMessage = payloads.get(platform);
+                var data = child(nativeMessage, "data");
+                assertEquals(Set.of("type", "accountId", "eventId", "conversationId", "kind"), data.keySet());
+                assertEquals(userId.toString(), data.get("accountId"));
+                assertEquals(conversationId.toString(), data.get("conversationId"));
+                assertEquals(webData.get("eventId"), data.get("eventId"));
+                assertEquals(webData.get("kind"), data.get("kind"));
+                assertEquals("SadaFM", child(nativeMessage, "notification").get("title"));
+                assertEquals(kind == DmPushKind.REQUEST ? "New message request" : "New private message",
+                        child(nativeMessage, "notification").get("body"));
+                assertFalse(nativeMessage.containsKey("webpush"));
+                assertFalse(nativeMessage.containsKey(platform.equals("android") ? "apns" : "android"));
+            }
+            var android = child(payloads.get("android"), "android");
+            assertEquals("high", android.get("priority"));
+            assertEquals(ttl + "s", android.get("ttl"));
+            var apns = child(child(payloads.get("ios"), "apns"), "headers");
+            assertEquals("alert", apns.get("apns-push-type"));
+            assertEquals("10", apns.get("apns-priority"));
+            long expiration = Long.parseLong(apns.get("apns-expiration").toString());
+            assertTrue(expiration >= before + ttl && expiration <= Instant.now().getEpochSecond() + ttl);
         }
     }
 
@@ -241,6 +313,8 @@ class FcmPushServiceTest {
                     NotificationType.NEW_FOLLOWER, null, "Nadia followed you", null, false, Instant.now());
             var followerJson = readJson(service.buildFcmMessage("tok", follower));
             assertEquals("/people?q=Nadia", child(child(followerJson, "message"), "data").get("url"));
+            assertFalse(child(followerJson, "message").containsKey("android"));
+            assertFalse(child(followerJson, "message").containsKey("apns"));
 
             UUID roomId = UUID.randomUUID();
             var live = new NotificationResponse(UUID.randomUUID(), UUID.randomUUID(), "Alice", null,
