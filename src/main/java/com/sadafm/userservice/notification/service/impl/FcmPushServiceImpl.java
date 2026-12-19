@@ -31,6 +31,7 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -129,7 +130,7 @@ class FcmPushServiceImpl implements PushService {
     }
 
     void sendDirectMessage(DmPush notice) {
-        // Data only: the worker checks the local account before presenting an opted-in preview.
+        // Web remains data only; native devices receive a generic OS-visible alert.
         var preview = notice.preview();
         sendPayloads(Map.of(notice.recipientId(), new PushPayload(UUID.randomUUID(), "MESSAGING_NOTICE",
                 notice.conversationId(), preview == null ? null : preview.senderName(), null,
@@ -203,7 +204,7 @@ class FcmPushServiceImpl implements PushService {
         try {
             var notification = notificationsByRecipient.get(deviceToken.userId());
             if (notification == null) return;
-            byte[] body = buildFcmMessage(deviceToken.token(), notification);
+            byte[] body = buildFcmMessage(deviceToken.token(), deviceToken.platform(), notification);
             SendResult result = transport.send(projectId, accessToken, deviceToken.token(), body);
             if (result.status() == 404 || result.status() == 410 || "UNREGISTERED".equals(result.errorStatus())) {
                 metrics.fcmFailure("unregistered");
@@ -227,10 +228,10 @@ class FcmPushServiceImpl implements PushService {
     }
 
     byte[] buildFcmMessage(String token, NotificationResponse notification) throws IOException {
-        return buildFcmMessage(token, PushPayload.from(notification));
+        return buildFcmMessage(token, null, PushPayload.from(notification));
     }
 
-    private byte[] buildFcmMessage(String token, PushPayload notification) throws IOException {
+    private byte[] buildFcmMessage(String token, @Nullable String platform, PushPayload notification) throws IOException {
         if (notification.accountId() != null && notification.referenceId() != null) {
             boolean request = notification.dmKind() == DmPushKind.REQUEST;
             Map<String, String> dmData = new LinkedHashMap<>(Map.of(
@@ -240,12 +241,28 @@ class FcmPushServiceImpl implements PushService {
                     "conversationId", notification.referenceId().toString(),
                     "kind", request ? "REQUEST" : "MESSAGE"
             ));
+            // Only explicitly registered native platforms get OS-rendered notifications.
+            // Never include a sender name or message preview in native push data: a token
+            // can outlive a local login and the lock screen is not account-aware.
+            if ("android".equals(platform) || "ios".equals(platform)) {
+                int ttl = dmTtlSeconds(notification.dmKind());
+                var alert = new FcmNotification("SadaFM",
+                        request ? "New message request" : "New private message");
+                var android = "android".equals(platform)
+                        ? new FcmAndroid("high", ttl + "s") : null;
+                var apns = "ios".equals(platform) ? new FcmApns(Map.of(
+                        "apns-push-type", "alert",
+                        "apns-priority", "10",
+                        "apns-expiration", Long.toString(Instant.now().plusSeconds(ttl).getEpochSecond()))) : null;
+                return objectMapper.writeValueAsBytes(new FcmEnvelope(
+                        new FcmMessage(token, alert, dmData, null, android, apns)));
+            }
             if (!request && notification.actorName() != null && notification.body() != null) {
                 dmData.put("senderName", notification.actorName());
                 dmData.put("preview", notification.body());
             }
             return objectMapper.writeValueAsBytes(new FcmEnvelope(new FcmMessage(token, null, dmData,
-                    new FcmWebpush(null, dmWebPushHeaders(notification.referenceId(), notification.dmKind())))));
+                    new FcmWebpush(null, dmWebPushHeaders(notification.referenceId(), notification.dmKind())), null, null)));
         }
 
         String deepLink = notification.deepLink();
@@ -269,7 +286,7 @@ class FcmPushServiceImpl implements PushService {
                 token,
                 fcmNotification,
                 data,
-                new FcmWebpush(new FcmOptions(deepLink), null));
+                new FcmWebpush(new FcmOptions(deepLink), null), null, null);
         return objectMapper.writeValueAsBytes(new FcmEnvelope(message));
     }
 
@@ -282,7 +299,17 @@ class FcmPushServiceImpl implements PushService {
             String token,
             @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmNotification notification,
             Map<String, String> data,
-            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmWebpush webpush) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmWebpush webpush,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmAndroid android,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable FcmApns apns) {
+    }
+
+    @Serdeable.Serializable
+    record FcmAndroid(String priority, String ttl) {
+    }
+
+    @Serdeable.Serializable
+    record FcmApns(Map<String, String> headers) {
     }
 
     @Serdeable.Serializable
@@ -299,12 +326,16 @@ class FcmPushServiceImpl implements PushService {
         byte[] uuid = ByteBuffer.allocate(16).putLong(conversationId.getMostSignificantBits())
                 .putLong(conversationId.getLeastSignificantBits()).array();
         String topic = "dm_" + Base64.getUrlEncoder().withoutPadding().encodeToString(uuid);
-        return Map.of("Topic", topic, "TTL", kind == DmPushKind.ROOM_INVITE ? "1800" : "86400",
+        return Map.of("Topic", topic, "TTL", Integer.toString(dmTtlSeconds(kind)),
                 "Urgency", switch (kind) {
                     case REQUEST -> "low";
                     case MESSAGE -> "normal";
                     case ROOM_INVITE -> "high";
                 });
+    }
+
+    private static int dmTtlSeconds(DmPushKind kind) {
+        return kind == DmPushKind.ROOM_INVITE ? 1800 : 86400;
     }
 
     @Serdeable.Serializable
