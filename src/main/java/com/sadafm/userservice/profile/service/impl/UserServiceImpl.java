@@ -311,7 +311,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     @Override
     public List<DiscoveredUserResponse> search(UUID viewerId, String query, int size) {
         String start = query.strip().toLowerCase(Locale.ROOT);
-        return mapper.toDiscoveries(store.searchByPrefix(viewerId, start, start + PAST_ANY_TEXT, size));
+        return discoveriesWithLanguages(store.searchByPrefix(viewerId, start, start + PAST_ANY_TEXT, size));
     }
 
     @Override

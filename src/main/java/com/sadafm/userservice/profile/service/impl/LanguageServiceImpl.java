@@ -126,9 +126,12 @@ class LanguageServiceImpl implements LanguageService {
             learns.add(learningLang);
         }
 
+        if ((afterCreatedAt == null) != (afterId == null)) {
+            throw ProblemType.INVALID_INPUT.because("afterCreatedAt and afterId must be supplied together");
+        }
         // One extra row tells whether another page exists, without a COUNT.
         int limit = size + 1;
-        List<DiscoveredUser> rows = afterCreatedAt == null || afterId == null
+        List<DiscoveredUser> rows = afterCreatedAt == null
                 ? store.findMatches(viewerId, learns, speaks, limit)
                 : store.findMatchesAfter(viewerId, learns, speaks, afterCreatedAt, afterId, limit);
         boolean hasNext = rows.size() > size;
