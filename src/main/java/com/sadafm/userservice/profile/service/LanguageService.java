@@ -1,6 +1,8 @@
 package com.sadafm.userservice.profile.service;
 
 import com.sadafm.userservice.profile.dto.AddLanguageRequest;
+import com.sadafm.userservice.profile.dto.ExpectedLanguageRole;
+import com.sadafm.userservice.profile.domain.ProficiencyLevel;
 import com.sadafm.userservice.profile.dto.LanguageMatrixResponse;
 import com.sadafm.userservice.profile.dto.UserPageResponse;
 import com.sadafm.userservice.shared.config.UserConstants;
@@ -28,7 +30,9 @@ public interface LanguageService {
 
     /** Removes a language from the caller's list. The primary native language cannot be removed: change it on the profile instead. */
     LanguageMatrixResponse removeLanguage(@NonNull UUID userId,
-                                          @NotBlank @Pattern(regexp = UserConstants.LANGUAGE_PATTERN) String languageCode);
+                                          @NotBlank @Pattern(regexp = UserConstants.LANGUAGE_PATTERN) String languageCode,
+                                          @Nullable ExpectedLanguageRole expectedRole,
+                                          @Nullable ProficiencyLevel expectedLevel);
 
     /**
      * Partners for a language exchange: users native in what the caller wants to learn who are learning what the caller speaks, minus

@@ -18,5 +18,7 @@ import jakarta.validation.constraints.Pattern;
 public record AddLanguageRequest(
         @NotBlank @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode,
         @NotNull LanguageType languageType,
-        @Nullable ProficiencyLevel proficiencyLevel) {
+        @Nullable ProficiencyLevel proficiencyLevel,
+        @Nullable ExpectedLanguageRole expectedRole,
+        @Nullable ProficiencyLevel expectedLevel) {
 }

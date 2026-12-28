@@ -39,5 +39,7 @@ public interface SocialGraphService {
     /** Idempotent. */
     void unblock(@NonNull UUID blockerId, @NonNull UUID targetId);
 
+    boolean hasBlocked(@NonNull UUID caller, @NonNull UUID target);
+
     List<UserSummaryResponse> blockedUsers(@NonNull UUID blockerId);
 }

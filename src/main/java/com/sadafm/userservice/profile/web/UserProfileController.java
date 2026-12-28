@@ -1,6 +1,8 @@
 package com.sadafm.userservice.profile.web;
 
 import com.sadafm.userservice.profile.dto.AddLanguageRequest;
+import com.sadafm.userservice.profile.dto.ExpectedLanguageRole;
+import com.sadafm.userservice.profile.domain.ProficiencyLevel;
 import com.sadafm.userservice.profile.dto.BatchProfilesRequest;
 import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
@@ -172,7 +174,9 @@ class UserProfileController {
     @Delete("/me/languages/{languageCode}")
     LanguageMatrixResponse removeLanguage(
             @CurrentUser UUID userId,
-            @PathVariable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode) {
-        return languages.removeLanguage(userId, languageCode);
+            @PathVariable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode,
+            @Nullable @QueryValue ExpectedLanguageRole expectedRole,
+            @Nullable @QueryValue ProficiencyLevel expectedLevel) {
+        return languages.removeLanguage(userId, languageCode, expectedRole, expectedLevel);
     }
 }

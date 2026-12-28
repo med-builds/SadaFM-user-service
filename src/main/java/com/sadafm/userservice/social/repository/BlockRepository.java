@@ -24,6 +24,9 @@ interface BlockRepository extends GenericRepository<BlockRow, UUID> {
     @Query(value = "DELETE FROM user_service.blocks WHERE blocker_id = :blockerId AND blocked_id = :blockedId", nativeQuery = true)
     int unblock(UUID blockerId, UUID blockedId);
 
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM user_service.blocks WHERE blocker_id = :blockerId AND blocked_id = :blockedId)", nativeQuery = true)
+    boolean existsBlock(UUID blockerId, UUID blockedId);
+
     /** Whether either of the two has blocked the other. */
     @Query(value = """
             SELECT EXISTS (SELECT 1 FROM user_service.blocks

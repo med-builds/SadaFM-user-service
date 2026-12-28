@@ -228,6 +228,18 @@ class SocialGraphApiTest extends ApiTestBase {
     }
 
     @Test
+    void exactBlockStatusOnlyRevealsTheCallersOwnBlock() {
+        register("alice");
+        register("bob");
+        block("alice", "bob");
+        assertEquals(Map.of("blockedByMe", true), get(userPath("bob", "/block"), "alice"));
+        assertEquals(Map.of("blockedByMe", false), get(userPath("alice", "/block"), "bob"));
+        send(io.micronaut.http.HttpRequest.DELETE(userPath("bob", "/block")), "alice");
+        assertEquals(Map.of("blockedByMe", false), get(userPath("bob", "/block"), "alice"));
+        assertEquals(Map.of("blockedByMe", false), get(userPath("ghost", "/block"), "alice"));
+    }
+
+    @Test
     void youCannotBlockYourselfOrNobody() {
         register("alice");
 

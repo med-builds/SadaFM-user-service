@@ -3,6 +3,8 @@ package com.sadafm.userservice.learning.dto;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.serde.annotation.Serdeable;
 
+import java.util.UUID;
+
 @Serdeable
 public record NotebookEntryResponse(
         String id,
@@ -12,5 +14,6 @@ public record NotebookEntryResponse(
         @Nullable String personalNote,
         @Nullable String languageCode,
         long savedAt,
-        @Nullable Long reviewedAt) {
+        @Nullable Long reviewedAt,
+        UUID revision) {
 }

@@ -109,6 +109,10 @@ public class SocialGraphStore {
         return blocks.unblock(blockerId, targetId) > 0;
     }
 
+    public boolean hasBlocked(UUID caller, UUID target) {
+        return blocks.existsBlock(caller, target);
+    }
+
     public boolean blockedBetween(UUID first, UUID second) {
         return blocks.existsBetween(first, second);
     }

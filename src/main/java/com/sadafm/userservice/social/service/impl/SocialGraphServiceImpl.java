@@ -160,6 +160,11 @@ class SocialGraphServiceImpl implements SocialGraphService {
     }
 
     @Override
+    public boolean hasBlocked(UUID caller, UUID target) {
+        return graph.hasBlocked(caller, target);
+    }
+
+    @Override
     public List<UserSummaryResponse> blockedUsers(UUID blockerId) {
         return userService.getSummaries(graph.blockedIds(blockerId, UserConstants.MAX_BLOCKS_LISTED));
     }

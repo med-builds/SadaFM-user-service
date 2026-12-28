@@ -18,9 +18,16 @@ public record NotebookEntry(
         @Nullable String personalNote,
         @Nullable String languageCode,
         Instant savedAt,
-        @Nullable Instant reviewedAt) {
+        @Nullable Instant reviewedAt,
+        UUID revision) {
+
+    public NotebookEntry(String id, UUID userId, String word, String clue, @Nullable String categoryLabel,
+                         @Nullable String personalNote, @Nullable String languageCode, Instant savedAt,
+                         @Nullable Instant reviewedAt) {
+        this(id, userId, word, clue, categoryLabel, personalNote, languageCode, savedAt, reviewedAt, UUID.randomUUID());
+    }
 
     public NotebookEntry reviewedAt(Instant value) {
-        return new NotebookEntry(id, userId, word, clue, categoryLabel, personalNote, languageCode, savedAt, value);
+        return new NotebookEntry(id, userId, word, clue, categoryLabel, personalNote, languageCode, savedAt, value, UUID.randomUUID());
     }
 }
