@@ -32,6 +32,9 @@ public interface UserService {
 
     UserProfileResponse getProfile(@NonNull UUID userId);
 
+    /** Consistent owner snapshot with a conditional-write token. */
+    UserProfileResponse getOwnProfile(@NonNull UUID userId);
+
     /** Someone else's profile as the viewer sees it, with why they suit the viewer; own profile carries no explanation. */
     default UserProfileResponse getProfile(@NonNull UUID viewerId, @NonNull UUID userId) {
         return getProfile(userId);

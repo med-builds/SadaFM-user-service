@@ -39,6 +39,7 @@ class ProfileApiTest extends ApiTestBase {
         assertEquals(Map.of("score", 0), publicProfile.remove("matchExplanation"));
         Map<String, Object> publicFields = new HashMap<>(profile);
         publicFields.remove("gender");
+        publicFields.remove("profileRevision");
         assertEquals(publicFields, publicProfile);
         assertFalse(publicProfile.containsKey("gender"), "gender is only returned to the profile owner");
         Map<String, Object> expanded = get(userPath("sara", "") + "?expand=socialStats", "someone");
@@ -60,7 +61,29 @@ class ProfileApiTest extends ApiTestBase {
         assertEquals(Map.of("score", 0), publicUpdated.remove("matchExplanation"));
         Map<String, Object> publicUpdatedFields = new HashMap<>(updated);
         publicUpdatedFields.remove("gender");
+        publicUpdatedFields.remove("profileRevision");
         assertEquals(publicUpdatedFields, publicUpdated, "the next read sees the change without exposing gender");
+    }
+
+    @Test
+    void conditionalProfilePatchProtectsLanguageAndDetailChanges() {
+        register("alice", "en");
+        var first = get("/api/v1/users/me", "alice");
+        String revision = (String) first.get("profileRevision");
+        assertNotNull(revision);
+        assertFalse(get(userPath("alice", ""), "bob").containsKey("profileRevision"));
+        post("/api/v1/users/me/languages", "alice", Map.of(
+                "languageCode", "fr", "languageType", "LEARNING", "proficiencyLevel", "BEGINNER"));
+        assertProblem(HttpStatus.CONFLICT, "profile-changed", () ->
+                patch("/api/v1/users/me", "alice", Map.of("bio", "Stale edit", "expectedRevision", revision)));
+        var current = get("/api/v1/users/me", "alice");
+        var changed = patch("/api/v1/users/me", "alice", Map.of(
+                "interests", List.of("MUSIC"), "expectedRevision", current.get("profileRevision")));
+        assertEquals(List.of("MUSIC"), changed.get("interests"));
+        assertFalse(current.get("profileRevision").equals(changed.get("profileRevision")));
+        assertProblem(HttpStatus.CONFLICT, "profile-changed", () ->
+                patch("/api/v1/users/me", "alice", Map.of("displayName", "Stale", "expectedRevision", current.get("profileRevision"))));
+        assertEquals(changed.get("profileRevision"), get("/api/v1/users/me?utcOffsetMinutes=60", "alice").get("profileRevision"));
     }
 
     @Test
@@ -146,6 +169,7 @@ class ProfileApiTest extends ApiTestBase {
         assertEquals(Map.of("score", 0), cached.remove("matchExplanation"));
         Map<String, Object> publicFields = new HashMap<>(created);
         publicFields.remove("gender");
+        publicFields.remove("profileRevision");
         assertEquals(publicFields, cached, "read back from the cache, which holds no country field either");
         redis.sync().flushall();
         Map<String, Object> fromDatabase = new HashMap<>(get(userPath("nour", ""), "someone"));

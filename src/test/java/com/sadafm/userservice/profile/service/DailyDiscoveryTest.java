@@ -64,6 +64,6 @@ class DailyDiscoveryTest {
         var entries = learning.stream().map(code -> new LanguageEntryResponse(code, ProficiencyLevel.BEGINNER)).toList();
         return new UserProfileResponse(UUID.randomUUID(), "mina", "Mina", null, null, "MA", "ar",
                 List.of("ar"), entries, LAST_MINUTE, null, null, interests, objectives, List.of(),
-                null, null, null);
+                null, null, null, null);
     }
 }

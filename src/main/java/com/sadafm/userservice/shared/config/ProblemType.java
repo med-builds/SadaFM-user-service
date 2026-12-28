@@ -16,6 +16,7 @@ import java.util.Locale;
  */
 public enum ProblemType {
     USER_NOT_FOUND(HttpStatus.NOT_FOUND, "User not found"),
+    PROFILE_CHANGED(HttpStatus.CONFLICT, "Profile changed"),
     PROFILE_ALREADY_EXISTS(HttpStatus.CONFLICT, "Profile already exists"),
     USERNAME_TAKEN(HttpStatus.CONFLICT, "Username is taken"),
     USERNAME_CHANGE_TOO_SOON(HttpStatus.UNPROCESSABLE_ENTITY, "Username changed too recently"),

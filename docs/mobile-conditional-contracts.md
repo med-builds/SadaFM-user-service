@@ -47,3 +47,23 @@ contract tests passed. Added authenticated HTTP regression cases for all three
 contracts; the full Gradle build and database-backed test suite remain blocked
 by plugin resolution in the current workspace. The migration has not been
 applied to any shared or production database. No production rollout is implied.
+
+## Full owner profile revision
+
+The private owner GET/POST/PATCH response includes `profileRevision`, a
+server-generated SHA-256 token over the canonical mutable profile contents
+(identity, primary and secondary languages with levels, details and
+availability, avatar, timezone, gender and account creation time). It does not
+include follower counts, the changing daily catalogue or other viewer-specific
+presentation fields. The public profile never exposes the token.
+
+The owner GET obtains a coherent snapshot using the profile-row lock. Supply
+`expectedRevision` with PATCH to compare it inside that same lock before any
+profile or related writes. A mismatch returns HTTP 409
+`urn:SadaFM:user:problem:profile-changed`; an unconditional legacy PATCH remains
+supported. No schema migration beyond the existing notebook V44 is needed.
+Flutter uses presence of the owner token to detect the additive mobile contract.
+
+Two Java 25 targeted revision tests passed against actual DTO/dependency jars.
+The authenticated HTTP regression and full transaction integration suite still
+require a functioning Gradle runner; do not merge/deploy before staging checks.

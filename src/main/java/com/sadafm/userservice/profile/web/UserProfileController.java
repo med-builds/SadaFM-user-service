@@ -75,8 +75,7 @@ class UserProfileController {
     @Get("/me")
     HttpResponse<UserProfileResponse> getMyProfile(@CurrentUser UUID userId,
                                      @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
-        UserProfileResponse profile = users.getProfile(userId).withSocialStats(graph.stats(userId, userId))
-                .withGender(users.findGender(userId));
+        UserProfileResponse profile = users.getOwnProfile(userId).withSocialStats(graph.stats(userId, userId));
         return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
@@ -85,8 +84,7 @@ class UserProfileController {
     HttpResponse<UserProfileResponse> updateMyProfile(
             @CurrentUser UUID userId, @Body @Valid UpdateProfileRequest request,
             @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
-        UserProfileResponse profile = users.updateProfile(userId, request)
-                .withGender(request.gender() == null ? users.findGender(userId) : request.gender());
+        UserProfileResponse profile = users.updateProfile(userId, request);
         return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
