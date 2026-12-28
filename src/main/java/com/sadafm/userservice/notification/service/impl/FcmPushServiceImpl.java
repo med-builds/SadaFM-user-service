@@ -121,6 +121,39 @@ class FcmPushServiceImpl implements PushService {
         }
     }
 
+    boolean liveActivityAvailable() {
+        return projectId != null && tokenProvider != null;
+    }
+
+    /** Only terminal dismissal, sent over the existing authenticated transport. */
+    boolean retryLiveActivityEnd(String fcmToken, String pushToken) {
+        if (!liveActivityAvailable()) return true;
+        boolean acquired = false;
+        try {
+            acquired = concurrencyLimiter.tryAcquire(1, java.util.concurrent.TimeUnit.SECONDS);
+            if (!acquired) return true;
+            String access = tokenProvider.accessToken();
+            if (access == null || access.isBlank()) return true;
+            byte[] body = objectMapper.writeValueAsBytes(
+                    com.sadafm.userservice.notification.liveactivity.LiveActivityEndPayload.message(
+                            fcmToken, pushToken, Instant.now()));
+            SendResult result = transport.send(projectId, access, fcmToken, body);
+            // Invalid activity tokens are not evidence that the general FCM device
+            // token is invalid. Never delete or notify the whole device here.
+            return result.status() == 429 || result.status() >= 500
+                    || result.status() == 401 || result.status() == 403;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return true;
+        } catch (Exception e) {
+            // Some SDK/transport exceptions contain request bodies. Do not log them.
+            metrics.fcmFailure("transport");
+            return true;
+        } finally {
+            if (acquired) concurrencyLimiter.release();
+        }
+    }
+
     @Override
     public void sendBatch(Map<UUID, NotificationResponse> notificationsByRecipient) {
         if (notificationsByRecipient.isEmpty() || projectId == null || tokenProvider == null) return;

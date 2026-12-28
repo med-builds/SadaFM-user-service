@@ -1,0 +1,10 @@
+# iOS room Live Activity remote dismissal
+This is an additive, terminal-only user-service contract. Deploy V45 and the user service before enabling the companion live-service API. APNs credentials must already be configured for the correct iOS bundle in Firebase. No push-to-start, room title, participant data, microphone state or notification-inbox entry is sent.
+
+The live service calls the internal registration, revocation and terminal endpoints using the existing internal service secret. Public clients must call the live service, which checks current room access. The FCM token must exactly match an iOS device already registered by the authenticated account. Registration has an eight-hour maximum lifetime, four active registrations per device, five seconds between changes, and an owner/room/activity scoped revocation tombstone (eight hours, maximum 128 per user). Same-token PUT is idempotent and a token rotation affects only the same registered device. A token reassigned to another owner/platform or deleted is removed automatically. Terminal room/member markers serialize with registration so a delayed request does not resurrect ended activities.
+
+The dispatcher uses the existing Firebase HTTP v1 sender, bounded concurrent jobs and five attempts with exponential retry. It checks the current user and exact device immediately before sending. A sign-out concurrent with an already in-flight network request cannot retract the payload, which only dismisses the previously registered activity. Final payload uses event=end and content-state={phase:ended}, an immediate dismissal date and two-minute APNs expiry. Local dismissal and stale-date handling remain essential; push delivery is not guaranteed.
+
+Firebase reference: https://firebase.google.com/docs/cloud-messaging/customize-messages/live-activity
+
+Verification required before production: standard Gradle tests; authenticated cross-service integration; Firebase HTTP v1 mock transport followed by a real physical iPhone test for closed room, kicked listener, token rotation, sign-out, offline delivery and stale fallback. No production credentials are used by tests.
