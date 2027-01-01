@@ -45,7 +45,7 @@ interface UserRepository extends CrudRepository<User, UUID> {
     void markUsernameChanged(UUID userId);
 
     @Query(value = """
-            SELECT id, username, display_name, bio, avatar_url, country_code, native_language, status, created_at, updated_at
+            SELECT id, username, display_name, bio, avatar_url, country_code, native_language, gender, status, created_at, updated_at
             FROM user_service.users
             WHERE id = ANY(CAST(:ids AS uuid[]))
             """, nativeQuery = true)
