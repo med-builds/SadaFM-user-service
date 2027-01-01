@@ -109,6 +109,23 @@ class LanguageApiTest extends ApiTestBase {
     }
 
     @Test
+    void conditionalLanguageWritesCannotConvertOrRemoveAChangedRole() {
+        register("alice", "en");
+        post("/api/v1/users/me/languages", "alice", Map.of(
+                "languageCode", "fr", "languageType", "LEARNING", "proficiencyLevel", "BEGINNER", "expectedRole", "ABSENT"));
+        learn("alice", "fr", "ADVANCED");
+        assertProblem(HttpStatus.CONFLICT, "language-changed", () -> post("/api/v1/users/me/languages", "alice", Map.of(
+                "languageCode", "fr", "languageType", "LEARNING", "proficiencyLevel", "INTERMEDIATE",
+                "expectedRole", "LEARNING", "expectedLevel", "BEGINNER")));
+        post("/api/v1/users/me/languages", "alice", Map.of("languageCode", "fr", "languageType", "NATIVE"));
+        assertProblem(HttpStatus.CONFLICT, "language-changed", () -> http.exchange(withDpop(
+                HttpRequest.DELETE("/api/v1/users/me/languages/fr?expectedRole=LEARNING&expectedLevel=ADVANCED"), "alice")));
+        assertEquals(List.of("en", "fr"), get("/api/v1/users/me/languages", "alice").get("nativeLanguages"));
+        assertProblem(HttpStatus.BAD_REQUEST, "invalid-input", () -> post("/api/v1/users/me/languages", "alice", Map.of(
+                "languageCode", "ar", "languageType", "LEARNING", "expectedRole", "LEARNING")));
+    }
+
+    @Test
     void matchmakingPairsPeopleWhoCanTeachEachOther() {
         register("alice", "en");
         learn("alice", "ar", null);

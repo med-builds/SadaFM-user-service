@@ -35,7 +35,23 @@ public class NotebookService {
         String categoryLabel = optionalSingleLine(request.categoryLabel());
         String personalNote = optionalMultiLine(request.personalNote());
         String languageCode = optionalSingleLine(request.languageCode());
-        NotebookEntry existing = findExistingEntry(userId, id, word);
+        boolean createOnly = Boolean.TRUE.equals(request.createOnly());
+        if (createOnly && request.expectedRevision() != null) {
+            throw ProblemType.INVALID_INPUT.because("Choose create-only or conditional edit");
+        }
+        NotebookEntry requested = repository.findByUserIdAndId(userId, id).orElse(null);
+        // The check happens under the same user-row lock as edit, review and delete.
+        if (request.expectedRevision() != null &&
+                (requested == null || !requested.revision().equals(request.expectedRevision()))) {
+            throw ProblemType.NOTEBOOK_ENTRY_CHANGED.because("The notebook entry changed or was removed");
+        }
+        if (createOnly && requested != null) {
+            return response(requested);
+        }
+        NotebookEntry existing = findExistingEntry(userId, id, word, requested);
+        if (createOnly && existing != null) {
+            return response(existing);
+        }
         if (existing == null && repository.countByUserId(userId) >= MAX_ENTRIES) {
             throw ProblemType.NOTEBOOK_LIMIT_REACHED.because("Your notebook can contain up to " + MAX_ENTRIES + " entries");
         }
@@ -47,12 +63,12 @@ public class NotebookService {
                 ? existing.reviewedAt()
                 : timestampOrNull(request.reviewedAt());
         NotebookEntry entry = new NotebookEntry(existing == null ? id : existing.id(), userId, word, clue,
-                categoryLabel, personalNote, languageCode, savedAt, reviewedAt);
+                categoryLabel, personalNote, languageCode, savedAt, reviewedAt, UUID.randomUUID());
         if (existing == null) {
             return response(repository.save(entry));
         }
         repository.updateEntry(userId, entry.id(), entry.word(), entry.clue(), entry.categoryLabel(),
-                entry.personalNote(), entry.languageCode(), entry.savedAt(), entry.reviewedAt());
+                entry.personalNote(), entry.languageCode(), entry.savedAt(), entry.reviewedAt(), entry.revision());
         return response(entry);
     }
 
@@ -63,7 +79,7 @@ public class NotebookService {
                 .orElseThrow(() -> ProblemType.NOTEBOOK_ENTRY_NOT_FOUND.because("Notebook entry not found"));
         NotebookEntry updated = entry.reviewedAt(Instant.now());
         repository.updateEntry(userId, updated.id(), updated.word(), updated.clue(), updated.categoryLabel(),
-                updated.personalNote(), updated.languageCode(), updated.savedAt(), updated.reviewedAt());
+                updated.personalNote(), updated.languageCode(), updated.savedAt(), updated.reviewedAt(), updated.revision());
         return response(updated);
     }
 
@@ -74,8 +90,7 @@ public class NotebookService {
     }
 
     @Nullable
-    private NotebookEntry findExistingEntry(UUID userId, String id, String word) {
-        NotebookEntry requested = repository.findByUserIdAndId(userId, id).orElse(null);
+    private NotebookEntry findExistingEntry(UUID userId, String id, String word, @Nullable NotebookEntry requested) {
         String exceptId = requested == null ? "" : requested.id();
         String duplicateId = repository.findDuplicateId(userId, word, exceptId).orElse(null);
         if (requested != null && duplicateId != null) {
@@ -130,6 +145,6 @@ public class NotebookService {
     private static NotebookEntryResponse response(NotebookEntry entry) {
         return new NotebookEntryResponse(entry.id(), entry.word(), entry.clue(), entry.categoryLabel(),
                 entry.personalNote(), entry.languageCode(), entry.savedAt().toEpochMilli(),
-                entry.reviewedAt() == null ? null : entry.reviewedAt().toEpochMilli());
+                entry.reviewedAt() == null ? null : entry.reviewedAt().toEpochMilli(), entry.revision());
     }
 }

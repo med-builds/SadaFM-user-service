@@ -9,6 +9,8 @@ import com.sadafm.userservice.social.dto.FollowLiveNotificationsResponse;
 import com.sadafm.userservice.social.dto.SocialStatsResponse;
 import com.sadafm.userservice.social.service.SocialGraphService;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Delete;
@@ -28,6 +30,7 @@ import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Follows and blocks. Both are idempotent: asking for what is already true succeeds. */
@@ -84,6 +87,14 @@ class SocialGraphController {
     @Get("/{userId}/social")
     SocialStatsResponse stats(UUID userId, @CurrentUser UUID callerId) {
         return graph.stats(callerId, userId);
+    }
+
+    /** Only the caller's outgoing block; never exposes whether the target blocked them. */
+    @Get("/{userId}/block")
+    HttpResponse<Map<String, Boolean>> blockStatus(UUID userId, @CurrentUser UUID callerId) {
+        return HttpResponse.ok(Map.of("blockedByMe", graph.hasBlocked(callerId, userId)))
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header(HttpHeaders.VARY, HttpHeaders.AUTHORIZATION);
     }
 
     @Post("/{userId}/block")

@@ -2,9 +2,11 @@ package com.sadafm.userservice.profile.service.impl;
 
 import com.sadafm.userservice.profile.domain.DiscoveredUser;
 import com.sadafm.userservice.profile.domain.LanguageType;
+import com.sadafm.userservice.profile.domain.ProficiencyLevel;
 import com.sadafm.userservice.profile.domain.User;
 import com.sadafm.userservice.profile.domain.UserLanguage;
 import com.sadafm.userservice.profile.dto.AddLanguageRequest;
+import com.sadafm.userservice.profile.dto.ExpectedLanguageRole;
 import com.sadafm.userservice.profile.dto.ApiMapper;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
 import com.sadafm.userservice.profile.dto.MatchExplanationResponse;
@@ -53,6 +55,7 @@ class LanguageServiceImpl implements LanguageService {
     public LanguageMatrixResponse addLanguage(UUID userId, AddLanguageRequest request) {
         User user = lockProfile(userId);
         Optional<UserLanguage> existing = store.findByUserIdAndLanguageCode(userId, request.languageCode());
+        LanguagePrecondition.require(existing, request.expectedRole(), request.expectedLevel());
         if (existing.isPresent()) {
             UserLanguage row = existing.get();
             if (row.languageType() != request.languageType()) {
@@ -90,10 +93,13 @@ class LanguageServiceImpl implements LanguageService {
 
     @Override
     @Transactional
-    public LanguageMatrixResponse removeLanguage(UUID userId, String languageCode) {
+    public LanguageMatrixResponse removeLanguage(UUID userId, String languageCode, @Nullable ExpectedLanguageRole expectedRole,
+                                                 @Nullable ProficiencyLevel expectedLevel) {
         User user = lockProfile(userId);
-        UserLanguage row = store.findByUserIdAndLanguageCode(userId, languageCode)
-                .orElseThrow(() -> ProblemType.LANGUAGE_NOT_FOUND.because("You do not list '" + languageCode + "'"));
+        Optional<UserLanguage> existing = store.findByUserIdAndLanguageCode(userId, languageCode);
+        LanguagePrecondition.require(existing, expectedRole, expectedLevel);
+        if (expectedRole == ExpectedLanguageRole.ABSENT) return matrix(userId);
+        UserLanguage row = existing.orElseThrow(() -> ProblemType.LANGUAGE_NOT_FOUND.because("You do not list '" + languageCode + "'"));
         if (row.isNative() && row.languageCode().equals(user.nativeLanguage())) {
             throw ProblemType.PRIMARY_LANGUAGE_REQUIRED.because("'" + languageCode + "' is your primary native language: change it on your profile first");
         }

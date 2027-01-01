@@ -113,7 +113,7 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         // the signup-completion signal it can count truthfully.
         businessMetrics.profileCreated();
         log.info("Created profile");
-        return profileOf(persisted);
+        return ownedProfileOf(persisted);
     }
 
     private String requireAvailableUsername(String username) {
@@ -179,6 +179,14 @@ class UserServiceImpl implements UserService, ProfileDirectory {
     @Override
     public UserProfileResponse getProfile(UUID userId) {
         return profileOf(getRequiredUser(userId));
+    }
+
+    @Override
+    @Transactional
+    public UserProfileResponse getOwnProfile(UUID userId) {
+        User user = store.findByIdForUpdate(userId)
+                .orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("You have no profile yet: create it first"));
+        return ownedProfileOf(user);
     }
 
     @Override
@@ -252,6 +260,9 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         // Always from the database, never the cache: the write must be based on what is really stored.
         User current = store.findByIdForUpdate(userId)
                 .orElseThrow(() -> ProblemType.USER_NOT_FOUND.because("You have no profile yet: create it first"));
+        if (request.expectedRevision() != null) {
+            ProfileRevision.require(profileOf(current).withGender(current.gender()), request.expectedRevision());
+        }
         String newUsername = changedUsername(request, current);
         if (newUsername != null) {
             usernamePolicy.requireAllowed(userId, newUsername);
@@ -282,9 +293,9 @@ class UserServiceImpl implements UserService, ProfileDirectory {
         if (saved != current) {
             User persisted = store.findById(userId).orElseThrow();
             updated.publishEvent(new UserProfileUpdatedEvent(persisted));
-            return profileOf(persisted);
+            return ownedProfileOf(persisted);
         }
-        return profileOf(current);
+        return ownedProfileOf(current);
     }
 
     @Override
@@ -396,6 +407,10 @@ class UserServiceImpl implements UserService, ProfileDirectory {
 
     private UserProfileResponse profileOf(User user) {
         return mapper.toProfile(user, store.findByUserIdOrderByLanguageCode(user.id()), details.detailsOf(user.id()), null);
+    }
+
+    private UserProfileResponse ownedProfileOf(User user) {
+        return ProfileRevision.stamp(profileOf(user).withGender(user.gender()));
     }
 
     /** The primary native language always has a NATIVE row: a language the user was learning becomes native, and a new one is added. */

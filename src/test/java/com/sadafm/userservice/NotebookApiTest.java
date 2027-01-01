@@ -16,6 +16,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 class NotebookApiTest extends ApiTestBase {
@@ -86,6 +87,38 @@ class NotebookApiTest extends ApiTestBase {
         assertEquals("ascii-i", imported.get("id"));
         assertEquals("Updated", imported.get("clue"));
         assertEquals(1, getList(PATH, "alice").size());
+    }
+
+    @Test
+    void createOnlyReturnsExistingEntryWithoutReplacingNotesOrReview() {
+        register("alice");
+        var original = put("alice", "first", Map.of("word", "Hello", "clue", "Original", "personalNote", "Private note"));
+        var reviewed = post(PATH + "/first/review", "alice", "");
+        var duplicate = put("alice", "second", Map.of("word", " HELLO ", "clue", "New", "createOnly", true));
+        assertEquals(reviewed, duplicate);
+        assertEquals(original.get("savedAt"), duplicate.get("savedAt"));
+        assertEquals("Private note", duplicate.get("personalNote"));
+        assertEquals(1, getList(PATH, "alice").size());
+    }
+
+    @Test
+    void conditionalEditRejectsConcurrentReviewAndDeletedEntry() {
+        register("alice");
+        var initial = put("alice", "entry", Map.of("word", "Hello", "clue", "Original"));
+        var updated = put("alice", "entry", Map.of("word", "Hello", "clue", "Changed", "expectedRevision", initial.get("revision")));
+        assertNotEquals(initial.get("revision"), updated.get("revision"));
+        post(PATH + "/entry/review", "alice", "");
+        assertProblem(HttpStatus.CONFLICT, "notebook-entry-changed", () ->
+                put("alice", "entry", Map.of("word", "Hello", "clue", "Stale", "expectedRevision", updated.get("revision"))));
+        assertEquals("Changed", getList(PATH, "alice").getFirst().get("clue"));
+        send(HttpRequest.DELETE(PATH + "/entry"), "alice");
+        assertProblem(HttpStatus.CONFLICT, "notebook-entry-changed", () ->
+                put("alice", "entry", Map.of("word", "Hello", "expectedRevision", updated.get("revision"))));
+        assertEquals(List.of(), getList(PATH, "alice"));
+        var recreated = put("alice", "entry", Map.of("word", "Hello", "clue", "Recreated", "createOnly", true));
+        assertNotEquals(updated.get("revision"), recreated.get("revision"));
+        assertProblem(HttpStatus.CONFLICT, "notebook-entry-changed", () ->
+                put("alice", "entry", Map.of("word", "Hello", "clue", "Stale", "expectedRevision", updated.get("revision"))));
     }
 
     @Test

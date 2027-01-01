@@ -7,6 +7,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+import java.util.UUID;
+
 @Serdeable.Deserializable
 public record NotebookEntryRequest(
         @NotBlank @VisibleText @Size(max = 120) String word,
@@ -15,5 +17,7 @@ public record NotebookEntryRequest(
         @Nullable @VisibleText(allowEmpty = true, multiline = true) @Size(max = 500) String personalNote,
         @Nullable @Pattern(regexp = "(?i)([a-z]{2,3}(-[a-z0-9]{2,8}){0,3})?") @Size(max = 40) String languageCode,
         @Nullable Long savedAt,
-        @Nullable Long reviewedAt) {
+        @Nullable Long reviewedAt,
+        @Nullable Boolean createOnly,
+        @Nullable UUID expectedRevision) {
 }

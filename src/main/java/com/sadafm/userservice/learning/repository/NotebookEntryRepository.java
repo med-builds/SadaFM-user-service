@@ -47,12 +47,13 @@ public interface NotebookEntryRepository extends CrudRepository<NotebookEntry, S
                 personal_note = :personalNote,
                 language_code = :languageCode,
                 saved_at = :savedAt,
-                reviewed_at = :reviewedAt
+                reviewed_at = :reviewedAt,
+                revision = :revision
             WHERE user_id = :userId AND id = :id
             """, nativeQuery = true)
     int updateEntry(UUID userId, String id, String word, String clue, @Nullable String categoryLabel,
                     @Nullable String personalNote, @Nullable String languageCode, Instant savedAt,
-                    @Nullable Instant reviewedAt);
+                    @Nullable Instant reviewedAt, UUID revision);
 
     int deleteByUserIdAndId(UUID userId, String id);
 }

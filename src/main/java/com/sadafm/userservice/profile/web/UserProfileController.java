@@ -1,6 +1,8 @@
 package com.sadafm.userservice.profile.web;
 
 import com.sadafm.userservice.profile.dto.AddLanguageRequest;
+import com.sadafm.userservice.profile.dto.ExpectedLanguageRole;
+import com.sadafm.userservice.profile.domain.ProficiencyLevel;
 import com.sadafm.userservice.profile.dto.BatchProfilesRequest;
 import com.sadafm.userservice.profile.dto.CreateProfileRequest;
 import com.sadafm.userservice.profile.dto.DiscoveredUserResponse;
@@ -73,8 +75,7 @@ class UserProfileController {
     @Get("/me")
     HttpResponse<UserProfileResponse> getMyProfile(@CurrentUser UUID userId,
                                      @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
-        UserProfileResponse profile = users.getProfile(userId).withSocialStats(graph.stats(userId, userId))
-                .withGender(users.findGender(userId));
+        UserProfileResponse profile = users.getOwnProfile(userId).withSocialStats(graph.stats(userId, userId));
         return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
@@ -83,8 +84,7 @@ class UserProfileController {
     HttpResponse<UserProfileResponse> updateMyProfile(
             @CurrentUser UUID userId, @Body @Valid UpdateProfileRequest request,
             @Nullable @QueryValue @Min(-840) @Max(840) Integer utcOffsetMinutes) {
-        UserProfileResponse profile = users.updateProfile(userId, request)
-                .withGender(request.gender() == null ? users.findGender(userId) : request.gender());
+        UserProfileResponse profile = users.updateProfile(userId, request);
         return HttpResponse.ok(withDiscovery(profile, utcOffsetMinutes))
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
     }
@@ -172,7 +172,9 @@ class UserProfileController {
     @Delete("/me/languages/{languageCode}")
     LanguageMatrixResponse removeLanguage(
             @CurrentUser UUID userId,
-            @PathVariable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode) {
-        return languages.removeLanguage(userId, languageCode);
+            @PathVariable @Pattern(regexp = UserConstants.LANGUAGE_PATTERN, message = "must be a language tag such as ar or pt-BR") String languageCode,
+            @Nullable @QueryValue ExpectedLanguageRole expectedRole,
+            @Nullable @QueryValue ProficiencyLevel expectedLevel) {
+        return languages.removeLanguage(userId, languageCode, expectedRole, expectedLevel);
     }
 }

@@ -32,7 +32,8 @@ public record UserProfileResponse(
         @JsonInclude(JsonInclude.Include.ALWAYS) List<AvailabilityEntry> availability,
         @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String timezone,
         @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable MatchExplanationResponse matchExplanation,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable DailyDiscoveryResponse dailyDiscovery) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable DailyDiscoveryResponse dailyDiscovery,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String profileRevision) {
 
     public UserProfileResponse(
             UUID id,
@@ -46,30 +47,36 @@ public record UserProfileResponse(
             List<LanguageEntryResponse> learningLanguages,
             Instant createdAt) {
         this(id, username, displayName, bio, avatarUrl, countryCode, nativeLanguage,
-                nativeLanguages, learningLanguages, createdAt, null, null, List.of(), List.of(), List.of(), null, null, null);
+                nativeLanguages, learningLanguages, createdAt, null, null, List.of(), List.of(), List.of(), null, null, null, null);
     }
 
     public UserProfileResponse withDailyDiscovery(DailyDiscoveryResponse value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
-                interests, learningObjectives, availability, timezone, matchExplanation, value);
+                interests, learningObjectives, availability, timezone, matchExplanation, value, profileRevision);
     }
 
     public UserProfileResponse withSocialStats(SocialStatsResponse stats) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, stats, gender,
-                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery);
+                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery, profileRevision);
     }
 
     public UserProfileResponse withGender(@Nullable Gender value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, value,
-                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery);
+                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery, profileRevision);
     }
 
     public UserProfileResponse withMatchExplanation(@Nullable MatchExplanationResponse value) {
         return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
                 nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
-                interests, learningObjectives, availability, timezone, value, dailyDiscovery);
+                interests, learningObjectives, availability, timezone, value, dailyDiscovery, profileRevision);
+    }
+    /** Only the authenticated owner's read/write response carries this token. */
+    public UserProfileResponse withProfileRevision(String value) {
+        return new UserProfileResponse(id, username, displayName, bio, avatarUrl, countryCode,
+                nativeLanguage, nativeLanguages, learningLanguages, createdAt, socialStats, gender,
+                interests, learningObjectives, availability, timezone, matchExplanation, dailyDiscovery, value);
     }
 }

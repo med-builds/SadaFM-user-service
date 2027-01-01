@@ -33,7 +33,7 @@ public interface ApiMapper {
         return new UserProfileResponse(user.id(), user.username(), user.displayName(), user.bio(), user.avatarUrl(), user.countryCode(),
                 user.nativeLanguage(), matrix.nativeLanguages(), matrix.learningLanguages(), user.createdAt(),
                 null, null, details.interests(), details.objectives(), details.availability(),
-                details.timezone(), matchExplanation, null);
+                details.timezone(), matchExplanation, null, null);
     }
 
     @Mapper

@@ -37,5 +37,6 @@ public record UpdateProfileRequest(
         @Nullable @Size(max = ProfileDetailsService.MAX_INTERESTS) List<@NotNull Interest> interests,
         @Nullable @Size(max = ProfileDetailsService.MAX_OBJECTIVES) List<@NotNull LearningObjective> learningObjectives,
         @Nullable @Size(max = ProfileDetailsService.MAX_AVAILABILITY_ENTRIES) List<@NotNull @Valid AvailabilityEntry> availability,
-        @Nullable @Size(max = 64) String timezone) {
+        @Nullable @Size(max = 64) String timezone,
+        @Nullable @Pattern(regexp = "[0-9a-f]{64}") String expectedRevision) {
 }
